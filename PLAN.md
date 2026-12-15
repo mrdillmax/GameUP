@@ -11,9 +11,9 @@ addition to `cargo test` and pre-commit code review.
 ## P0 — Requirements clarification (current gate)
 
 - **P0.1** Resolve open decisions in `SPEC.md` with the user one topic at a time:
-  P2P sharing transport/UX, TUI/GUI technology choices, and `PEC.md` naming.
-  Deletion, disk-space, interface-priority, resource-default, and optional
-  feature decisions are resolved.
+  folder-sharing implementation mode, TUI/GUI technology choices, and `PEC.md`
+  naming. Deletion, disk-space, interface-priority, resource-default, optional
+  feature, and P2P transport decisions are resolved.
   - Dependencies: none.
   - Verification: every Open decision in `SPEC.md` has an agreed answer and
     acceptance criteria are unambiguous.
@@ -92,13 +92,17 @@ task.
 
 ### T7 — P2P update sharing between people (C8)
 
-- Dependencies: P0.1 P2P transport decision; core torrent support already exists.
-- Scope: sender share mode that creates/seeds a share and exposes a simple
-  address/link/token; receiver flow accepting that share; explicit peer support
-  for VPN/ZeroTier networks; selective download preserved for ZIP; all archive
-  types.
-- Verification: automated loopback/two-process test (share -> connect -> plan ->
-  selective update -> teardown); documented two-machine ZeroTier walkthrough.
+- Dependencies: P0.1 folder-sharing mode decision (transport A resolved); core
+  torrent support already exists.
+- Scope: sender share mode for archives and folders with file/folder exclusion
+  tree (all selected by default), simple share code (name, magnet/info-hash,
+  sender IP:port, SHA-256), direct ZeroTier/LAN peer support, optional DHT/
+  tracker toggle; receiver hash/size comparison and selective transfer of only
+  changed/missing data; explicit deletion warning/keep flow.
+- Verification: automated loopback/two-process test (share -> connect ->
+  hash compare -> selective update -> teardown) for archive and folder sources,
+  including excluded files/folders never shared; documented two-machine
+  ZeroTier walkthrough.
 - Independent of: T1, T2, T4, T5, T6 for core sharing; exposing share status in
   TUI/GUI comes after their foundations.
 

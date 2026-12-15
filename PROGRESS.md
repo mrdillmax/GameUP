@@ -43,17 +43,23 @@ Updated: 2026-12-15
   checks the game and clean later.
 - [x] Interface priority: TUI primary, then GUI, then plain CLI; all call the
   shared library core directly (no UI shells out to CLI scripts).
+- [x] P2P transport: option A — reuse BitTorrent engine with simple share code
+  (name, magnet/info-hash, sender IP:port, SHA-256) over direct ZeroTier/LAN
+  peers; DHT/public tracker optional for internet. Folder sharing with
+  default-all-selected file/folder exclusions added to C8/T7; implementation
+  mode pending.
 
 ## In progress
 
 - [ ] P0.1 Requirements clarification for new phase. Deletion, disk, optional
-  features, resource defaults, and interface priority recorded in
-  `SPEC.md`/`PLAN.md`; next topic is P2P sharing transport/UX. No
+  features, resource defaults, interface priority, and P2P transport A recorded
+  in `SPEC.md`/`PLAN.md`; next topic is folder-sharing implementation mode. No
   implementation code for new tasks has been started.
 
 ## Next
 
-1. Ask next topic (Q3): P2P sharing transport and share link/address UX (C8).
+1. Ask next topic (Q4): folder-sharing implementation mode (snapshot archive vs
+   delta archive handshake vs direct multi-file torrent).
 2. Remaining topics one at a time: TUI/GUI technology choices and `PEC.md`
    naming.
 3. Finalize `SPEC.md` and `PLAN.md`; mark P0.1 complete.
@@ -61,6 +67,6 @@ Updated: 2026-12-15
 
 ## Blocked / Open questions
 
-- C8: P2P transport and share link/address UX.
+- C8: folder-sharing implementation mode.
 - C6/C7: TUI/GUI technology and packaging choices.
 - Naming: confirm whether `PEC.md` is intended separately or means `SPEC.md`.

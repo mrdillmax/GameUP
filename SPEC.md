@@ -143,18 +143,28 @@ manual checklist passes against local archive and torrent sources.
 
 ### C8 — Peer-to-peer sharing of updates between people
 
-- A sender can share an archive/update with another person over a reachable
-  network (for example a ZeroTier virtual LAN) without a central tracker or
-  manual torrent tooling; the receiver gets a simple link/token/address and can
-  plan/update/install with selective downloading.
-- Sharing works for ZIP, 7z, RAR, and arbitrary archive content; the sender
-  seeds from the original archive and the receiver transfers only needed pieces
-  for selective ZIP updates.
+- A sender can share an archive/update (or an existing folder directly) with
+  another person over a reachable network (for example a ZeroTier virtual LAN)
+  without a central tracker or manual torrent tooling. Share transport uses the
+  BitTorrent engine with a simple share code (name, magnet/info-hash,
+  sender IP:port, SHA-256 fingerprint); DHT/public tracker is an explicit
+  optional toggle for internet use.
+- When sharing a folder, sender chooses the folder and sees a file/folder tree
+  with everything selected by default; unchecking files/folders excludes them
+  from the shared manifest/data entirely. Excluded entries are never sent or
+  considered part of the shared set.
+- Receiver connects using the share code/address, compares local content
+  against the sender's shared state (file sizes/hashes), and transfers only the
+  changed/missing data; deletions follow the C4 warning/list/keep-selection
+  policy.
+- Sharing works for ZIP, 7z, RAR, arbitrary archive content, and shared folders;
+  no game-only assumptions.
 - Private/VPN networks work by allowing explicit peer addresses/discovery;
   no assumptions about public internet exposure.
 
 Ready when an automated local/loopback two-process test covers sender share
-creation, receiver discovery/connection, selective plan/update, and clean
+creation, receiver discovery/connection, hash-based comparison, selective
+plan/update (including folder sharing with excluded files/folders), and clean
 teardown; a documented two-machine ZeroTier walkthrough works with firewall and
 address instructions; and the UI exposes the share code/address and status.
 
@@ -305,6 +315,11 @@ changes, share code carries/checks fingerprint, and UI shows fingerprint.
 - Default resource behavior (2026-12-15): lightweight/no leftover caches or
   rollback copies by default; optional completion prompt to clean caches now or
   wait while the user checks the game works, then clean later.
+- P2P transport (2026-12-15): option A — reuse BitTorrent engine; sender shares
+  via simple share code (name, magnet/info-hash, sender IP:port, SHA-256) over
+  direct ZeroTier/LAN peer connection; DHT/public tracker optional for internet.
+  Sharing a folder directly with default-all-selected file/folder exclusions is
+  required; implementation mode pending.
 
 ## Agreed optional features
 
@@ -316,8 +331,8 @@ All are accepted; optional-only features stay off by default:
 
 ## Open decisions
 
-- P2P sharing transport and UX: BitTorrent plus explicit peer/VPN address vs
-  another direct-transfer mechanism; link/token format.
+- Folder-sharing implementation mode: temporary snapshot archive, receiver
+  hash handshake + delta archive, or direct multi-file torrent over the folder.
 - TUI/GUI technology choices and packaging/test strategy.
 - Whether `PEC.md` is intended as a separate file or is a typo for `SPEC.md`.
 
