@@ -77,6 +77,8 @@ in Ukrainian when the user writes Ukrainian.
 
 ## Rules
 
+- Present a short plan before any work: state what you will do and why you
+  chose that option, briefly and concisely.
 - Align before building: for non-trivial behavior or design changes, interview
   the user one topic at a time about capabilities, limitations, and readiness
   criteria; explain options in plain language with pros, cons, and a

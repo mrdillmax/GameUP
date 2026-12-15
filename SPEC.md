@@ -58,22 +58,28 @@ Ready when CLI tests/tryouts cover install into a missing directory, refusal to
 overwrite a non-empty directory without `--force`, forced replacement, and
 update for local and torrent sources.
 
-### C4 — Version-removed files without deleting user files
+### C4 — Deletion of files missing from the new archive, with user choice
 
-- An update must remove files that GameUP installed in a previous version when
-  the new archive no longer contains them.
-- Files not installed by GameUP (for example user photos in the game folder)
-  must never be deleted automatically.
-- The user can disable deletion of removed files (`--keep-removed` equivalent
-  and a UI toggle); the run then keeps those files and reports them.
-- Behavior covers local archives, torrents, CLI/TUI/GUI, and reinstall fallback.
+- By default, update finds every local file in the target root that is absent
+  from the new archive and presents a warning with the exact list before
+  modifying the target directory. The default selection deletes all of those
+  files.
+- Before deletion, the user can choose which listed files to keep; kept files
+  are untouched and reported as kept. Behavior covers local archives, torrents,
+  CLI/TUI/GUI, and the clean reinstall fallback (kept files are preserved across
+  the staging swap too).
+- A manifest is available as an optional extra mode (not required for default
+  operation); when enabled it records GameUP-installed files to help identify
+  them, while the default warning/selection flow remains unchanged.
+- Path traversal entries can never delete outside the target root.
 
-Ready when tests prove: a previously GameUP-installed file absent from the new
-archive is deleted; a user-created file absent from both archive versions
-survives; with keep-removed enabled the old installed file survives; an
-existing install with no recorded state preserves unknown files and records
-state after the update; path traversal entries can never delete outside the
-target root.
+Ready when tests prove: default update emits/produces the deletion warning and
+exact list, then deletes every missing local file after confirmation; selecting
+a file to keep preserves it and leaves it out of the deletion list; the same
+keep selection preserves files across clean reinstall; non-interactive runs
+cannot delete without an explicit confirmation/selection path; optional
+manifest mode records/updates state correctly without changing the default
+behavior; path traversal cannot delete outside the target root.
 
 ### C5 — Accurate disk-space reporting
 
@@ -152,10 +158,15 @@ and the README/UI terminology states support for any folder/archive.
 - P2P peers must be mutually reachable (directly or through a VPN/port forward);
   GameUP does not promise automatic NAT traversal unless later specified.
 
+## Agreed decisions
+
+- Deletion policy (2026-12-15): show a warning and exact deletion list before
+  modifying the target; default selection deletes all local files absent from
+  the new archive; the user can choose which listed files to keep; the manifest
+  is an optional additional mode, not the default mechanism.
+
 ## Open decisions
 
-- Deletion tracking: how to distinguish GameUP-installed old files from
-  user-owned files; proposed manifest in the target directory.
 - Disk accounting: exact definition/display of net change versus temporary peak
   and whether a non-atomic in-place mode is ever desirable.
 - P2P sharing transport and UX: BitTorrent plus explicit peer/VPN address vs

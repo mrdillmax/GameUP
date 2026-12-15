@@ -25,25 +25,30 @@ Updated: 2026-12-15
 - [x] New-phase docs authored with `writing-for-agents`: `SPEC.md`, `PLAN.md`,
   `PROGRESS.md`, and `AGENTS.md` pointers/workflow rules.
 
+## Agreed decisions
+
+- [x] C4 deletion policy (2026-12-15): default warns and shows the exact list of
+  local files absent from the new archive, then deletes all of them after
+  confirmation; the user can choose which listed files to keep; the manifest is
+  an optional additional mode, not the default mechanism.
+
 ## In progress
 
-- [ ] P0.1 Requirements clarification for new phase. First topic (C4 deletion
-  tracking: manifest vs delete-all-with-exclusions vs manual confirm) asked to
-  user; awaiting answer before coding. No implementation code for new tasks has
-  been started.
+- [ ] P0.1 Requirements clarification for new phase. C4 deletion-tracking topic
+  resolved and recorded in `SPEC.md`/`PLAN.md`; no implementation code for new
+  tasks has been started.
 
 ## Next
 
-1. Resolve C4 deletion-tracking decision, then update `SPEC.md` Open decisions.
-2. Ask remaining topics one at a time: disk accounting (C5), P2P sharing
-   transport/UX (C8), TUI/GUI approach (C6/C7), `PEC.md` naming.
+1. Ask next topic: C5 disk-space accounting (net permanent change vs temporary
+   peak, and how the plan/update should display and guard it).
+2. Continue remaining topics one at a time: P2P sharing transport/UX (C8),
+   TUI/GUI approach (C6/C7), `PEC.md` naming.
 3. Finalize `SPEC.md` and `PLAN.md`; mark P0.1 complete.
 4. Start independent tasks only after their decisions are agreed; tests first.
 
 ## Blocked / Open questions
 
-- C4: how to distinguish version-removed GameUP files from user files (first
-  question pending).
 - C5: exact net-change vs temporary-peak disk accounting requirements.
 - C8: P2P transport and share link/address UX.
 - C6/C7: TUI/GUI technology and packaging choices.

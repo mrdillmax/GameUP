@@ -11,8 +11,8 @@ addition to `cargo test` and pre-commit code review.
 ## P0 — Requirements clarification (current gate)
 
 - **P0.1** Resolve open decisions in `SPEC.md` with the user one topic at a time
-  (deletion tracking, disk accounting, P2P transport, TUI/GUI approach,
-  `PEC.md` naming).
+  (disk accounting, P2P transport, TUI/GUI approach, `PEC.md` naming;
+  deletion policy resolved 2026-12-15).
   - Dependencies: none.
   - Verification: every Open decision in `SPEC.md` has an agreed answer and
     acceptance criteria are unambiguous.
@@ -32,16 +32,18 @@ task.
   small net delta and large temp peak; CLI test/assertion that replacing a large
   file reports the small net difference; low-space failure test.
 
-### T2 — Installation state manifest and version-removed files (C4)
+### T2 — Deletion warning/list, keep-selection, and optional manifest (C4)
 
-- Dependencies: P0.1 (deletion tracking decision).
-- Scope: persist GameUP-owned file state; update deletion list to only
-  GameUP-owned files removed from the new archive; preserve user files; add
-  keep-removed option across local, torrent, and reinstall paths; handle legacy
-  installs without state safely.
-- Verification: tests for removed GameUP file deletion, user-file survival,
-  keep-removed retention, legacy install first update, manifest update after
-  install/update/reinstall, and path-traversal protection.
+- Dependencies: P0.1 (deletion tracking decision — resolved).
+- Scope: by default list every local file absent from the new archive, emit a
+  pre-deletion warning with that exact list, delete all after confirmation, and
+  let the user choose which listed files to keep across local, torrent,
+  reinstall, CLI/TUI/GUI paths; preserve kept files across the reinstall staging
+  swap; add optional manifest mode (opt-in) that records GameUP-installed files.
+- Verification: tests for warning/list contents, default deletion after
+  confirmation, kept-file retention in update and reinstall, non-interactive
+  explicit-confirmation guard, optional manifest recording/updating without
+  changing defaults, and path-traversal protection.
 
 ### T3 — General non-game content support and tests (C9)
 
