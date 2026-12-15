@@ -66,6 +66,78 @@ fn collect_events() -> (Progress, Arc<Mutex<Vec<UpdateEvent>>>) {
 }
 
 #[test]
+fn local_zip_plan_auto_detects_single_root_prefix() {
+    let dir = temp_dir("auto-prefix");
+    let zip_path = dir.join("app.zip");
+    let game_dir = dir.join("installed");
+    std::fs::create_dir_all(&game_dir).unwrap();
+
+    build_zip(
+        &zip_path,
+        &[
+            ("App/a.txt", b"alpha"),
+            ("App/sub/b.txt", b"beta"),
+        ],
+    );
+
+    let result = updater::plan_from_local_archive(
+        &zip_path,
+        &game_dir,
+        &SelectiveOptions::default(),
+        &Progress::silent(),
+    )
+    .unwrap();
+
+    assert_eq!(result.plan.detected_prefix.as_deref(), Some("App/"));
+    assert_eq!(result.plan.changed.len(), 2);
+    assert_eq!(result.plan.changed[0].path, PathBuf::from("a.txt"));
+    assert_eq!(result.plan.changed[1].path, PathBuf::from("sub/b.txt"));
+
+    let report = updater::selective_update_from_archive(
+        &zip_path,
+        &game_dir,
+        &SelectiveOptions {
+            deletion: gameup::diff::DeletionOptions {
+                confirm_delete: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        &Progress::silent(),
+    )
+    .unwrap();
+    assert_eq!(report.files_written, 2);
+    assert_eq!(std::fs::read(game_dir.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(std::fs::read(game_dir.join("sub/b.txt")).unwrap(), b"beta");
+
+    build_zip(
+        &zip_path,
+        &[
+            ("App/a.txt", b"alpha-v2"),
+            ("App/sub/b.txt", b"beta-v2"),
+        ],
+    );
+    let updated = updater::selective_update_from_archive(
+        &zip_path,
+        &game_dir,
+        &SelectiveOptions {
+            deletion: gameup::diff::DeletionOptions {
+                confirm_delete: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        &Progress::silent(),
+    )
+    .unwrap();
+    assert_eq!(updated.files_written, 2);
+    assert_eq!(std::fs::read(game_dir.join("a.txt")).unwrap(), b"alpha-v2");
+    assert_eq!(std::fs::read(game_dir.join("sub/b.txt")).unwrap(), b"beta-v2");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn local_selective_update_only_touches_changed_files() {
     let dir = temp_dir("local-update");
     let zip_path = dir.join("game.zip");
@@ -373,6 +445,49 @@ fn rar_available() -> bool {
 }
 
 #[test]
+fn rar_auto_prefix_applies_single_root_layout() {
+    if !seven_zip_available() || !rar_available() {
+        eprintln!("skipping: 7z or rar not available");
+        return;
+    }
+
+    let dir = temp_dir("reinstall-rar-auto-prefix");
+    let src = dir.join("src");
+    write_file(&src, "App/bin/app.txt", b"rar application payload");
+
+    let archive_path = dir.join("app.rar");
+    let status = Command::new("rar")
+        .args(["a", "-idq"])
+        .arg(&archive_path)
+        .arg("App")
+        .current_dir(&src)
+        .status()
+        .unwrap();
+    assert!(status.success(), "failed to create RAR test archive");
+
+    let target_dir = dir.join("installed");
+    let options = ReinstallOptions {
+        include_prefix: None,
+        deletion: gameup::diff::DeletionOptions {
+            confirm_delete: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let plan = reinstall::plan_reinstall(&archive_path, &target_dir, &options).unwrap();
+    assert_eq!(plan.plan.detected_prefix.as_deref(), Some("App/"));
+
+    let (progress, _) = collect_events();
+    reinstall::reinstall_archive(&archive_path, &target_dir, &options, &progress).unwrap();
+    assert_eq!(
+        std::fs::read(target_dir.join("bin/app.txt")).unwrap(),
+        b"rar application payload"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn rar_archive_falls_back_to_clean_full_reinstall() {
     if !seven_zip_available() || !rar_available() {
         eprintln!("skipping: 7z or rar not available");
@@ -556,6 +671,48 @@ fn seven_zip_archive_falls_back_to_clean_full_reinstall() {
 }
 
 #[test]
+fn seven_zip_auto_prefix_applies_single_root_layout() {
+    if !seven_zip_available() {
+        eprintln!("skipping: 7z not available");
+        return;
+    }
+
+    let dir = temp_dir("reinstall-7z-auto-prefix");
+    let src = dir.join("src");
+    write_file(&src, "App/bin/app.txt", b"application payload");
+    let archive_path = dir.join("app.7z");
+    let status = Command::new(seven_zip_tool())
+        .args(["a", "-t7z", "-bd"])
+        .arg(&archive_path)
+        .arg(".")
+        .current_dir(&src)
+        .status()
+        .unwrap();
+    assert!(status.success(), "failed to create 7z test archive");
+
+    let target_dir = dir.join("installed");
+    let options = ReinstallOptions {
+        include_prefix: None,
+        deletion: gameup::diff::DeletionOptions {
+            confirm_delete: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let plan = reinstall::plan_reinstall(&archive_path, &target_dir, &options).unwrap();
+    assert_eq!(plan.plan.detected_prefix.as_deref(), Some("App/"));
+
+    let (progress, _) = collect_events();
+    reinstall::reinstall_archive(&archive_path, &target_dir, &options, &progress).unwrap();
+    assert_eq!(
+        std::fs::read(target_dir.join("bin/app.txt")).unwrap(),
+        b"application payload"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn reinstall_requires_confirmation_and_preserves_kept_files() {
     if !seven_zip_available() {
         eprintln!("skipping reinstall keep test: 7z not found");
@@ -619,6 +776,28 @@ fn reinstall_requires_confirmation_and_preserves_kept_files() {
         e,
         UpdateEvent::FileKept { path } if path == &PathBuf::from("saves/keep_me.sav")
     )));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_plan_displays_auto_detected_prefix() {
+    let dir = temp_dir("cli-auto-prefix");
+    let zip_path = dir.join("app.zip");
+    build_zip(&zip_path, &[("App/a.txt", b"a")]);
+
+    let bin = env!("CARGO_BIN_EXE_gameup");
+    let out = Command::new(bin)
+        .args(["plan", "--archive"])
+        .arg(&zip_path)
+        .args(["--target-dir"])
+        .arg(dir.join("installed"))
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Detected archive prefix: App/"), "stdout: {stdout}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

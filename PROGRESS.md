@@ -28,6 +28,10 @@ Updated: 2026-12-15
   non-atomic low-space mode.
 - [x] T2 (C4) — deletion warning/list, explicit confirmation, keep-selection for
   ZIP/reinstall, traversal protection, and optional `.gameup-manifest` mode.
+- [x] T3 (C9/C11) — general target-folder terminology and automatic single-root
+  archive prefix resolution for ZIP and 7z/RAR listings; explicit prefix wins,
+  while root-level and multi-root layouts keep no prefix. Verified with non-game
+  apply tests and a real 7z auto-prefix reinstall test.
 
 ## Agreed decisions
 
@@ -65,14 +69,13 @@ Updated: 2026-12-15
 
 ## In progress
 
-- [ ] T3 (C9/C11) general non-game layouts and automatic single-root prefix,
-  or T4 (C10/C6-C7 foundation) UI-agnostic lifecycle/settings. T3 is independent;
-  T4 may start now because T1 and T2 are complete.
+- [x] T3 (C9/C11) — general folder terminology and automatic single-root prefix
+  resolution, with explicit `--prefix` override and multi/root fallback.
 
 ## Next
 
-1. Choose T3 or T4 from `PLAN.md`, then run the test-first slice.
-2. T5/T6 after T4; optional features follow `PLAN.md` dependencies.
+1. Start T4 (C10/C6-C7 foundation) — UI-agnostic lifecycle and settings.
+2. T5/T6 follow T4; optional features follow `PLAN.md` dependencies.
 
 ## Blocked / Open questions
 

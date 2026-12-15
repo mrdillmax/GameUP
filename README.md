@@ -1,6 +1,6 @@
 # GameUP
 
-Rust CLI for updating (or installing) a local game folder from an archive in a
+Rust CLI for updating or installing any local folder from an archive or a
 BitTorrent swarm, downloading only the pieces that cover new or modified files.
 
 ## How it works
@@ -16,7 +16,7 @@ BitTorrent swarm, downloading only the pieces that cover new or modified files.
      atomically renamed into place.
 - **7z and RAR archives** fall back to a clean full reinstall: the archive is
   listed with the external `7z` executable, changes are shown, the archive is
-  extracted to a sibling staging folder, and only then is the old game folder
+  extracted to a sibling staging folder, and only then is the old target folder
   replaced. On extraction failure the old install is untouched.
 - RAR support delegates extraction to the system `7z` process (7-Zip); GameUP
   does not link or bundle UnRAR code, so there are no UnRAR licensing issues.
@@ -27,17 +27,17 @@ BitTorrent swarm, downloading only the pieces that cover new or modified files.
 
 ```sh
 # Show planned changes and disk space requirements (no modifications)
-gameup plan --archive game.zip --game-dir "/path/to/Game" --prefix "Game/"
-gameup plan --torrent game.zip.torrent --peer 127.0.0.1:6881 --game-dir "/path/to/Game"
+gameup plan --archive app.zip --target-dir "/path/to/App"
+gameup plan --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/to/App"
 
 # Apply a selective ZIP update or a clean 7z/RAR reinstall
-gameup update --archive game.zip --game-dir "/path/to/Game" --prefix "Game/" --confirm-delete
-gameup update --torrent game.zip.torrent --peer 127.0.0.1:6881 --game-dir "/path/to/Game"
-gameup update --torrent game.zip.torrent --peer 127.0.0.1:6881 --game-dir "/path/to/Game" --force-reinstall
+gameup update --archive app.zip --target-dir "/path/to/App" --confirm-delete
+gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/to/App"
+gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/to/App" --force-reinstall
 
-# Install a game into a new or empty directory (--force cleanly replaces a non-empty one)
-gameup install --archive game.zip --game-dir "/path/to/Game" --prefix "Game/"
-gameup install --torrent game.zip.torrent --peer 127.0.0.1:6881 --game-dir "/path/to/Game"
+# Install into a new or empty directory (--force cleanly replaces a non-empty one)
+gameup install --archive app.zip --target-dir "/path/to/App"
+gameup install --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/to/App"
 
 # Share an archive over BitTorrent
 gameup create-torrent game.zip

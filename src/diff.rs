@@ -190,6 +190,36 @@ pub fn file_crc32(path: &Path) -> Result<(u32, u64), DiffError> {
     Ok((hasher.finalize(), total))
 }
 
+/// Resolve an explicit archive prefix or detect one obvious single root.
+/// A prefix is detected only when every file entry belongs to the same
+/// top-level directory; root-level files and multi-root layouts return `None`.
+pub fn resolve_archive_prefix(explicit: Option<&str>, names: &[&str]) -> Option<String> {
+    if let Some(prefix) = explicit {
+        return normalize_prefix(Some(prefix));
+    }
+
+    let mut root: Option<String> = None;
+    for name in names {
+        let normalized = name.replace('\\', "/");
+        if normalized.is_empty() || normalized.ends_with('/') {
+            continue;
+        }
+        let Some((first, rest)) = normalized.split_once('/') else {
+            return None;
+        };
+        if first.is_empty() || first == "." || first == ".." || rest.is_empty() {
+            return None;
+        }
+        match &root {
+            Some(current) if current != first => return None,
+            None => root = Some(first.to_string()),
+            _ => {}
+        }
+    }
+
+    root.map(|first| format!("{first}/"))
+}
+
 fn normalize_prefix(prefix: Option<&str>) -> Option<String> {
     let p = prefix?.replace('\\', "/");
     let p = p.trim_start_matches('/');
@@ -439,6 +469,23 @@ mod tests {
             std::fs::create_dir_all(parent).unwrap();
         }
         std::fs::write(path, data).unwrap();
+    }
+
+    #[test]
+    fn resolves_explicit_prefix_and_auto_detects_only_a_single_root() {
+        assert_eq!(
+            resolve_archive_prefix(Some("Game"), &["Game/a.txt", "Game/sub/b.txt"]),
+            Some("Game/".to_string())
+        );
+        assert_eq!(
+            resolve_archive_prefix(None, &["App/a.txt", "App/sub/b.txt"]),
+            Some("App/".to_string())
+        );
+        assert_eq!(
+            resolve_archive_prefix(None, &["App/a.txt", "Docs/readme.txt"]),
+            None
+        );
+        assert_eq!(resolve_archive_prefix(None, &["a.txt", "b.txt"]), None);
     }
 
     #[test]

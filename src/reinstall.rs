@@ -360,11 +360,18 @@ fn plan_reinstall_with_format(
         .filter(|e| !e.is_dir)
         .map(listed_to_zip_entry)
         .collect();
+    let names: Vec<&str> = zip_entries.iter().map(|entry| entry.filename.as_str()).collect();
+    let resolved_prefix = diff::resolve_archive_prefix(options.include_prefix.as_deref(), &names);
+    let detected_prefix = if options.include_prefix.is_none() {
+        resolved_prefix.clone()
+    } else {
+        None
+    };
     let mut manifest = diff::diff_archive(
         &zip_entries,
         game_dir,
         &DiffOptions {
-            include_prefix: options.include_prefix.clone(),
+            include_prefix: resolved_prefix,
             compute_delete_list: true,
         },
     )?;
@@ -373,6 +380,7 @@ fn plan_reinstall_with_format(
     manifest.delete_list = to_delete;
     let mut plan = crate::updater::plan_from_manifest(archive_size, zip_entries.len(), &manifest);
     plan.kept_files = kept_files;
+    plan.detected_prefix = detected_prefix;
     let kept_bytes: u64 = plan
         .kept_files
         .iter()
@@ -538,6 +546,11 @@ pub fn reinstall_archive(
 ) -> Result<ReinstallReport, ReinstallError> {
     let format = detect_format(archive)?;
     let plan = plan_reinstall_with_format(archive, format, game_dir, options)?;
+    let mut effective_options = options.clone();
+    if effective_options.include_prefix.is_none() {
+        effective_options.include_prefix = plan.plan.detected_prefix.clone();
+    }
+    let options = &effective_options;
     progress.emit(&UpdateEvent::ReinstallPlanned {
         plan: plan.plan.clone(),
         format: format.label().to_string(),

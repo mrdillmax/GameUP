@@ -18,7 +18,7 @@ use std::time::Duration;
 #[command(
     name = "gameup",
     version,
-    about = "Selective BitTorrent game updater: updates a game folder from a zipped archive \
+    about = "Selective BitTorrent folder updater: updates any folder from an archive \
              transferring only the pieces with changed files. 7z/RAR archives fall back to a \
              clean full reinstall (old folder removed, archive fully unpacked)."
 )]
@@ -33,7 +33,7 @@ enum Command {
     Plan(PlanArgs),
     /// Apply an update: selective for ZIP, full clean reinstall for 7z/RAR
     Update(UpdateArgs),
-    /// Install a game archive into a (new or empty) directory
+    /// Install an archive into a (new or empty) directory
     Install(InstallArgs),
     /// Create a .torrent for a single-file archive
     CreateTorrent(CreateTorrentArgs),
@@ -43,9 +43,9 @@ enum Command {
 
 #[derive(Args, Clone)]
 struct TargetArgs {
-    /// Installed game directory to update
-    #[arg(long, value_name = "DIR")]
-    game_dir: PathBuf,
+    /// Installed target directory to update
+    #[arg(long = "target-dir", visible_alias = "game-dir", value_name = "DIR")]
+    target_dir: PathBuf,
 
     /// Local archive (.zip, .7z or .rar)
     #[arg(long, value_name = "PATH", conflicts_with = "torrent")]
@@ -123,7 +123,7 @@ struct UpdateArgs {
     #[command(flatten)]
     target: TargetArgs,
 
-    /// Simulate: show planned changes but do not touch the game directory
+    /// Simulate: show planned changes but do not touch the target directory
     #[arg(long)]
     dry_run: bool,
 }
@@ -133,7 +133,7 @@ struct InstallArgs {
     #[command(flatten)]
     target: TargetArgs,
 
-    /// Replace an existing non-empty game directory
+    /// Replace an existing non-empty target directory
     #[arg(long)]
     force: bool,
 }
@@ -293,7 +293,7 @@ fn cmd_plan(target: TargetArgs) -> Result<()> {
             ArchiveFormat::Zip if !target.force_reinstall => {
                 updater::plan_from_local_archive(
                     archive,
-                    &target.game_dir,
+                    &target.target_dir,
                     &selective_options(&target),
                     &progress,
                 )?;
@@ -301,7 +301,7 @@ fn cmd_plan(target: TargetArgs) -> Result<()> {
             _ => {
                 let plan = reinstall::plan_reinstall(
                     archive,
-                    &target.game_dir,
+                    &target.target_dir,
                     &reinstall_options(&target),
                 )?;
                 println!("Full reinstall ({}) planned:", plan.format.label());
@@ -329,7 +329,7 @@ fn cmd_plan(target: TargetArgs) -> Result<()> {
     if format == Some(ArchiveFormat::Zip) && !target.force_reinstall {
         updater::plan_from_open_torrent(
             reader,
-            &target.game_dir,
+            &target.target_dir,
             &selective_options(&target),
             &progress,
         )?;
@@ -343,11 +343,11 @@ fn cmd_plan(target: TargetArgs) -> Result<()> {
         };
         println!(
             "{label} archive in torrent: {why}, so `update` will download the full archive and \
-             perform a clean reinstall (old game folder removed, archive fully unpacked). Showing \
+             perform a clean reinstall (old target folder removed, archive fully unpacked). Showing \
              the exact change list requires the archive; run `gameup update` (or `gameup plan \
              --archive <path>` on a downloaded copy)."
         );
-        if let Some(space) = disk::disk_space_for_path(&target.game_dir) {
+        if let Some(space) = disk::disk_space_for_path(&target.target_dir) {
             println!(
                 "Disk space: {} free of {} on target filesystem; full archive is {} (unpacked size \
                  is checked during extraction).",
@@ -375,7 +375,7 @@ fn cmd_update(args: UpdateArgs) -> Result<()> {
             ArchiveFormat::Zip if !target.force_reinstall => {
                 updater::selective_update_from_archive(
                     archive,
-                    &target.game_dir,
+                    &target.target_dir,
                     &selective_options(&target),
                     &progress,
                 )?;
@@ -383,7 +383,7 @@ fn cmd_update(args: UpdateArgs) -> Result<()> {
             _ => {
                 reinstall::reinstall_archive(
                     archive,
-                    &target.game_dir,
+                    &target.target_dir,
                     &reinstall_options(&target),
                     &progress,
                 )?;
@@ -398,7 +398,7 @@ fn cmd_update(args: UpdateArgs) -> Result<()> {
     match updater::update_from_torrent_auto(
         spec,
         config,
-        &target.game_dir,
+        &target.target_dir,
         &selective_options(&target),
         &reinstall_options(&target),
         target.force_reinstall,
@@ -419,26 +419,26 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
     if target.archive.is_none() && target.torrent.is_none() {
         bail!("either --archive <PATH> or --torrent <FILE|MAGNET> is required");
     }
-    match std::fs::metadata(&target.game_dir) {
+    match std::fs::metadata(&target.target_dir) {
         Ok(meta) if meta.is_dir() => {
-            let non_empty = std::fs::read_dir(&target.game_dir)
-                .with_context(|| format!("cannot read '{}'", target.game_dir.display()))?
+            let non_empty = std::fs::read_dir(&target.target_dir)
+                .with_context(|| format!("cannot read '{}'", target.target_dir.display()))?
                 .next()
                 .is_some();
             if non_empty && !args.force {
                 bail!(
-                    "game directory '{}' already exists and is not empty; pass --force to install over it",
-                    target.game_dir.display()
+                    "target directory '{}' already exists and is not empty; pass --force to install over it",
+                    target.target_dir.display()
                 );
             }
         }
         Ok(_) => bail!(
             "game path '{}' exists and is not a directory",
-            target.game_dir.display()
+            target.target_dir.display()
         ),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            return Err(e).with_context(|| format!("cannot inspect '{}'", target.game_dir.display()));
+            return Err(e).with_context(|| format!("cannot inspect '{}'", target.target_dir.display()));
         }
     }
     let progress = make_progress(true);
@@ -449,7 +449,7 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
                 options.delete_orphans = true;
                 updater::selective_update_from_archive(
                     archive,
-                    &target.game_dir,
+                    &target.target_dir,
                     &options,
                     &progress,
                 )?;
@@ -457,7 +457,7 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
             _ => {
                 reinstall::reinstall_archive(
                     archive,
-                    &target.game_dir,
+                    &target.target_dir,
                     &reinstall_options(&target),
                     &progress,
                 )?;
@@ -474,7 +474,7 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
     match updater::update_from_torrent_auto(
         spec,
         config,
-        &target.game_dir,
+        &target.target_dir,
         &selective,
         &reinstall_options(&target),
         args.force,
@@ -550,7 +550,7 @@ fn cmd_seed(args: SeedArgs) -> Result<()> {
         seeder.listen_port
     );
     println!(
-        "Peers can connect with: gameup update --torrent {} --peer 127.0.0.1:{} --game-dir <DIR>",
+        "Peers can connect with: gameup update --torrent {} --peer 127.0.0.1:{} --target-dir <DIR>",
         torrent_path.display(),
         seeder.listen_port
     );
@@ -711,6 +711,9 @@ fn print_event(event: &UpdateEvent, orphans_checked: bool) {
 }
 
 fn print_plan(plan: &PlanSummary, orphans_checked: bool) {
+    if let Some(prefix) = &plan.detected_prefix {
+        println!("Detected archive prefix: {prefix}");
+    }
     let new = plan.new_files();
     let modified = plan.modified_files();
     let deleted = plan.delete_files.len();

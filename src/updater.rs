@@ -69,6 +69,9 @@ pub struct PlanSummary {
     pub delete_files: Vec<PathBuf>,
     /// Local files absent from the archive that the user chose to keep.
     pub kept_files: Vec<PathBuf>,
+    /// Automatically detected single archive root; `None` for explicit prefixes,
+    /// root-level layouts, and multi-root archives.
+    pub detected_prefix: Option<String>,
     /// Sum of compressed sizes of changed entries (bytes to decompress/extract).
     pub changed_compressed_bytes: u64,
     /// Sum of uncompressed sizes of changed entries.
@@ -281,6 +284,7 @@ pub(crate) fn plan_from_manifest(
         skipped_count: manifest.skipped_count,
         delete_files: manifest.delete_list.files.clone(),
         kept_files: Vec::new(),
+        detected_prefix: None,
         changed_compressed_bytes,
         changed_uncompressed_bytes,
         required_disk_bytes,
@@ -309,12 +313,26 @@ fn prepare<R: Read + Seek>(
 ) -> Result<(ZipArchive, DiffManifest, PlanSummary), UpdateError> {
     progress.emit(&UpdateEvent::ParsingArchive);
     let archive = ZipArchive::parse_tail(reader, archive_len)?;
-    let mut manifest = diff::diff_archive(&archive.entries, game_dir, &diff_options(options))?;
+    let names: Vec<&str> = archive.entries.iter().map(|entry| entry.filename.as_str()).collect();
+    let resolved_prefix = diff::resolve_archive_prefix(options.include_prefix.as_deref(), &names);
+    let detected_prefix = if options.include_prefix.is_none() {
+        resolved_prefix.clone()
+    } else {
+        None
+    };
+    let mut effective_options = options.clone();
+    effective_options.include_prefix = resolved_prefix;
+    let mut manifest = diff::diff_archive(
+        &archive.entries,
+        game_dir,
+        &diff_options(&effective_options),
+    )?;
     let (to_delete, kept_files) =
         diff::partition_delete_list(&manifest.delete_list, &options.deletion.keep_files);
     manifest.delete_list = to_delete;
     let mut plan = plan_from_manifest(archive_len, archive.entries.len(), &manifest);
     plan.kept_files = kept_files;
+    plan.detected_prefix = detected_prefix;
     if let Some(wd) = work_dir {
         if disk::same_filesystem(wd, game_dir) {
             let work_bytes = plan.changed_compressed_bytes;
@@ -449,8 +467,12 @@ fn selective_update_from_reader_with_work<R: Read + Seek>(
     }
 
     if options.use_manifest {
+        let effective_prefix = options
+            .include_prefix
+            .as_deref()
+            .or(plan.detected_prefix.as_deref());
         let install_manifest =
-            diff::build_install_manifest(&archive.entries, options.include_prefix.as_deref())?;
+            diff::build_install_manifest(&archive.entries, effective_prefix)?;
         install_manifest.save(game_dir)?;
     }
 

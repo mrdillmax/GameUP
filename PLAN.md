@@ -1,6 +1,6 @@
 # GameUP PLAN
 
-Status: Active — P0.1, T1, and T2 are complete; task ordering and dependencies
+Status: Active — P0.1, T1, T2, and T3 are complete; task ordering and dependencies
 continue in [`PROGRESS.md`](PROGRESS.md), with acceptance criteria in
 [`SPEC.md`](SPEC.md).
 
@@ -44,7 +44,7 @@ Implementation proceeds task by task in dependency order; tests come first.
   non-interactive confirmation guard, optional manifest recording/updating
   without changing defaults, path-traversal protection.
 
-### T3 — General non-game content and auto-prefix (C9, C11)
+### T3 — General non-game content and auto-prefix (C9, C11) ✅
 
 - Dependencies: P0.1 confirmation of general support (resolved); no dependency
   on T1/T2/T4/T5/T6/T7.
