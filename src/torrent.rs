@@ -79,6 +79,7 @@ pub fn create_torrent_bytes(archive: &Path, piece_size: u32) -> Result<Vec<u8>, 
 
 pub struct TorrentReader {
     session: LtSession,
+    pub save_dir: PathBuf,
     pub piece_length: u64,
     pub num_pieces: usize,
     pub total_size: u64,
@@ -167,6 +168,7 @@ impl TorrentReader {
 
         let mut reader = Self {
             session,
+            save_dir: config.save_dir,
             piece_length: meta.piece_length,
             num_pieces: meta.num_pieces,
             total_size: meta.total_size,

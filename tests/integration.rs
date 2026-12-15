@@ -102,6 +102,7 @@ fn local_selective_update_only_touches_changed_files() {
         &SelectiveOptions {
             include_prefix: Some("Game/".into()),
             delete_orphans: true,
+            ..Default::default()
         },
         &progress,
     )
@@ -162,6 +163,7 @@ fn local_selective_update_only_touches_changed_files() {
         &SelectiveOptions {
             include_prefix: Some("Game/".into()),
             delete_orphans: true,
+            ..Default::default()
         },
         &Progress::silent(),
     )
@@ -284,6 +286,7 @@ fn torrent_selective_update_transfers_fewer_bytes_than_archive() {
         &SelectiveOptions {
             include_prefix: Some("Game/".into()),
             delete_orphans: true,
+            ..Default::default()
         },
         &progress,
     )
@@ -400,6 +403,7 @@ fn rar_archive_falls_back_to_clean_full_reinstall() {
     let options = ReinstallOptions {
         include_prefix: Some("Crime Simulator/".into()),
         tools: reinstall::ToolConfig::default(),
+        ..Default::default()
     };
     let plan = reinstall::plan_reinstall(&archive_path, &game_dir, &options).unwrap();
     assert_eq!(plan.format, reinstall::ArchiveFormat::Rar);
@@ -475,6 +479,7 @@ fn seven_zip_archive_falls_back_to_clean_full_reinstall() {
     let options = ReinstallOptions {
         include_prefix: Some("Crime Simulator/".into()),
         tools: reinstall::ToolConfig::default(),
+        ..Default::default()
     };
 
     // Plan shows added / modified / deleted entries, without touching the disk.

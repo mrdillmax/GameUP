@@ -92,6 +92,17 @@ struct TargetArgs {
     /// Path to the 7z executable used for 7z/RAR listing and extraction
     #[arg(long, value_name = "PATH")]
     seven_zip: Option<PathBuf>,
+
+    /// Non-atomic low-space mode: removes old files before writing new ones
+    /// so only roughly the net change in disk space is required (requires
+    /// --confirm-low-space-risk)
+    #[arg(long)]
+    low_space: bool,
+
+    /// Acknowledge that --low-space is non-atomic and interruption can
+    /// corrupt or lose replaced files
+    #[arg(long)]
+    confirm_low_space_risk: bool,
 }
 
 #[derive(Args)]
@@ -168,10 +179,19 @@ fn main() -> Result<()> {
     }
 }
 
+fn disk_budget_options(target: &TargetArgs) -> disk::DiskBudgetOptions {
+    disk::DiskBudgetOptions {
+        low_space_mode: target.low_space,
+        confirm_low_space_risk: target.confirm_low_space_risk,
+        available_space_override: None,
+    }
+}
+
 fn selective_options(target: &TargetArgs) -> SelectiveOptions {
     SelectiveOptions {
         include_prefix: target.prefix.clone(),
         delete_orphans: target.delete_orphans,
+        disk: disk_budget_options(target),
     }
 }
 
@@ -183,6 +203,7 @@ fn reinstall_options(target: &TargetArgs) -> ReinstallOptions {
     ReinstallOptions {
         include_prefix: target.prefix.clone(),
         tools,
+        disk: disk_budget_options(target),
     }
 }
 
@@ -549,6 +570,16 @@ fn human(bytes: u64) -> String {
     }
 }
 
+fn human_signed(bytes: i64) -> String {
+    if bytes > 0 {
+        format!("+{}", human(bytes as u64))
+    } else if bytes < 0 {
+        format!("-{}", human(bytes.unsigned_abs()))
+    } else {
+        "0 B".to_string()
+    }
+}
+
 fn make_progress(orphans_checked: bool) -> Progress {
     Progress::new(move |event| print_event(event, orphans_checked))
 }
@@ -709,6 +740,13 @@ fn print_plan(plan: &PlanSummary, orphans_checked: bool) {
             human(plan.changed_compressed_bytes)
         );
     }
+    let acct = plan.disk_accounting;
+    println!(
+        "Disk impact: net permanent change {}; temporary peak {} (low-space non-atomic peak {}).",
+        human_signed(acct.net_change_bytes),
+        human(acct.temporary_peak_bytes),
+        human(acct.low_space_peak_bytes),
+    );
     if let (Some(free), Some(total)) = (plan.free_disk_bytes, plan.disk_total_bytes) {
         let needed = plan.required_disk_bytes;
         let status = if free >= needed {
@@ -717,7 +755,7 @@ fn print_plan(plan: &PlanSummary, orphans_checked: bool) {
             format!("NOT ENOUGH, short by {}", human(needed - free))
         };
         println!(
-            "Disk space: {} free of {} on target filesystem; needs {} for this plan ({status}).",
+            "Disk space: {} free of {} on target filesystem; needs {} peak for this plan ({status}).",
             human(free),
             human(total),
             human(needed)
@@ -751,10 +789,13 @@ fn print_report(report: &UpdateReport) {
             saved_pct
         );
     }
+    let acct = report.plan.disk_accounting;
     println!(
-        "Done: {} file(s) written ({}), {} deleted.",
+        "Done: {} file(s) written ({}), {} deleted; net disk change {} (temporary peak {}).",
         report.files_written,
         human(report.bytes_written),
-        report.files_deleted
+        report.files_deleted,
+        human_signed(acct.net_change_bytes),
+        human(acct.temporary_peak_bytes),
     );
 }

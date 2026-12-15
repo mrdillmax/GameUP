@@ -10,6 +10,7 @@
 //!    into place.
 
 use crate::diff::{self, DiffOptions};
+use crate::disk::{self, DiskAccounting, DiskBudgetError, DiskBudgetOptions};
 use crate::updater::{PlanSummary, Progress, UpdateEvent};
 use crate::ziparch::ZipEntry;
 use std::collections::HashMap;
@@ -77,6 +78,8 @@ pub enum ReinstallError {
     UnexpectedOutput(String),
     #[error("diff error: {0}")]
     Diff(#[from] diff::DiffError),
+    #[error(transparent)]
+    DiskBudget(#[from] DiskBudgetError),
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +101,8 @@ impl Default for ToolConfig {
 pub struct ReinstallOptions {
     pub include_prefix: Option<String>,
     pub tools: ToolConfig,
+    /// Disk-space budget and low-space mode options.
+    pub disk: DiskBudgetOptions,
 }
 
 impl Default for ReinstallOptions {
@@ -105,6 +110,7 @@ impl Default for ReinstallOptions {
         Self {
             include_prefix: None,
             tools: ToolConfig::default(),
+            disk: DiskBudgetOptions::default(),
         }
     }
 }
@@ -348,12 +354,23 @@ fn plan_reinstall_with_format(
         },
     )?;
     let mut plan = crate::updater::plan_from_manifest(archive_size, zip_entries.len(), &manifest);
-    // Staging is extracted next to the game folder, so the full unpacked
-    // archive must fit on that filesystem before the old install is removed.
-    plan.required_disk_bytes = total_uncompressed;
-    if let Some(space) = crate::disk::disk_space_for_path(game_dir) {
+    let existing_bytes = dir_total_bytes(game_dir);
+    let net_change = i128::from(total_uncompressed) - i128::from(existing_bytes);
+    plan.disk_accounting = DiskAccounting {
+        net_change_bytes: net_change.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
+        // Staging is extracted next to the game folder before old install removal.
+        temporary_peak_bytes: total_uncompressed,
+        // Low-space mode removes the old install before extracting.
+        low_space_peak_bytes: net_change.max(0).min(i128::from(u64::MAX)) as u64,
+    };
+    plan.required_disk_bytes =
+        disk::required_free_bytes(plan.disk_accounting, options.disk.low_space_mode);
+    if let Some(space) = disk::disk_space_for_path(game_dir) {
         plan.free_disk_bytes = Some(space.available);
         plan.disk_total_bytes = Some(space.total);
+    }
+    if let Some(avail) = options.disk.available_space_override {
+        plan.free_disk_bytes = Some(avail);
     }
     Ok(ReinstallPlan {
         format,
@@ -378,6 +395,30 @@ impl Drop for StagingGuard {
     }
 }
 
+fn dir_total_bytes(dir: &Path) -> u64 {
+    if !dir.is_dir() {
+        return 0;
+    }
+    let mut total = 0u64;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
+            total = total.saturating_add(dir_total_bytes(&path));
+        } else if ft.is_file() {
+            if let Ok(meta) = entry.metadata() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
 fn normalize_game_dir(game_dir: &Path) -> std::io::Result<PathBuf> {
     if game_dir.exists() {
         game_dir.canonicalize()
@@ -386,10 +427,26 @@ fn normalize_game_dir(game_dir: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-/// Full reinstall: extract the entire archive into a staging folder next to the
-/// game folder, verify extraction succeeded, delete the old game folder and
-/// move the new tree into place. On failure before deletion the old install is
-/// left untouched and the staging folder is removed.
+fn remove_existing_target(game_dir: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(game_dir) {
+        Ok(meta) => {
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                fs::remove_dir_all(game_dir)
+            } else {
+                fs::remove_file(game_dir)
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Full reinstall: in default atomic mode, extract the entire archive into a
+/// staging folder next to the game folder, verify extraction succeeded, delete
+/// the old game folder and move the new tree into place (leaving the old install
+/// untouched on any failure before deletion). In confirmed `low_space_mode`,
+/// the old game folder is removed before extraction so only roughly the net
+/// change in disk space is needed (non-atomic).
 pub fn reinstall_archive(
     archive: &Path,
     game_dir: &Path,
@@ -403,6 +460,11 @@ pub fn reinstall_archive(
         format: format.label().to_string(),
         reason: plan.reason.clone(),
     });
+    disk::enforce_budget(
+        plan.plan.free_disk_bytes,
+        plan.plan.disk_accounting,
+        &options.disk,
+    )?;
 
     let game_dir = normalize_game_dir(game_dir)?;
     let name = game_dir
@@ -430,6 +492,12 @@ pub fn reinstall_archive(
         path: staging.clone(),
         active: true,
     };
+
+    if options.disk.low_space_mode {
+        // Non-atomic low-space mode: remove the old install before extracting
+        // so only net growth is needed.
+        remove_existing_target(&game_dir)?;
+    }
 
     progress.emit(&UpdateEvent::ExtractStarted {
         total_entries: plan.total_entries,
@@ -475,17 +543,7 @@ pub fn reinstall_archive(
     };
 
     // --- Swap: delete old install, move new tree into place --------------
-    match fs::symlink_metadata(&game_dir) {
-        Ok(meta) => {
-            if meta.is_dir() && !meta.file_type().is_symlink() {
-                fs::remove_dir_all(&game_dir)?;
-            } else {
-                fs::remove_file(&game_dir)?;
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
-    }
+    remove_existing_target(&game_dir)?;
     if let Err(e) = fs::rename(&content, &game_dir) {
         return Err(ReinstallError::Io(e));
     }
@@ -563,5 +621,50 @@ CRC = 3610A686
         assert_eq!(normalized_prefix(Some("/Game")), Some("Game".into()));
         assert_eq!(normalized_prefix(Some("")), None);
         assert_eq!(normalized_prefix(None), None);
+    }
+
+    #[test]
+    fn reinstall_budget_blocks_below_peak_and_requires_low_space_confirmation() {
+        let dir = std::env::temp_dir().join(format!("gameup-reinstall-budget-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("game.7z");
+        fs::write(&archive, b"7z\xbc\xaf\x27\x1cdummy").unwrap();
+        let game_dir = dir.join("game");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::write(game_dir.join("old.bin"), vec![0u8; 4096]).unwrap();
+
+        let acct = DiskAccounting {
+            net_change_bytes: 512,
+            temporary_peak_bytes: 4608,
+            low_space_peak_bytes: 512,
+        };
+        let default_opts = DiskBudgetOptions {
+            available_space_override: Some(1024),
+            ..Default::default()
+        };
+        assert_eq!(
+            disk::enforce_budget(Some(1024), acct, &default_opts),
+            Err(DiskBudgetError::Insufficient {
+                needed: 4608,
+                available: 1024,
+            })
+        );
+        let unconfirmed_low = DiskBudgetOptions {
+            low_space_mode: true,
+            confirm_low_space_risk: false,
+            available_space_override: Some(1024),
+        };
+        assert_eq!(
+            disk::enforce_budget(Some(1024), acct, &unconfirmed_low),
+            Err(DiskBudgetError::LowSpaceRiskNotConfirmed)
+        );
+        let confirmed_low = DiskBudgetOptions {
+            low_space_mode: true,
+            confirm_low_space_risk: true,
+            available_space_override: Some(1024),
+        };
+        assert_eq!(disk::enforce_budget(Some(1024), acct, &confirmed_low), Ok(()));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

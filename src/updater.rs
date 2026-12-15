@@ -7,6 +7,7 @@
 //! into place. Orphaned files are deleted only after all writes succeeded.
 
 use crate::diff::{self, ChangeReason, DiffManifest, DiffOptions};
+use crate::disk::{self, DiskAccounting, DiskBudgetError, DiskBudgetOptions, SpaceOp};
 use crate::torrent::{
     TorrentConfig, TorrentError, TorrentReader, TorrentSourceSpec,
 };
@@ -33,6 +34,8 @@ pub enum UpdateError {
     UnsupportedArchive(String),
     #[error("reinstall error: {0}")]
     Reinstall(#[from] crate::reinstall::ReinstallError),
+    #[error(transparent)]
+    DiskBudget(#[from] DiskBudgetError),
 }
 
 /// One planned change, suitable for displaying to a user (CLI/TUI/GUI).
@@ -45,6 +48,7 @@ pub struct PlannedChange {
     pub reason: ChangeReason,
     pub compressed_size: u64,
     pub uncompressed_size: u64,
+    pub old_size: u64,
     pub crc32: u32,
 }
 
@@ -62,6 +66,10 @@ pub struct PlanSummary {
     pub changed_uncompressed_bytes: u64,
     /// Disk space needed on the game filesystem to perform this plan.
     pub required_disk_bytes: u64,
+    /// Net permanent and temporary peak disk usage for this plan.
+    pub disk_accounting: DiskAccounting,
+    /// Work/cache bytes on the target filesystem during the update.
+    pub work_disk_bytes: u64,
     /// Free bytes on the filesystem containing the game directory.
     pub free_disk_bytes: Option<u64>,
     /// Total size of the filesystem containing the game directory.
@@ -177,6 +185,8 @@ pub struct SelectiveOptions {
     pub include_prefix: Option<String>,
     /// Delete local files that are not present in the archive.
     pub delete_orphans: bool,
+    /// Disk-space budget and low-space mode options.
+    pub disk: DiskBudgetOptions,
 }
 
 #[derive(Debug, Clone)]
@@ -195,9 +205,24 @@ fn into_slice(manifest: &DiffManifest) -> Vec<PlannedChange> {
             reason: c.reason,
             compressed_size: c.entry.compressed_size,
             uncompressed_size: c.entry.uncompressed_size,
+            old_size: c.old_size(),
             crc32: c.entry.crc32,
         })
         .collect()
+}
+
+fn space_ops_from_manifest(manifest: &DiffManifest, changed: &[PlannedChange]) -> Vec<SpaceOp> {
+    let mut ops: Vec<SpaceOp> = changed
+        .iter()
+        .map(|c| SpaceOp::Write {
+            old_size: c.old_size,
+            new_size: c.uncompressed_size,
+        })
+        .collect();
+    for &old_size in &manifest.delete_list.sizes {
+        ops.push(SpaceOp::Delete { old_size });
+    }
+    ops
 }
 
 /// Build a UI-friendly plan summary from a diff manifest.
@@ -209,6 +234,9 @@ pub(crate) fn plan_from_manifest(
     let changed = into_slice(manifest);
     let changed_compressed_bytes = changed.iter().map(|c| c.compressed_size).sum();
     let changed_uncompressed_bytes = changed.iter().map(|c| c.uncompressed_size).sum();
+    let ops = space_ops_from_manifest(manifest, &changed);
+    let disk_accounting = disk::account_space(&ops, 0);
+    let required_disk_bytes = disk::required_free_bytes(disk_accounting, false);
     PlanSummary {
         archive_size: archive_len,
         total_archive_entries,
@@ -218,7 +246,9 @@ pub(crate) fn plan_from_manifest(
         delete_files: manifest.delete_list.files.clone(),
         changed_compressed_bytes,
         changed_uncompressed_bytes,
-        required_disk_bytes: changed_uncompressed_bytes,
+        required_disk_bytes,
+        disk_accounting,
+        work_disk_bytes: 0,
         free_disk_bytes: None,
         disk_total_bytes: None,
     }
@@ -237,23 +267,59 @@ fn prepare<R: Read + Seek>(
     archive_len: u64,
     game_dir: &Path,
     options: &SelectiveOptions,
+    work_dir: Option<&Path>,
     progress: &Progress,
 ) -> Result<(ZipArchive, DiffManifest, PlanSummary), UpdateError> {
     progress.emit(&UpdateEvent::ParsingArchive);
     let archive = ZipArchive::parse_tail(reader, archive_len)?;
     let manifest = diff::diff_archive(&archive.entries, game_dir, &diff_options(options))?;
     let mut plan = plan_from_manifest(archive_len, archive.entries.len(), &manifest);
-    if let Some(space) = crate::disk::disk_space_for_path(game_dir) {
+    if let Some(wd) = work_dir {
+        if disk::same_filesystem(wd, game_dir) {
+            let work_bytes = plan.changed_compressed_bytes;
+            let ops = space_ops_from_manifest(&manifest, &plan.changed);
+            plan.work_disk_bytes = work_bytes;
+            plan.disk_accounting = disk::account_space(&ops, work_bytes);
+        }
+    }
+    plan.required_disk_bytes =
+        disk::required_free_bytes(plan.disk_accounting, options.disk.low_space_mode);
+    if let Some(space) = disk::disk_space_for_path(game_dir) {
         plan.free_disk_bytes = Some(space.available);
         plan.disk_total_bytes = Some(space.total);
+    }
+    if let Some(avail) = options.disk.available_space_override {
+        plan.free_disk_bytes = Some(avail);
     }
     progress.emit(&UpdateEvent::Plan(plan.clone()));
     Ok((archive, manifest, plan))
 }
 
+fn delete_orphans(
+    game_dir: &Path,
+    files: &[PathBuf],
+    progress: &Progress,
+) -> Result<usize, UpdateError> {
+    let mut deleted = 0usize;
+    for rel in files {
+        let path = game_dir.join(rel);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => {
+                fs::remove_file(&path)?;
+                deleted += 1;
+                progress.emit(&UpdateEvent::FileDeleted { path: rel.clone() });
+                prune_empty_dirs(game_dir, path.parent());
+            }
+            _ => {}
+        }
+    }
+    Ok(deleted)
+}
+
 /// Selective update from any random-access source of the archive bytes.
 /// Reads trigger whatever transfers are needed; the game folder is only
-/// modified after the plan is computed, file by file (atomically).
+/// modified after the plan is computed, file by file (atomically in default
+/// mode, or in-place after removing old files in low-space mode).
 pub fn selective_update_from_reader<R: Read + Seek>(
     reader: &mut R,
     archive_len: u64,
@@ -261,10 +327,31 @@ pub fn selective_update_from_reader<R: Read + Seek>(
     options: &SelectiveOptions,
     progress: &Progress,
 ) -> Result<UpdateReport, UpdateError> {
-    let (_archive, manifest, plan) = prepare(reader, archive_len, game_dir, options, progress)?;
+    selective_update_from_reader_with_work(reader, archive_len, game_dir, options, None, progress)
+}
+
+fn selective_update_from_reader_with_work<R: Read + Seek>(
+    reader: &mut R,
+    archive_len: u64,
+    game_dir: &Path,
+    options: &SelectiveOptions,
+    work_dir: Option<&Path>,
+    progress: &Progress,
+) -> Result<UpdateReport, UpdateError> {
+    let (_archive, manifest, plan) =
+        prepare(reader, archive_len, game_dir, options, work_dir, progress)?;
+    disk::enforce_budget(plan.free_disk_bytes, plan.disk_accounting, &options.disk)?;
+
     let total = manifest.changed.len();
     let mut files_written = 0usize;
     let mut bytes_written = 0u64;
+    let mut files_deleted = 0usize;
+
+    if options.disk.low_space_mode {
+        // Non-atomic low-space path: delete orphans up front and remove each
+        // replaced file before writing its replacement.
+        files_deleted += delete_orphans(game_dir, &manifest.delete_list.files, progress)?;
+    }
 
     for (index, change) in manifest.changed.iter().enumerate() {
         let mut entry = change.entry.clone();
@@ -284,6 +371,13 @@ pub fn selective_update_from_reader<R: Read + Seek>(
             })?;
         }
         let target = game_dir.join(&change.local_path);
+        if options.disk.low_space_mode {
+            if let Ok(meta) = fs::symlink_metadata(&target) {
+                if meta.is_file() || meta.file_type().is_symlink() {
+                    fs::remove_file(&target)?;
+                }
+            }
+        }
         write_entry_atomic(reader, &entry, &target, &change.local_path)?;
         files_written += 1;
         bytes_written += entry.uncompressed_size;
@@ -295,19 +389,9 @@ pub fn selective_update_from_reader<R: Read + Seek>(
         });
     }
 
-    // Orphaned files are deleted only after every archive entry was written.
-    let mut files_deleted = 0usize;
-    for rel in &manifest.delete_list.files {
-        let path = game_dir.join(rel);
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => {
-                fs::remove_file(&path)?;
-                files_deleted += 1;
-                progress.emit(&UpdateEvent::FileDeleted { path: rel.clone() });
-                prune_empty_dirs(game_dir, path.parent());
-            }
-            _ => {}
-        }
+    if !options.disk.low_space_mode {
+        // Orphaned files are deleted only after every archive entry was written.
+        files_deleted += delete_orphans(game_dir, &manifest.delete_list.files, progress)?;
     }
 
     let report = UpdateReport {
@@ -331,7 +415,7 @@ pub fn plan_from_local_archive(
     ziparch::reject_solid_archive(archive_path)?;
     let mut file = File::open(archive_path)?;
     let len = file.seek(SeekFrom::End(0))?;
-    let (_archive, _manifest, plan) = prepare(&mut file, len, game_dir, options, progress)?;
+    let (_archive, _manifest, plan) = prepare(&mut file, len, game_dir, options, None, progress)?;
     Ok(PlanResult { plan, torrent: None })
 }
 
@@ -398,7 +482,8 @@ pub fn plan_from_open_torrent(
         piece_length,
         pieces_total: total_pieces,
     });
-    let result = prepare(&mut reader, archive_len, game_dir, options, progress);
+    let save_dir = reader.save_dir.clone();
+    let result = prepare(&mut reader, archive_len, game_dir, options, Some(&save_dir), progress);
     let transfer = transfer_stats(&mut reader, archive_len, piece_length, total_pieces);
     let (_archive, _manifest, plan) = result?;
     Ok(PlanResult {
@@ -424,7 +509,15 @@ pub fn selective_update_from_torrent(
         piece_length,
         pieces_total: total_pieces,
     });
-    let result = selective_update_from_reader(&mut reader, archive_len, game_dir, options, progress);
+    let save_dir = reader.save_dir.clone();
+    let result = selective_update_from_reader_with_work(
+        &mut reader,
+        archive_len,
+        game_dir,
+        options,
+        Some(&save_dir),
+        progress,
+    );
     let transfer = transfer_stats(&mut reader, archive_len, piece_length, total_pieces);
     let mut report = result?;
     report.torrent = Some(transfer);
@@ -547,7 +640,14 @@ pub fn update_from_torrent_auto(
     };
 
     if format == ArchiveFormat::Zip && !force_reinstall {
-        let result = selective_update_from_reader(&mut reader, archive_len, game_dir, options, progress);
+        let result = selective_update_from_reader_with_work(
+            &mut reader,
+            archive_len,
+            game_dir,
+            options,
+            Some(&save_dir),
+            progress,
+        );
         let transfer = transfer_stats(&mut reader, archive_len, piece_length, total_pieces);
         let mut report = result?;
         report.torrent = Some(transfer);
@@ -577,4 +677,173 @@ pub fn update_from_torrent_auto(
     let reinstall_result = reinstall::reinstall_archive(&full_path, game_dir, reinstall_options, progress);
     let _ = fs::remove_file(&full_path);
     Ok(UpdateOutcome::Reinstall(reinstall_result?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::disk::DiskBudgetError;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::CompressionMethod;
+
+    fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            for (name, data) in entries {
+                w.start_file(*name, opts).unwrap();
+                w.write_all(data).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "gameup-updater-test-{}-{}",
+            std::process::id(),
+            label
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn replacement_plan_reports_small_net_change_and_largest_temp_peak() {
+        let dir = temp_dir("replace-plan");
+        let old_big = vec![b'A'; 10 * 1024];
+        let new_big = vec![b'B'; 11 * 1024];
+        let small = vec![b'C'; 1024];
+        fs::write(dir.join("big.bin"), &old_big).unwrap();
+        fs::write(dir.join("keep.bin"), b"unchanged").unwrap();
+
+        let archive = make_zip(&[
+            ("big.bin", &new_big),
+            ("keep.bin", b"unchanged"),
+            ("small.bin", &small),
+        ]);
+        let mut cursor = std::io::Cursor::new(&archive);
+        let (_, _, plan) = prepare(
+            &mut cursor,
+            archive.len() as u64,
+            &dir,
+            &SelectiveOptions::default(),
+            None,
+            &Progress::silent(),
+        )
+        .unwrap();
+
+        // Net change is +1 KiB (big.bin) + 1 KiB (small.bin) = +2 KiB.
+        assert_eq!(plan.disk_accounting.net_change_bytes, 2048);
+        // Temporary peak is 11 KiB (writing big.bin temp before old big.bin is replaced).
+        assert_eq!(plan.disk_accounting.temporary_peak_bytes, 11 * 1024);
+        assert_eq!(plan.required_disk_bytes, 11 * 1024);
+        // Total changed uncompressed bytes is 12 KiB, distinct from net change.
+        assert_eq!(plan.changed_uncompressed_bytes, 12 * 1024);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_mode_blocks_when_free_space_below_temporary_peak() {
+        let dir = temp_dir("block-peak");
+        let old_big = vec![b'A'; 10 * 1024];
+        let new_big = vec![b'B'; 11 * 1024];
+        fs::write(dir.join("big.bin"), &old_big).unwrap();
+
+        let archive = make_zip(&[("big.bin", &new_big)]);
+        let mut cursor = std::io::Cursor::new(&archive);
+        let opts = SelectiveOptions {
+            disk: DiskBudgetOptions {
+                available_space_override: Some(4 * 1024),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let err = selective_update_from_reader(
+            &mut cursor,
+            archive.len() as u64,
+            &dir,
+            &opts,
+            &Progress::silent(),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            UpdateError::DiskBudget(DiskBudgetError::Insufficient {
+                needed,
+                available: 4096
+            }) if needed == 11 * 1024
+        ));
+        // Existing file must remain untouched.
+        assert_eq!(fs::read(dir.join("big.bin")).unwrap(), old_big);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn low_space_mode_requires_risk_confirmation_and_updates_when_confirmed() {
+        let dir = temp_dir("low-space");
+        let old_big = vec![b'A'; 10 * 1024];
+        let new_big = vec![b'B'; 11 * 1024];
+        fs::write(dir.join("big.bin"), &old_big).unwrap();
+        fs::write(dir.join("orphan.bin"), b"orphan-data").unwrap();
+
+        let archive = make_zip(&[("big.bin", &new_big)]);
+        let mut cursor = std::io::Cursor::new(&archive);
+
+        // Unconfirmed low-space mode must fail before touching disk.
+        let unconfirmed = SelectiveOptions {
+            delete_orphans: true,
+            disk: DiskBudgetOptions {
+                low_space_mode: true,
+                confirm_low_space_risk: false,
+                available_space_override: Some(2 * 1024),
+            },
+            ..Default::default()
+        };
+        let err = selective_update_from_reader(
+            &mut cursor,
+            archive.len() as u64,
+            &dir,
+            &unconfirmed,
+            &Progress::silent(),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            UpdateError::DiskBudget(DiskBudgetError::LowSpaceRiskNotConfirmed)
+        ));
+        assert_eq!(fs::read(dir.join("big.bin")).unwrap(), old_big);
+        assert!(dir.join("orphan.bin").exists());
+
+        // Confirmed low-space mode needs only low_space_peak_bytes (1024 - 11 = 1013 bytes).
+        cursor.set_position(0);
+        let confirmed = SelectiveOptions {
+            delete_orphans: true,
+            disk: DiskBudgetOptions {
+                low_space_mode: true,
+                confirm_low_space_risk: true,
+                available_space_override: Some(2 * 1024),
+            },
+            ..Default::default()
+        };
+        let report = selective_update_from_reader(
+            &mut cursor,
+            archive.len() as u64,
+            &dir,
+            &confirmed,
+            &Progress::silent(),
+        )
+        .unwrap();
+        assert_eq!(report.files_written, 1);
+        assert_eq!(report.files_deleted, 1);
+        assert_eq!(fs::read(dir.join("big.bin")).unwrap(), new_big);
+        assert!(!dir.join("orphan.bin").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

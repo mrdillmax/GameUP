@@ -62,21 +62,22 @@ Updated: 2026-12-15
 ## In progress
 
 - [x] P0.1 Requirements clarification complete. All decisions recorded in
-  `SPEC.md`/`PLAN.md`; `PEC.md` confirmed as typo for `SPEC.md`. No
-  implementation code for new tasks had been started before P0.1.
+  `SPEC.md`/`PLAN.md`; `PEC.md` confirmed as typo for `SPEC.md`.
+- [x] T1 — accurate disk-space accounting (C5): `DiskAccounting` (net
+  permanent change, atomic temporary peak, low-space peak, same-FS torrent
+  work bytes), default-mode block below temporary peak, optional non-atomic
+  `--low-space` with `--confirm-low-space-risk` across selective ZIP and
+  reinstall, matching CLI plan/result output.
 
 ## In progress
 
-- [ ] T1 — accurate disk-space accounting (C5): net permanent change,
-  temporary peak, default-mode block below peak, optional low-space mode with
-  explicit risk confirmation. Starting tests first.
+- [ ] Ready to start T2 (deletion warning/list, keep-selection, optional
+  manifest) or T3 (general non-game content and auto-prefix).
 
 ## Next
 
-1. Complete T1 tests-first, then update docs and commit.
-2. Continue independent tasks from `PLAN.md` (T2 deletion warning/keep flow,
-   T3 non-game/auto-prefix, etc.) in dependency order.
-3. T4 after T1/T2; T5/T6 after T4; optional features per `PLAN.md`.
+1. Start T2 (C4) or T3 (C9/C11) tests-first per `PLAN.md`.
+2. T4 after T1/T2; T5/T6 after T4; optional features per `PLAN.md`.
 
 ## Blocked / Open questions
 

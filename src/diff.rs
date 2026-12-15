@@ -5,7 +5,7 @@
 //! downloaded, plus (optionally) orphaned local files not present in the archive.
 
 use crate::ziparch::{ZipEntry, ZipError};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Component, Path, PathBuf};
@@ -42,10 +42,23 @@ pub struct ChangedEntry {
     pub reason: ChangeReason,
 }
 
+impl ChangedEntry {
+    /// Existing local file size in bytes (0 if missing or non-file).
+    pub fn old_size(&self) -> u64 {
+        match self.reason {
+            ChangeReason::Missing => 0,
+            ChangeReason::SizeMismatch { local_size } => local_size,
+            ChangeReason::CrcMismatch { .. } => self.entry.uncompressed_size,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct DeleteList {
     /// Orphaned local files (relative to the game root), sorted.
     pub files: Vec<PathBuf>,
+    /// Byte size of each orphaned file, aligned with `files`.
+    pub sizes: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -243,21 +256,25 @@ fn build_delete_list(
     game_dir: &Path,
     expected: &HashSet<PathBuf>,
 ) -> Result<DeleteList, DiffError> {
-    let mut orphans = BTreeSet::new();
+    let mut orphans = BTreeMap::new();
     if game_dir.is_dir() {
         walk_files(game_dir, game_dir, &mut orphans)?;
     }
-    let files = orphans
-        .into_iter()
-        .filter(|rel| !expected.contains(rel))
-        .collect();
-    Ok(DeleteList { files })
+    let mut files = Vec::new();
+    let mut sizes = Vec::new();
+    for (rel, size) in orphans {
+        if !expected.contains(&rel) {
+            files.push(rel);
+            sizes.push(size);
+        }
+    }
+    Ok(DeleteList { files, sizes })
 }
 
 fn walk_files(
     root: &Path,
     dir: &Path,
-    out: &mut BTreeSet<PathBuf>,
+    out: &mut BTreeMap<PathBuf, u64>,
 ) -> Result<(), DiffError> {
     let io_err = |path: &Path, source| DiffError::Io {
         path: path.to_path_buf(),
@@ -274,7 +291,12 @@ fn walk_files(
                 .strip_prefix(root)
                 .map_err(|_| DiffError::UnsafeEntryPath(path.display().to_string()))?
                 .to_path_buf();
-            out.insert(rel);
+            let size = if file_type.is_symlink() {
+                0
+            } else {
+                item.metadata().map_err(|e| io_err(&path, e))?.len()
+            };
+            out.insert(rel, size);
         }
     }
     Ok(())

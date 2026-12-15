@@ -50,10 +50,12 @@ Current baseline CLI architecture:
 - Torrent pieces are fetched lazily by `TorrentReader` for bytes actually read.
   Keep piece selection inside `src/torrent.rs`; keep networking out of ZIP
   parsing, diffing, and extraction.
-- Atomic writes: stream-decompress to a sibling `.<name>.gameup.tmp`, verify
-  size and CRC32, sync, then rename. On any failure remove the temp file and
+- Atomic writes (default mode): stream-decompress to a sibling `.<name>.gameup.tmp`,
+  verify size and CRC32, sync, then rename. On any failure remove the temp file and
   leave an existing local file untouched. Exit loudly on corrupt pieces or
-  CRC32 mismatches.
+  CRC32 mismatches. Optional opt-in `--low-space` (with explicit
+  `--confirm-low-space-risk`, C5) removes old files before writing/extracting
+  and is explicitly non-atomic.
 - 7z/RAR cannot be selectively extracted: use `reinstall.rs` (list/diff, extract
   to a sibling staging directory, swap into place only after success).
   `ziparch::reject_solid_archive` remains for callers that must reject them.
