@@ -152,11 +152,14 @@ manual checklist passes against local archive and torrent sources.
 - When sharing a folder, sender chooses the folder and sees a file/folder tree
   with everything selected by default; unchecking files/folders excludes them
   from the shared manifest/data entirely. Excluded entries are never sent or
-  considered part of the shared set.
-- Receiver connects using the share code/address, compares local content
-  against the sender's shared state (file sizes/hashes), and transfers only the
-  changed/missing data; deletions follow the C4 warning/list/keep-selection
-  policy.
+  considered part of the shared set. The folder is shared directly as one
+  multi-file torrent built from the selected files, with no temporary
+  snapshot or delta archive.
+- Receiver connects using the share code/address, obtains torrent metadata,
+  computes local piece hashes over the same file order and piece layout,
+  downloads only differing pieces, writes only changed files atomically, and
+  handles deletions through the C4 warning/list/keep-selection policy using
+  the torrent file list.
 - Sharing works for ZIP, 7z, RAR, arbitrary archive content, and shared folders;
   no game-only assumptions.
 - Private/VPN networks work by allowing explicit peer addresses/discovery;
@@ -319,7 +322,14 @@ changes, share code carries/checks fingerprint, and UI shows fingerprint.
   via simple share code (name, magnet/info-hash, sender IP:port, SHA-256) over
   direct ZeroTier/LAN peer connection; DHT/public tracker optional for internet.
   Sharing a folder directly with default-all-selected file/folder exclusions is
-  required; implementation mode pending.
+  required.
+- Folder-sharing implementation mode (2026-12-15): option A — share the chosen
+  folder directly as one multi-file torrent built from its selected files, with
+  no temporary snapshot/delta archive. Excluded files/folders are omitted from
+  the torrent. The receiver obtains the torrent metadata, computes local piece
+  hashes using the same file order and piece layout, downloads only differing
+  pieces, and writes only changed files atomically; the torrent's file list
+  supplies the expected set for the C4 deletion warning/list.
 
 ## Agreed optional features
 
@@ -331,8 +341,6 @@ All are accepted; optional-only features stay off by default:
 
 ## Open decisions
 
-- Folder-sharing implementation mode: temporary snapshot archive, receiver
-  hash handshake + delta archive, or direct multi-file torrent over the folder.
 - TUI/GUI technology choices and packaging/test strategy.
 - Whether `PEC.md` is intended as a separate file or is a typo for `SPEC.md`.
 

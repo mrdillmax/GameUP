@@ -46,27 +46,28 @@ Updated: 2026-12-15
 - [x] P2P transport: option A — reuse BitTorrent engine with simple share code
   (name, magnet/info-hash, sender IP:port, SHA-256) over direct ZeroTier/LAN
   peers; DHT/public tracker optional for internet. Folder sharing with
-  default-all-selected file/folder exclusions added to C8/T7; implementation
-  mode pending.
+  default-all-selected file/folder exclusions added to C8/T7.
+- [x] Folder-sharing implementation mode: option A — share the selected folder
+  directly as one multi-file torrent (no temporary snapshot/delta archive);
+  excluded entries omitted from the torrent; receiver computes local piece
+  hashes against the metadata layout and downloads only differing pieces;
+  deletion list comes from the torrent file list.
 
 ## In progress
 
 - [ ] P0.1 Requirements clarification for new phase. Deletion, disk, optional
-  features, resource defaults, interface priority, and P2P transport A recorded
-  in `SPEC.md`/`PLAN.md`; next topic is folder-sharing implementation mode. No
-  implementation code for new tasks has been started.
+  features, resource defaults, interface priority, P2P transport, and
+  folder-sharing mode recorded in `SPEC.md`/`PLAN.md`; next topic is TUI/GUI
+  technology choices. No implementation code for new tasks has been started.
 
 ## Next
 
-1. Ask next topic (Q4): folder-sharing implementation mode (snapshot archive vs
-   delta archive handshake vs direct multi-file torrent).
-2. Remaining topics one at a time: TUI/GUI technology choices and `PEC.md`
-   naming.
+1. Ask next topic (Q5): TUI technology choice and test/packaging strategy.
+2. Then GUI technology choice and `PEC.md` naming, one topic at a time.
 3. Finalize `SPEC.md` and `PLAN.md`; mark P0.1 complete.
 4. Start tasks only after their decisions are agreed; tests first.
 
 ## Blocked / Open questions
 
-- C8: folder-sharing implementation mode.
 - C6/C7: TUI/GUI technology and packaging choices.
 - Naming: confirm whether `PEC.md` is intended separately or means `SPEC.md`.

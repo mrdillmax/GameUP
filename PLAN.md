@@ -11,9 +11,9 @@ addition to `cargo test` and pre-commit code review.
 ## P0 — Requirements clarification (current gate)
 
 - **P0.1** Resolve open decisions in `SPEC.md` with the user one topic at a time:
-  folder-sharing implementation mode, TUI/GUI technology choices, and `PEC.md`
-  naming. Deletion, disk-space, interface-priority, resource-default, optional
-  feature, and P2P transport decisions are resolved.
+  TUI/GUI technology choices and `PEC.md` naming. Deletion, disk-space,
+  interface-priority, resource-default, optional-feature, P2P transport, and
+  folder-sharing implementation decisions are resolved.
   - Dependencies: none.
   - Verification: every Open decision in `SPEC.md` has an agreed answer and
     acceptance criteria are unambiguous.
@@ -92,17 +92,21 @@ task.
 
 ### T7 — P2P update sharing between people (C8)
 
-- Dependencies: P0.1 folder-sharing mode decision (transport A resolved); core
-  torrent support already exists.
-- Scope: sender share mode for archives and folders with file/folder exclusion
-  tree (all selected by default), simple share code (name, magnet/info-hash,
-  sender IP:port, SHA-256), direct ZeroTier/LAN peer support, optional DHT/
-  tracker toggle; receiver hash/size comparison and selective transfer of only
-  changed/missing data; explicit deletion warning/keep flow.
+- Dependencies: P0.1 P2P transport and folder-sharing mode decisions (resolved);
+  core torrent support already exists.
+- Scope: share archives and folders directly as multi-file torrents with a
+  file/folder exclusion tree (all selected by default; excluded entries omitted
+  from the torrent), simple share code (name, magnet/info-hash, sender IP:port,
+  SHA-256), direct ZeroTier/LAN peer support, optional DHT/tracker toggle;
+  receiver gets metadata, computes local piece hashes over the same file order
+  and piece layout, downloads only differing pieces, writes only changed files
+  atomically; deletion warning/keep flow uses the torrent file list; no
+  temporary snapshot/delta archive copies.
 - Verification: automated loopback/two-process test (share -> connect ->
-  hash compare -> selective update -> teardown) for archive and folder sources,
-  including excluded files/folders never shared; documented two-machine
-  ZeroTier walkthrough.
+  metadata -> local piece-hash comparison -> selective transfer -> teardown)
+  for archive and folder sources, including excluded files/folders never
+  shared and only differing pieces downloaded; documented two-machine ZeroTier
+  walkthrough.
 - Independent of: T1, T2, T4, T5, T6 for core sharing; exposing share status in
   TUI/GUI comes after their foundations.
 
