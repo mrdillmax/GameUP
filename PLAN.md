@@ -11,9 +11,9 @@ addition to `cargo test` and pre-commit code review.
 ## P0 — Requirements clarification (current gate)
 
 - **P0.1** Resolve open decisions in `SPEC.md` with the user one topic at a time:
-  GUI technology choice and `PEC.md` naming. Deletion, disk-space,
-  interface-priority, resource-default, optional-feature, P2P transport,
-  folder-sharing implementation, and TUI-stack decisions are resolved.
+  `PEC.md` naming. Deletion, disk-space, interface-priority, resource-default,
+  optional-feature, P2P transport, folder-sharing implementation, TUI-stack,
+  and GUI-stack decisions are resolved.
   - Dependencies: none.
   - Verification: every Open decision in `SPEC.md` has an agreed answer and
     acceptance criteria are unambiguous.
@@ -86,11 +86,11 @@ task.
 ### T6 — GUI (C7)
 
 - Dependencies: T4.
-- Scope: desktop GUI covering the same flows as T5, including disk impact,
-  deletion controls, low-space mode risk confirmation, cleanup prompt, progress,
-  result.
-- Verification: automated model/state tests; Linux build; documented manual
-  checklist against local archive and torrent.
+- Scope: `egui`/`eframe` native desktop GUI (no webview/Node) covering the same
+  flows as T5, including disk impact, deletion controls, low-space mode risk
+  confirmation, cleanup prompt, progress, result; mouse and keyboard input.
+- Verification: automated headless model/state tests; Linux build; documented
+  manual checklist against local archive and torrent.
 - Independent of: T5, T7.
 
 ### T7 — P2P update sharing between people (C8)

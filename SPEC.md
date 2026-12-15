@@ -142,11 +142,14 @@ archive and one loopback torrent scenario.
 ### C7 — GUI
 
 - Desktop GUI over the same core with the same plan/options/progress/result
-  flows as C6, including disk impact and deletion controls.
+  flows as C6, including disk impact and deletion controls. Built with
+  `egui`/`eframe` (native Rust, no webview/Node dependency) over the shared
+  UI-independent state/model layer; mouse and keyboard input supported.
 
 Ready when the GUI builds on Linux, its state/model layer is covered by
-automated tests, all C6 flows are reachable through widgets, and a documented
-manual checklist passes against local archive and torrent sources.
+automated headless tests, all C6 flows are reachable through widgets (with
+keyboard and mouse), and a documented manual checklist passes against local
+archive and torrent sources.
 
 ### C8 — Peer-to-peer sharing of updates between people
 
@@ -326,6 +329,9 @@ changes, share code carries/checks fingerprint, and UI shows fingerprint.
   state/model layer for headless tests; keyboard is primary and every action is
   keyboard-reachable, mouse control is also supported (OpenCode-style clicks,
   selections, scrolling) with keyboard equivalents for every mouse action.
+- GUI stack (2026-12-15): `egui`/`eframe` native Rust over the same
+  UI-independent state/model layer (no webview/Node), mouse and keyboard input,
+  headless model/state tests plus Linux build and manual checklist.
 - Default resource behavior (2026-12-15): lightweight/no leftover caches or
   rollback copies by default; optional completion prompt to clean caches now or
   wait while the user checks the game works, then clean later.
@@ -352,7 +358,6 @@ All are accepted; optional-only features stay off by default:
 
 ## Open decisions
 
-- GUI technology choices and packaging/test strategy.
 - Whether `PEC.md` is intended as a separate file or is a typo for `SPEC.md`.
 
 ## Change process

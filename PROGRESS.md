@@ -56,23 +56,23 @@ Updated: 2026-12-15
   state/model layer for headless tests; keyboard-primary with mouse support
   (clicks, selections, scrolling) and keyboard equivalents for every mouse
   action.
+- [x] GUI stack: `egui`/`eframe` native Rust over the shared state/model layer
+  (no webview/Node), mouse and keyboard input, headless model/state tests.
 
 ## In progress
 
 - [ ] P0.1 Requirements clarification for new phase. Deletion, disk, optional
   features, resource defaults, interface priority, P2P transport,
-  folder-sharing mode, and TUI stack/input recorded in `SPEC.md`/`PLAN.md`; next
-  topic is GUI technology choice. No implementation code for new tasks has been
-  started.
+  folder-sharing mode, TUI stack/input, and GUI stack recorded in
+  `SPEC.md`/`PLAN.md`; only `PEC.md` naming remains. No implementation code for
+  new tasks has been started.
 
 ## Next
 
-1. Ask next topic (Q6): GUI technology choice and test/packaging strategy.
-2. Then confirm `PEC.md` naming.
-3. Finalize `SPEC.md` and `PLAN.md`; mark P0.1 complete.
-4. Start tasks only after their decisions are agreed; tests first.
+1. Ask final topic (Q7): whether `PEC.md` means `SPEC.md` or a separate file.
+2. Mark P0.1 complete and finalize `SPEC.md`/`PLAN.md`.
+3. Start tasks in `PLAN.md` dependency order; tests first.
 
 ## Blocked / Open questions
 
-- C7: GUI technology and packaging choices.
 - Naming: confirm whether `PEC.md` is intended separately or means `SPEC.md`.
