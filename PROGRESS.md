@@ -52,22 +52,27 @@ Updated: 2026-12-15
   excluded entries omitted from the torrent; receiver computes local piece
   hashes against the metadata layout and downloads only differing pieces;
   deletion list comes from the torrent file list.
+- [x] TUI stack and input: `ratatui` + `crossterm` with UI-independent
+  state/model layer for headless tests; keyboard-primary with mouse support
+  (clicks, selections, scrolling) and keyboard equivalents for every mouse
+  action.
 
 ## In progress
 
 - [ ] P0.1 Requirements clarification for new phase. Deletion, disk, optional
-  features, resource defaults, interface priority, P2P transport, and
-  folder-sharing mode recorded in `SPEC.md`/`PLAN.md`; next topic is TUI/GUI
-  technology choices. No implementation code for new tasks has been started.
+  features, resource defaults, interface priority, P2P transport,
+  folder-sharing mode, and TUI stack/input recorded in `SPEC.md`/`PLAN.md`; next
+  topic is GUI technology choice. No implementation code for new tasks has been
+  started.
 
 ## Next
 
-1. Ask next topic (Q5): TUI technology choice and test/packaging strategy.
-2. Then GUI technology choice and `PEC.md` naming, one topic at a time.
+1. Ask next topic (Q6): GUI technology choice and test/packaging strategy.
+2. Then confirm `PEC.md` naming.
 3. Finalize `SPEC.md` and `PLAN.md`; mark P0.1 complete.
 4. Start tasks only after their decisions are agreed; tests first.
 
 ## Blocked / Open questions
 
-- C6/C7: TUI/GUI technology and packaging choices.
+- C7: GUI technology and packaging choices.
 - Naming: confirm whether `PEC.md` is intended separately or means `SPEC.md`.

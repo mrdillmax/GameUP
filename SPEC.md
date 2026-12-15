@@ -126,11 +126,18 @@ path, and is documented as non-atomic.
   target directory, prefix, plan changes with sizes/disk impact, toggle removal
   of version-deleted GameUP files and keep-user-files behavior, confirm, show
   progress, and show the final result.
+- Keyboard is the primary input and every action is reachable from the keyboard;
+  mouse control is also supported (click buttons/checkboxes/list rows, toggle
+  selections, scroll, navigate screens) with keyboard equivalents for every
+  mouse action.
+- Built with `ratatui` + `crossterm` and a UI-independent state/model layer so
+  flows can be tested headlessly.
 
 Ready when state-transition tests run headlessly (no real terminal required),
-keybindings and confirmation flow are documented, every core operation is
-reachable without memorizing CLI flags, and the TUI is exercised against at
-least one local archive and one loopback torrent scenario.
+covering both keyboard and mouse event mappings, keybindings/mouse controls and
+confirmation flow are documented, every core operation is reachable without
+memorizing CLI flags, and the TUI is exercised against at least one local
+archive and one loopback torrent scenario.
 
 ### C7 — GUI
 
@@ -315,6 +322,10 @@ changes, share code carries/checks fingerprint, and UI shows fingerprint.
   for low free space (replace in place, non-atomic).
 - Interface priority (2026-12-15): TUI first, then GUI, then plain CLI, all
   directly over the shared library core.
+- TUI stack and input (2026-12-15): `ratatui` + `crossterm` with a UI-independent
+  state/model layer for headless tests; keyboard is primary and every action is
+  keyboard-reachable, mouse control is also supported (OpenCode-style clicks,
+  selections, scrolling) with keyboard equivalents for every mouse action.
 - Default resource behavior (2026-12-15): lightweight/no leftover caches or
   rollback copies by default; optional completion prompt to clean caches now or
   wait while the user checks the game works, then clean later.
@@ -341,7 +352,7 @@ All are accepted; optional-only features stay off by default:
 
 ## Open decisions
 
-- TUI/GUI technology choices and packaging/test strategy.
+- GUI technology choices and packaging/test strategy.
 - Whether `PEC.md` is intended as a separate file or is a typo for `SPEC.md`.
 
 ## Change process

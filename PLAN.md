@@ -11,9 +11,9 @@ addition to `cargo test` and pre-commit code review.
 ## P0 — Requirements clarification (current gate)
 
 - **P0.1** Resolve open decisions in `SPEC.md` with the user one topic at a time:
-  TUI/GUI technology choices and `PEC.md` naming. Deletion, disk-space,
-  interface-priority, resource-default, optional-feature, P2P transport, and
-  folder-sharing implementation decisions are resolved.
+  GUI technology choice and `PEC.md` naming. Deletion, disk-space,
+  interface-priority, resource-default, optional-feature, P2P transport,
+  folder-sharing implementation, and TUI-stack decisions are resolved.
   - Dependencies: none.
   - Verification: every Open decision in `SPEC.md` has an agreed answer and
     acceptance criteria are unambiguous.
@@ -72,12 +72,15 @@ task.
 ### T5 — TUI, primary interface (C6)
 
 - Dependencies: T4.
-- Scope: interactive terminal flow for plan/update/install/verify, local and
-  torrent sources, disk net/peak and low-space mode warning, deletion
-  warning/list with keep selection, cleanup prompt, progress, confirmation,
-  result, keybinding help.
-- Verification: headless state-transition tests (no real terminal); documented
-  manual checklist against local archive and loopback torrent.
+- Scope: `ratatui` + `crossterm` interactive terminal flow for plan/update/
+  install/verify, local and torrent sources, disk net/peak and low-space mode
+  warning, deletion warning/list with keep selection, cleanup prompt, progress,
+  confirmation, result, keybinding help; keyboard-primary input plus mouse
+  control (clicks, checkboxes, list navigation, scrolling) with keyboard
+  equivalents for every mouse action.
+- Verification: headless state/event-transition tests (no real terminal) for
+  both keyboard and mouse mappings; documented manual checklist against local
+  archive and loopback torrent.
 - Independent of: T6, T7, and optional core features that can be surfaced later.
 
 ### T6 — GUI (C7)
