@@ -18,8 +18,12 @@ full reinstall through 7-Zip.
 
 ## Architecture
 
-Current baseline CLI architecture (target CLI/TUI/GUI and sharing requirements
-are tracked in [`SPEC.md`](SPEC.md)):
+All front-ends (TUI, GUI, CLI) call the library core directly; none spawns
+another front-end or shells out to CLI commands. TUI is the primary interface,
+then GUI, then plain CLI (target capabilities and interface priority are
+tracked in [`SPEC.md`](SPEC.md)).
+
+Current baseline CLI architecture:
 
 - [`src/ziparch.rs`](src/ziparch.rs): ZIP tail parser (Central Directory and
   ZIP64), byte-span mapping, and streaming verified extraction (`store`,

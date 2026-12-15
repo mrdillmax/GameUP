@@ -15,6 +15,24 @@ same UI-agnostic core through CLI, TUI, and GUI.
 The primary audience is games, but no behavior may assume files are games: any
 folder/archive pair with an optional `--prefix` works.
 
+## Interface priority
+
+1. **TUI** is the primary interface for normal users.
+2. **GUI** is next.
+3. **Plain CLI** remains a lightweight front-end for automation and terminals.
+
+All three use the same Rust library core directly and perform the same actions.
+No front-end spawns another front-end or shells out to CLI commands; TUI/GUI
+bindings call core functions and consume core events in-process.
+
+## Defaults and resource discipline
+
+By default GameUP behaves like a careful manual update: fetch only needed data,
+apply changes atomically where safe, and remove temporary work data after
+success. No rollback copies, old-version archives, or long-lived caches are
+created unless the user explicitly enables the corresponding optional feature.
+Optional features expose their disk cost before use.
+
 ## Capabilities and completion criteria
 
 ### C1 — Selective ZIP update
@@ -83,19 +101,24 @@ behavior; path traversal cannot delete outside the target root.
 
 ### C5 — Accurate disk-space reporting
 
-- Report target filesystem free/total space, the **net permanent change** in
-  used space (new/changed bytes minus bytes freed by removed/replaced files),
-  and any **temporary peak** space needed by atomic temp files or torrent work
-  files as a separate number.
+- Default atomic mode (A): report target filesystem free/total space, the
+  **net permanent change** in used space (new/changed bytes minus bytes freed by
+  removed/replaced files), and the **temporary peak** needed during the update
+  (largest replaced file's temp copy plus torrent work data if on the same
+  filesystem) as separate numbers. Block/warn before work if free space is
+  below the temporary peak.
+- Optional low-space/economical mode (C, off by default): the user may choose
+  it after an explicit risk warning; old files are removed before writing new
+  ones so only roughly the net change is needed, accepting that a crash or
+  power loss during the write can corrupt those files.
 - Do not present the sum of all changed file sizes as required free space when
-  those files replace existing files.
-- Warn clearly when either net or temporary peak does not fit; plans and
-  results show the same accounting.
+  those files replace existing files; plans and results use the same accounting.
 
 Ready when unit tests with synthetic file-size tables verify net delta and
-temporary peak, CLI output on a replacement update shows a megabyte-scale net
-change rather than the multi-gigabyte sum of replaced files, and a
-low-free-space plan is rejected/reported before destructive work.
+temporary peak; output on a replacement update shows the small net change
+rather than the multi-gigabyte sum; default mode blocks below temporary peak;
+low-space mode requires explicit risk confirmation, uses the reduced-space
+path, and is documented as non-atomic.
 
 ### C6 — TUI
 
@@ -145,16 +168,126 @@ address instructions; and the UI exposes the share code/address and status.
 Ready when an integration test installs and updates a non-game archive layout
 and the README/UI terminology states support for any folder/archive.
 
+### C10 — Lightweight defaults and deferred cleanup
+
+- Default install/update leaves no rollback copies, old archives, or persistent
+  caches; temporary work data is removed after success (and cleaned on failure
+  when safe).
+- Optional setting: after install/update show a completion prompt ("everything
+  installed/updated") asking whether to delete temporary caches/extra files now
+  or keep them while the user checks the game works, with a later cleanup action
+  that reports what it will remove and frees it. Off/explicit per settings.
+- No optional feature (rollback, filters, resume cache, etc.) stores data on disk
+  unless enabled, and disabling/cleaning it removes its data.
+
+Ready when tests prove default update removes torch work/temp data; deferred
+cleanup keeps only declared cleanup data, later cleanup deletes it and reports
+sizes; completion-prompt setting is optional; optional features create no
+artifacts when disabled.
+
+### C11 — Automatic prefix detection
+
+- When the archive has one obvious root folder and no prefix was given, propose
+  and apply it automatically (with the detected prefix shown in the plan); for
+  multi-root archives keep behavior explicit.
+
+Ready when tests cover single-root archive auto-prefix, multi-root no-prefix
+fallback, explicit prefix override, and display in plan output.
+
+### C12 — Integrity verification and repair (`verify`)
+
+- Check the installed target against the archive/recorded data and report
+  missing, size-mismatched, or CRC-mismatched files; repair only those files
+  through the existing selective/fallback pipeline.
+
+Ready when tests corrupt/delete/alter a file and `verify` detects exactly those
+files, repairs only them, and reports a clean target afterwards.
+
+### C13 — Resume interrupted updates
+
+- Persist torrent resume state and downloaded pieces when an update is
+  interrupted, and offer to continue from that state on the next run; default
+  successful completion removes the resume data.
+
+Ready when a test interrupts after partial piece download, resumes, completes
+with correct CRC, and both default cleanup and explicit discard paths remove the
+resume artifacts.
+
+### C14 — Transfer limits and network settings
+
+- Configurable download/upload limits, connection limits, and listen port for
+  seeding/leeching, exposed in settings and TUI/GUI.
+
+Ready when settings tests assert values reach the libtorrent shim, CLI/config
+round-trip preserves them, and a throttled loopback transfer respects limits.
+
+### C15 — Profiles and library
+
+- Remember named target directories, source descriptors (local archive/torrent/
+  magnet/peers), prefix, and options; list saved entries and launch plan/update/
+  verify for them.
+
+Ready when profile persistence round-trips all fields, invalid/missing paths are
+reported safely, and TUI/GUI can select a profile and reach update flow.
+
+### C16 — Optional rollback history (opt-in only)
+
+- Off by default. When enabled, keep old replaced files/state for the previous
+  version and allow rollback, showing disk usage and allowing cleanup.
+
+Ready when disabled mode creates no history; enabled mode restores previous
+files after a simulated bad update; disk usage is reported; cleanup removes
+history.
+
+### C17 — Optional include/exclude filters (opt-in only)
+
+- Off by default. Optional glob include/exclude patterns restrict which archive
+  entries are installed/updated; warns that partial installs can break the
+  program and shows the effective filter in the plan.
+
+Ready when tests verify included/excluded entries are applied/skipped, deletion
+respects filtered expected files safely, warnings appear, and default no-filter
+behavior is unchanged.
+
+### C18 — Multi-volume archives
+
+- List/extract split archives (for example `.7z.001`, split ZIP, multi-part RAR)
+  through the existing reinstall path, with clear errors for missing volumes.
+
+Ready when integration fixtures for supported split formats install/update
+correctly and missing-volume errors are explicit.
+
+### C19 — Diagnostics and logs (`doctor`)
+
+- Provide environment checks (7z/rar availability, permissions, free space,
+  network/port, archive readability) and an opt-in/readable log file to help
+  another person troubleshoot; default does not write large logs.
+
+Ready when `doctor` reports pass/fail per check with actionable messages,
+log output can be enabled and contains operation phases without secrets, and
+default runs create no large log files.
+
+### C20 — SHA-256 fingerprint and signature verification
+
+- Display SHA-256 fingerprints for archives/shares and verify provided expected
+  hashes/signatures before extracting or sharing; mismatch fails loudly.
+
+Ready when tests verify matching hash succeeds, wrong hash fails before target
+changes, share code carries/checks fingerprint, and UI shows fingerprint.
+
 ## Limitations
 
 - Selective piece-level update is ZIP-only; 7z/RAR use clean full reinstall.
 - RAR extraction requires the external `7z` executable (no bundled UnRAR).
-- Atomic replacement temporarily needs space for the new version of each file
-  being written and for torrent working data; both are distinct from permanent
-  net change.
-- Without recorded installation state (first migration of a legacy install),
-  GameUP cannot know which pre-existing files were installed by a previous
-  version, so it preserves unknown files until state is established.
+- Default atomic replacement temporarily needs space for the new version of the
+  largest file being written and for torrent working data; both are distinct
+  from permanent net change. The optional low-space mode trades this safety for
+  lower temporary space.
+- Rollback, include/exclude filters, wait-before-cleanup cache retention, resume
+  data, and other optional artifacts exist only when explicitly enabled.
+- Without an enabled manifest, first migration of a legacy install has no
+  recorded file ownership; the default deletion warning/list lets the user
+  choose what to keep.
 - P2P peers must be mutually reachable (directly or through a VPN/port forward);
   GameUP does not promise automatic NAT traversal unless later specified.
 
@@ -164,11 +297,25 @@ and the README/UI terminology states support for any folder/archive.
   modifying the target; default selection deletes all local files absent from
   the new archive; the user can choose which listed files to keep; the manifest
   is an optional additional mode, not the default mechanism.
+- Disk-space policy (2026-12-15): default mode A (atomic, show net change and
+  temporary peak, block below peak); optional mode C with explicit risk warning
+  for low free space (replace in place, non-atomic).
+- Interface priority (2026-12-15): TUI first, then GUI, then plain CLI, all
+  directly over the shared library core.
+- Default resource behavior (2026-12-15): lightweight/no leftover caches or
+  rollback copies by default; optional completion prompt to clean caches now or
+  wait while the user checks the game works, then clean later.
+
+## Agreed optional features
+
+All are accepted; optional-only features stay off by default:
+- Auto-prefix detection, `verify`, resume interrupted updates, transfer limits,
+  profiles/library, multi-volume archives, `doctor`/logs, SHA-256 verification.
+- Rollback history and include/exclude filters are optional-only with warnings
+  and visible disk cost.
 
 ## Open decisions
 
-- Disk accounting: exact definition/display of net change versus temporary peak
-  and whether a non-atomic in-place mode is ever desirable.
 - P2P sharing transport and UX: BitTorrent plus explicit peer/VPN address vs
   another direct-transfer mechanism; link/token format.
 - TUI/GUI technology choices and packaging/test strategy.
