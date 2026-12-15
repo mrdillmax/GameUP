@@ -57,5 +57,5 @@ and how much was saved versus downloading the full archive.
 - `7z` for 7z/RAR listing and extraction (`GAMEUP_7Z` overrides the executable)
 
 Run `cargo test` for unit and integration tests. Integration tests use local
-loopback seeding and require no external network; the 7z reinstall test skips
-green when `7z` is absent.
+loopback seeding and require no external network; the 7z/RAR reinstall tests
+skip green when `7z` or `rar` is absent.
