@@ -1,11 +1,25 @@
 # GameUP
 
-Rust CLI that updates an installed game directory from an archive in a
-BitTorrent swarm, downloading only the pieces that cover new or modified
-files. ZIP archives are updated selectively; 7z/RAR archives (and
-`--force-reinstall`) fall back to a clean full reinstall through 7-Zip.
+Rust tool that installs and updates a directory (games, applications, or any
+archive content) from a local archive or a BitTorrent swarm, downloading only
+the pieces that cover new or modified files. ZIP archives are updated
+selectively; 7z/RAR archives (and `--force-reinstall`) fall back to a clean
+full reinstall through 7-Zip.
+
+## Project docs
+
+- [`SPEC.md`](SPEC.md): target capabilities, limitations, and completion
+  criteria. Read before planning or changing behavior; update when requirements
+  change.
+- [`PLAN.md`](PLAN.md): ordered task list, dependencies, independent tasks, and
+  per-task verification. Read before starting work.
+- [`PROGRESS.md`](PROGRESS.md): what is done, current task, and next steps.
+  Update after every completed slice.
 
 ## Architecture
+
+Current baseline CLI architecture (target CLI/TUI/GUI and sharing requirements
+are tracked in [`SPEC.md`](SPEC.md)):
 
 - [`src/ziparch.rs`](src/ziparch.rs): ZIP tail parser (Central Directory and
   ZIP64), byte-span mapping, and streaming verified extraction (`store`,
@@ -63,13 +77,16 @@ in Ukrainian when the user writes Ukrainian.
 
 ## Rules
 
-- Align before building: for non-trivial behavior or design changes,
-  interview the user about the plan and design, wait for confirmation, and
-  only then edit code.
-- Work in vertical slices: make the relevant test go red first (`tdd`),
-  implement the smallest change, then refactor. Prefer an existing helper, then
-  the standard library, then new code. Leave unrelated dead code untouched.
+- Align before building: for non-trivial behavior or design changes, interview
+  the user one topic at a time about capabilities, limitations, and readiness
+  criteria; explain options in plain language with pros, cons, and a
+  recommendation; wait for confirmation and update `SPEC.md` / `PLAN.md` before
+  editing implementation code.
+- Tests first: make the relevant test go red (`tdd`), implement the smallest
+  change, then refactor. Prefer an existing helper, then the standard library,
+  then new code. Leave unrelated dead code untouched.
 - Before committing, run the tests and `code-review`; fix findings first.
+- Update `PROGRESS.md` after every completed slice and commit the code and docs.
 - Never run `git push`.
 - Match the existing code style and naming.
 - Verify external facts (ZIP format details, libtorrent behavior, 7-Zip
@@ -82,5 +99,6 @@ in Ukrainian when the user writes Ukrainian.
 - New behavior or bug fix: `tdd`.
 - Unexplained failure: `diagnosing-bugs`.
 - Pre-commit review: `code-review`.
-- Editing this file or pointer docs: `writing-for-agents`.
+- Writing or editing `AGENTS.md`, `SPEC.md`, `PLAN.md`, `PROGRESS.md`, or other
+  agent-facing text: `writing-for-agents`.
 - Coding discipline: `karpathy-guidelines`.
