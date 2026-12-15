@@ -1,6 +1,6 @@
 # GameUP PLAN
 
-Status: Active — P0.1, T1, T2, and T3 are complete; task ordering and dependencies
+Status: Active — P0.1, T1, T2, T3, and T4 are complete; task ordering and dependencies
 continue in [`PROGRESS.md`](PROGRESS.md), with acceptance criteria in
 [`SPEC.md`](SPEC.md).
 
@@ -56,7 +56,7 @@ Implementation proceeds task by task in dependency order; tests come first.
   plan display.
 - Independent of: every other implementation task.
 
-### T4 — Core UI surface, lightweight lifecycle, and settings (C10, C6/C7 foundation)
+### T4 — Core UI surface, lightweight lifecycle, and settings (C10, C6/C7 foundation) ✅
 
 - Dependencies: T1, T2 (disk/deletion options/events must exist first).
 - Scope: stable UI-agnostic plan/progress/result events for plan/update/install;

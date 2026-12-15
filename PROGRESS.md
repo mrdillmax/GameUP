@@ -32,6 +32,9 @@ Updated: 2026-12-15
   archive prefix resolution for ZIP and 7z/RAR listings; explicit prefix wins,
   while root-level and multi-root layouts keep no prefix. Verified with non-game
   apply tests and a real 7z auto-prefix reinstall test.
+- [x] T4 (C10/C6-C7 foundation) — public UI-agnostic plan/progress/result events,
+  JSON settings round-trip, temporary guards, persistent deferred cleanup registry,
+  and the `cleanup` action.
 
 ## Agreed decisions
 
@@ -69,13 +72,12 @@ Updated: 2026-12-15
 
 ## In progress
 
-- [x] T3 (C9/C11) — general folder terminology and automatic single-root prefix
-  resolution, with explicit `--prefix` override and multi/root fallback.
+- [ ] T5 (C6) — TUI primary interface over the T4 core surface.
 
 ## Next
 
-1. Start T4 (C10/C6-C7 foundation) — UI-agnostic lifecycle and settings.
-2. T5/T6 follow T4; optional features follow `PLAN.md` dependencies.
+1. Start T5 — ratatui/crossterm state/model and local/torrent flows.
+2. T6 follows T4 independently; optional features follow `PLAN.md` dependencies.
 
 ## Blocked / Open questions
 

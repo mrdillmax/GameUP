@@ -6,14 +6,14 @@
 //! streamed through a temporary file, CRC32-verified, and atomically renamed
 //! into place. Orphaned files are deleted only after all writes succeeded.
 
-use crate::diff::{self, ChangeReason, DeletionNotConfirmed, DeletionOptions, DiffManifest, DiffOptions};
+use crate::diff::{
+    self, ChangeReason, DeletionNotConfirmed, DeletionOptions, DiffManifest, DiffOptions,
+};
 use crate::disk::{self, DiskAccounting, DiskBudgetError, DiskBudgetOptions, SpaceOp};
 use crate::manifest::ManifestError;
-use crate::torrent::{
-    TorrentConfig, TorrentError, TorrentReader, TorrentSourceSpec,
-};
-use crate::ziparch::{self, ZipArchive, ZipEntry, ZipError};
 use crate::reinstall::{self, ArchiveFormat, ReinstallOptions, ReinstallReport};
+use crate::torrent::{TorrentConfig, TorrentError, TorrentReader, TorrentSourceSpec};
+use crate::ziparch::{self, ZipArchive, ZipEntry, ZipError};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -313,7 +313,11 @@ fn prepare<R: Read + Seek>(
 ) -> Result<(ZipArchive, DiffManifest, PlanSummary), UpdateError> {
     progress.emit(&UpdateEvent::ParsingArchive);
     let archive = ZipArchive::parse_tail(reader, archive_len)?;
-    let names: Vec<&str> = archive.entries.iter().map(|entry| entry.filename.as_str()).collect();
+    let names: Vec<&str> = archive
+        .entries
+        .iter()
+        .map(|entry| entry.filename.as_str())
+        .collect();
     let resolved_prefix = diff::resolve_archive_prefix(options.include_prefix.as_deref(), &names);
     let detected_prefix = if options.include_prefix.is_none() {
         resolved_prefix.clone()
@@ -471,8 +475,7 @@ fn selective_update_from_reader_with_work<R: Read + Seek>(
             .include_prefix
             .as_deref()
             .or(plan.detected_prefix.as_deref());
-        let install_manifest =
-            diff::build_install_manifest(&archive.entries, effective_prefix)?;
+        let install_manifest = diff::build_install_manifest(&archive.entries, effective_prefix)?;
         install_manifest.save(game_dir)?;
     }
 
@@ -499,7 +502,10 @@ pub fn plan_from_local_archive(
     let mut file = File::open(archive_path)?;
     let len = file.seek(SeekFrom::End(0))?;
     let (_archive, _manifest, plan) = prepare(&mut file, len, game_dir, options, None, progress)?;
-    Ok(PlanResult { plan, torrent: None })
+    Ok(PlanResult {
+        plan,
+        torrent: None,
+    })
 }
 
 /// Selective update from a local `.zip` file, reading only the needed byte
@@ -566,7 +572,14 @@ pub fn plan_from_open_torrent(
         pieces_total: total_pieces,
     });
     let save_dir = reader.save_dir.clone();
-    let result = prepare(&mut reader, archive_len, game_dir, options, Some(&save_dir), progress);
+    let result = prepare(
+        &mut reader,
+        archive_len,
+        game_dir,
+        options,
+        Some(&save_dir),
+        progress,
+    );
     let transfer = transfer_stats(&mut reader, archive_len, piece_length, total_pieces);
     let (_archive, _manifest, plan) = result?;
     Ok(PlanResult {
@@ -716,7 +729,8 @@ pub fn update_from_torrent_auto(
             reader.seek(SeekFrom::Start(0))?;
             reinstall::detect_format_magic(&magic[..n]).ok_or_else(|| {
                 UpdateError::UnsupportedArchive(
-                    "the torrent's file is not a recognized archive (expected ZIP, 7z or RAR)".into(),
+                    "the torrent's file is not a recognized archive (expected ZIP, 7z or RAR)"
+                        .into(),
                 )
             })?
         }
@@ -757,7 +771,8 @@ pub fn update_from_torrent_auto(
         out.sync_all()?;
     }
     drop(reader);
-    let reinstall_result = reinstall::reinstall_archive(&full_path, game_dir, reinstall_options, progress);
+    let reinstall_result =
+        reinstall::reinstall_archive(&full_path, game_dir, reinstall_options, progress);
     let _ = fs::remove_file(&full_path);
     Ok(UpdateOutcome::Reinstall(reinstall_result?))
 }
@@ -767,8 +782,8 @@ mod tests {
     use super::*;
     use crate::disk::DiskBudgetError;
     use std::io::Write;
-    use zip::write::SimpleFileOptions;
     use zip::CompressionMethod;
+    use zip::write::SimpleFileOptions;
 
     fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut buf = std::io::Cursor::new(Vec::new());
@@ -793,6 +808,74 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn plan_event_carries_exact_payload_for_missing_modified_and_unchanged_entries() {
+        let dir = temp_dir("event-payload");
+        fs::write(dir.join("modified.txt"), b"old").unwrap();
+
+        let archive = make_zip(&[
+            ("modified.txt", b"new-value"),
+            ("new.txt", b"brand-new"),
+            ("unchanged.txt", b"same"),
+        ]);
+        fs::write(dir.join("unchanged.txt"), b"same").unwrap();
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let events_ref = Arc::clone(&events);
+        let progress = Progress::new(move |event| {
+            events_ref.lock().unwrap().push(event.clone());
+        });
+        let mut cursor = std::io::Cursor::new(&archive);
+
+        let (_, _, plan) = prepare(
+            &mut cursor,
+            archive.len() as u64,
+            &dir,
+            &SelectiveOptions::default(),
+            None,
+            &progress,
+        )
+        .unwrap();
+
+        let payloads: Vec<_> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                UpdateEvent::Plan(payload) => Some(payload.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(payloads[0].changed.len(), 2);
+        assert_eq!(payloads[0].unchanged_count, 1);
+        let modified = payloads[0]
+            .changed
+            .iter()
+            .find(|change| change.path == PathBuf::from("modified.txt"))
+            .unwrap();
+        assert_eq!(
+            modified.reason,
+            ChangeReason::SizeMismatch { local_size: 3 }
+        );
+        assert_eq!(modified.old_size, 3);
+        assert_eq!(modified.uncompressed_size, 9);
+        let new = payloads[0]
+            .changed
+            .iter()
+            .find(|change| change.path == PathBuf::from("new.txt"))
+            .unwrap();
+        assert_eq!(new.reason, ChangeReason::Missing);
+        assert_eq!(new.old_size, 0);
+        assert_eq!(new.uncompressed_size, 9);
+        assert_eq!(
+            payloads[0].changed_compressed_bytes,
+            plan.changed_compressed_bytes
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1004,19 +1087,19 @@ mod tests {
             events_ref.lock().unwrap().push(ev.clone());
         });
         let mut opts = SelectiveOptions::default();
-        opts.deletion.keep_files.insert(PathBuf::from("keep_me.txt"));
+        opts.deletion
+            .keep_files
+            .insert(PathBuf::from("keep_me.txt"));
         opts.deletion.confirm_delete = true;
 
-        let report = selective_update_from_reader(
-            &mut cursor,
-            archive.len() as u64,
-            &dir,
-            &opts,
-            &progress,
-        )
-        .unwrap();
+        let report =
+            selective_update_from_reader(&mut cursor, archive.len() as u64, &dir, &opts, &progress)
+                .unwrap();
 
-        assert_eq!(report.plan.delete_files, vec![PathBuf::from("delete_me.txt")]);
+        assert_eq!(
+            report.plan.delete_files,
+            vec![PathBuf::from("delete_me.txt")]
+        );
         assert_eq!(report.plan.kept_files, vec![PathBuf::from("keep_me.txt")]);
         assert_eq!(report.files_deleted, 1);
         assert_eq!(report.files_kept, vec![PathBuf::from("keep_me.txt")]);

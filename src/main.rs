@@ -2,13 +2,11 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use gameup::diff::ChangeReason;
 use gameup::disk;
+use gameup::lifecycle::{DeferredCleanup, TemporaryGuard};
 use gameup::reinstall::{self, ArchiveFormat, ReinstallOptions};
-use gameup::torrent::{
-    self, Seeder, TorrentConfig, TorrentReader, TorrentSourceSpec,
-};
-use gameup::updater::{
-    self, PlanSummary, Progress, SelectiveOptions, UpdateEvent, UpdateReport,
-};
+use gameup::settings::AppSettings;
+use gameup::torrent::{self, Seeder, TorrentConfig, TorrentReader, TorrentSourceSpec};
+use gameup::updater::{self, PlanSummary, Progress, SelectiveOptions, UpdateEvent, UpdateReport};
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -39,6 +37,8 @@ enum Command {
     CreateTorrent(CreateTorrentArgs),
     /// Seed an archive to peers (long-running; Ctrl+C to stop)
     Seed(SeedArgs),
+    /// Clean temporary work data deferred by a previous operation
+    Cleanup,
 }
 
 #[derive(Args, Clone)]
@@ -183,6 +183,7 @@ fn main() -> Result<()> {
         Command::Install(args) => cmd_install(args),
         Command::CreateTorrent(args) => cmd_create_torrent(args),
         Command::Seed(args) => cmd_seed(args),
+        Command::Cleanup => cmd_cleanup(),
     }
 }
 
@@ -233,7 +234,9 @@ fn resolve_torrent_spec(target: &TargetArgs) -> Result<TorrentSourceSpec> {
     if t.starts_with("magnet:") {
         Ok(TorrentSourceSpec::Magnet(t.clone()))
     } else if t.starts_with("http://") || t.starts_with("https://") {
-        bail!("http(s) URLs are not fetched directly; download the .torrent file or use a magnet URI")
+        bail!(
+            "http(s) URLs are not fetched directly; download the .torrent file or use a magnet URI"
+        )
     } else {
         let bytes = std::fs::read(t).with_context(|| format!("cannot read torrent file '{t}'"))?;
         Ok(TorrentSourceSpec::Bytes(bytes))
@@ -242,7 +245,7 @@ fn resolve_torrent_spec(target: &TargetArgs) -> Result<TorrentSourceSpec> {
 
 /// Temporary work directory guard: removed when dropped.
 struct WorkDir {
-    path: PathBuf,
+    guard: TemporaryGuard,
 }
 
 impl WorkDir {
@@ -259,21 +262,107 @@ impl WorkDir {
         };
         let path = base.join(format!("work-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path)
+        let guard = TemporaryGuard::new(&path)
             .with_context(|| format!("cannot create work directory '{}'", path.display()))?;
-        Ok(Self { path })
+        Ok(Self { guard })
+    }
+
+    fn path(&self) -> &std::path::Path {
+        self.guard.path()
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        if completion_prompt_enabled() {
+            println!("Temporary work data can be deleted now or kept for later cleanup.");
+            println!("Delete now? [y/N]");
+            let mut answer = String::new();
+            let _ = std::io::stdin().read_line(&mut answer);
+            if answer.trim().eq_ignore_ascii_case("y") {
+                let bytes = self
+                    .guard
+                    .cleanup_now()
+                    .with_context(|| "failed to clean temporary work data")?;
+                println!("Cleaned temporary work data ({bytes} bytes).");
+                return Ok(());
+            }
+            let registry_path = deferred_cleanup_registry_path();
+            let mut registry = DeferredCleanup::load_optional(&registry_path)?;
+            registry.register(self.guard.path().to_path_buf());
+            registry.save(&registry_path)?;
+            self.guard.defer_cleanup();
+            println!("Temporary work data kept for later cleanup.");
+            return Ok(());
+        }
+
+        let bytes = self
+            .guard
+            .cleanup_now()
+            .with_context(|| "failed to clean temporary work data")?;
+        if bytes > 0 {
+            println!("Cleaned temporary work data ({bytes} bytes).");
+        }
+        Ok(())
     }
 }
 
-impl Drop for WorkDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+fn settings_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("gameup").join("settings.json")
+}
+
+fn deferred_cleanup_registry_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("gameup").join("deferred-cleanup.json")
+}
+
+fn cmd_cleanup() -> Result<()> {
+    let registry_path = deferred_cleanup_registry_path();
+    let mut registry = DeferredCleanup::load_optional(&registry_path)?;
+    if registry.items().is_empty() {
+        println!("No deferred cleanup data.");
+        return Ok(());
     }
+
+    println!("Deferred cleanup items:");
+    for path in registry.items() {
+        println!("  {}", path.display());
+    }
+    let report = registry.cleanup()?;
+    match std::fs::remove_file(&registry_path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "cannot remove cleanup registry '{}'",
+                    registry_path.display()
+                )
+            });
+        }
+    }
+    println!(
+        "Cleaned {} bytes from {} deferred items.",
+        report.bytes_freed,
+        report.removed_items.len()
+    );
+    Ok(())
+}
+
+fn completion_prompt_enabled() -> bool {
+    AppSettings::load_optional(&settings_path())
+        .map(|settings| settings.completion_prompt)
+        .unwrap_or(false)
 }
 
 fn torrent_config(target: &TargetArgs, work: &WorkDir) -> Result<TorrentConfig> {
     Ok(TorrentConfig {
-        save_dir: work.path.clone(),
+        save_dir: work.path().to_path_buf(),
         listen_port: torrent::pick_free_port().context("cannot pick a free local port")?,
         initial_peers: target.peers.clone(),
         enable_dht: target.dht,
@@ -393,7 +482,7 @@ fn cmd_update(args: UpdateArgs) -> Result<()> {
     }
 
     let spec = resolve_torrent_spec(&target)?;
-    let work = WorkDir::create(&target)?;
+    let mut work = WorkDir::create(&target)?;
     let config = torrent_config(&target, &work)?;
     match updater::update_from_torrent_auto(
         spec,
@@ -411,6 +500,7 @@ fn cmd_update(args: UpdateArgs) -> Result<()> {
         }
         updater::UpdateOutcome::Reinstall(_) => {}
     }
+    work.finish()?;
     Ok(())
 }
 
@@ -438,7 +528,8 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
         ),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            return Err(e).with_context(|| format!("cannot inspect '{}'", target.target_dir.display()));
+            return Err(e)
+                .with_context(|| format!("cannot inspect '{}'", target.target_dir.display()));
         }
     }
     let progress = make_progress(true);
@@ -467,7 +558,7 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
     }
 
     let spec = resolve_torrent_spec(&target)?;
-    let work = WorkDir::create(&target)?;
+    let mut work = WorkDir::create(&target)?;
     let config = torrent_config(&target, &work)?;
     let mut selective = selective_options(&target);
     selective.delete_orphans = true;
@@ -482,17 +573,21 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
     )? {
         updater::UpdateOutcome::Selective(_) | updater::UpdateOutcome::Reinstall(_) => {}
     }
+    work.finish()?;
     Ok(())
 }
 
 fn cmd_create_torrent(args: CreateTorrentArgs) -> Result<()> {
-    let bytes = torrent::create_torrent_bytes(&args.archive, args.piece_size_kib.saturating_mul(1024))
-        .with_context(|| format!("cannot create torrent for '{}'", args.archive.display()))?;
+    let bytes =
+        torrent::create_torrent_bytes(&args.archive, args.piece_size_kib.saturating_mul(1024))
+            .with_context(|| format!("cannot create torrent for '{}'", args.archive.display()))?;
     let out = args.output.unwrap_or_else(|| {
         let mut p = args.archive.clone();
         let name = format!(
             "{}.torrent",
-            p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "archive".into())
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "archive".into())
         );
         p.set_file_name(name);
         p
@@ -510,25 +605,31 @@ fn cmd_create_torrent(args: CreateTorrentArgs) -> Result<()> {
 fn cmd_seed(args: SeedArgs) -> Result<()> {
     let (torrent_path, torrent_bytes) = match &args.torrent {
         Some(p) => {
-            let bytes = std::fs::read(p).with_context(|| format!("cannot read '{}'", p.display()))?;
+            let bytes =
+                std::fs::read(p).with_context(|| format!("cannot read '{}'", p.display()))?;
             (p.clone(), bytes)
         }
         None => {
             let mut p = args.archive.clone();
             let name = format!(
                 "{}.torrent",
-                p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "archive".into())
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "archive".into())
             );
             p.set_file_name(name);
             if p.is_file() {
-                let bytes = std::fs::read(&p).with_context(|| format!("cannot read '{}'", p.display()))?;
+                let bytes =
+                    std::fs::read(&p).with_context(|| format!("cannot read '{}'", p.display()))?;
                 (p, bytes)
             } else {
                 let bytes = torrent::create_torrent_bytes(
                     &args.archive,
                     args.piece_size_kib.saturating_mul(1024),
                 )
-                .with_context(|| format!("cannot create torrent for '{}'", args.archive.display()))?;
+                .with_context(|| {
+                    format!("cannot create torrent for '{}'", args.archive.display())
+                })?;
                 std::fs::write(&p, &bytes)
                     .with_context(|| format!("cannot write '{}'", p.display()))?;
                 println!("Created {}", p.display());
@@ -537,12 +638,7 @@ fn cmd_seed(args: SeedArgs) -> Result<()> {
         }
     };
 
-    let mut seeder = Seeder::start(
-        torrent_bytes,
-        &args.archive,
-        args.port,
-        args.dht,
-    )?;
+    let mut seeder = Seeder::start(torrent_bytes, &args.archive, args.port, args.dht)?;
     println!(
         "Seeding {} (torrent {}) on TCP port {}",
         args.archive.display(),

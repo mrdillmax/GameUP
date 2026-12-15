@@ -1,11 +1,7 @@
 use gameup::diff::ChangeReason;
 use gameup::reinstall::{self, ReinstallOptions};
-use gameup::torrent::{
-    self, Seeder, TorrentConfig, TorrentSourceSpec,
-};
-use gameup::updater::{
-    self, Progress, SelectiveOptions, UpdateEvent,
-};
+use gameup::torrent::{self, Seeder, TorrentConfig, TorrentSourceSpec};
+use gameup::updater::{self, Progress, SelectiveOptions, UpdateEvent};
 use gameup::ziparch::{self, ZipArchive};
 use std::fs::File;
 use std::io::Write;
@@ -14,14 +10,128 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "gameup-integration-{}-{tag}",
-        std::process::id()
+#[test]
+fn front_ends_use_library_core_without_cli_subprocesses() {
+    let main_source = include_str!("../src/main.rs");
+    assert!(!main_source.contains("std::process::Command"));
+    assert!(!main_source.contains("Command::new"));
+    assert!(main_source.contains("gameup::updater"));
+}
+
+#[test]
+fn settings_round_trip_and_default_have_no_persistent_artifacts() {
+    use gameup::settings::{AppSettings, SettingsError};
+
+    let dir = temp_dir("settings-round-trip");
+    let path = dir.join("settings.json");
+
+    let missing = AppSettings::load_optional(&path).unwrap();
+    assert_eq!(missing, AppSettings::default());
+    assert!(!path.exists());
+
+    let settings = AppSettings {
+        completion_prompt: true,
+    };
+    settings.save(&path).unwrap();
+
+    let loaded = AppSettings::load(&path).unwrap();
+    assert_eq!(loaded, settings);
+
+    let bad = dir.join("bad.json");
+    std::fs::write(&bad, b"not json").unwrap();
+    assert!(matches!(
+        AppSettings::load(&bad),
+        Err(SettingsError::Json(_))
     ));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn temporary_guard_and_completion_choices_cover_default_and_deferred_cleanup() {
+    use gameup::lifecycle::{CompletionChoice, CompletionPrompt, TemporaryGuard};
+
+    let dir = temp_dir("temporary-cleanup");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("piece.bin"), b"piece").unwrap();
+
+    {
+        let mut guard = TemporaryGuard::new(work.clone()).unwrap();
+        assert!(work.exists());
+        let bytes = guard.cleanup_now().unwrap();
+        assert_eq!(bytes, 5);
+    }
+    assert!(!work.exists());
+
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("piece.bin"), b"piece").unwrap();
+    {
+        let _guard = TemporaryGuard::new(work.clone()).unwrap();
+        assert!(work.exists());
+    }
+    assert!(
+        !work.exists(),
+        "dropping the guard removes default work data"
+    );
+
+    let prompt = CompletionPrompt::new(false);
+    assert_eq!(
+        prompt.choice_for_completion(CompletionChoice::CleanLater),
+        None
+    );
+
+    let prompt = CompletionPrompt::new(true);
+    assert_eq!(
+        prompt.choice_for_completion(CompletionChoice::CleanNow),
+        Some(CompletionChoice::CleanNow)
+    );
+    assert_eq!(
+        prompt.choice_for_completion(CompletionChoice::Defer),
+        Some(CompletionChoice::Defer)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("gameup-integration-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+#[test]
+fn deferred_cleanup_removes_only_declared_items_and_reports_size() {
+    use gameup::lifecycle::{CleanupReport, DeferredCleanup};
+
+    let dir = temp_dir("deferred-cleanup");
+    let work = dir.join("work");
+    let keep = dir.join("keep.txt");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("piece.bin"), b"piece-data").unwrap();
+    std::fs::write(work.join("resume.bin"), b"resume").unwrap();
+    std::fs::write(&keep, b"must survive").unwrap();
+
+    let mut cleanup = DeferredCleanup::default();
+    cleanup.register(work.clone());
+
+    let registry_path = dir.join("deferred-cleanup.json");
+    cleanup.save(&registry_path).unwrap();
+    let mut cleanup = DeferredCleanup::load_optional(&registry_path).unwrap();
+
+    let report = cleanup.cleanup().unwrap();
+    assert_eq!(
+        report,
+        CleanupReport {
+            removed_items: vec![work.clone()],
+            bytes_freed: 16,
+        }
+    );
+    assert!(!work.exists());
+    assert_eq!(std::fs::read(&keep).unwrap(), b"must survive");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn pseudo_random(len: usize, seed: u32) -> Vec<u8> {
@@ -74,10 +184,7 @@ fn local_zip_plan_auto_detects_single_root_prefix() {
 
     build_zip(
         &zip_path,
-        &[
-            ("App/a.txt", b"alpha"),
-            ("App/sub/b.txt", b"beta"),
-        ],
+        &[("App/a.txt", b"alpha"), ("App/sub/b.txt", b"beta")],
     );
 
     let result = updater::plan_from_local_archive(
@@ -112,10 +219,7 @@ fn local_zip_plan_auto_detects_single_root_prefix() {
 
     build_zip(
         &zip_path,
-        &[
-            ("App/a.txt", b"alpha-v2"),
-            ("App/sub/b.txt", b"beta-v2"),
-        ],
+        &[("App/a.txt", b"alpha-v2"), ("App/sub/b.txt", b"beta-v2")],
     );
     let updated = updater::selective_update_from_archive(
         &zip_path,
@@ -132,7 +236,10 @@ fn local_zip_plan_auto_detects_single_root_prefix() {
     .unwrap();
     assert_eq!(updated.files_written, 2);
     assert_eq!(std::fs::read(game_dir.join("a.txt")).unwrap(), b"alpha-v2");
-    assert_eq!(std::fs::read(game_dir.join("sub/b.txt")).unwrap(), b"beta-v2");
+    assert_eq!(
+        std::fs::read(game_dir.join("sub/b.txt")).unwrap(),
+        b"beta-v2"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -202,13 +309,22 @@ fn local_selective_update_only_touches_changed_files() {
     assert_eq!(report.files_deleted, 2);
 
     // Final directory matches the archive content under the prefix.
-    assert_eq!(std::fs::read(game_dir.join("unchanged.bin")).unwrap(), unchanged);
-    assert_eq!(std::fs::read(game_dir.join("modified.txt")).unwrap(), modified_new);
+    assert_eq!(
+        std::fs::read(game_dir.join("unchanged.bin")).unwrap(),
+        unchanged
+    );
+    assert_eq!(
+        std::fs::read(game_dir.join("modified.txt")).unwrap(),
+        modified_new
+    );
     assert_eq!(std::fs::read(game_dir.join("new.bin")).unwrap(), new_file);
     assert_eq!(std::fs::read(game_dir.join("sub/deep.txt")).unwrap(), deep);
     assert!(!game_dir.join("orphan.txt").exists());
     assert!(!game_dir.join("old/stale.dat").exists());
-    assert!(!game_dir.join("old").exists(), "empty orphan dirs are pruned");
+    assert!(
+        !game_dir.join("old").exists(),
+        "empty orphan dirs are pruned"
+    );
     assert!(!game_dir.join("Readme.url").exists(), "outside prefix");
     // No temp files left behind.
     for entry in walk(&game_dir) {
@@ -289,8 +405,8 @@ fn crc_mismatch_does_not_overwrite_existing_file() {
     entry.crc32 ^= 0xFFFF_FFFF;
 
     let target = game_dir.join("a.bin");
-    let err = updater::write_entry_atomic(&mut file, &entry, &target, Path::new("a.bin"))
-        .unwrap_err();
+    let err =
+        updater::write_entry_atomic(&mut file, &entry, &target, Path::new("a.bin")).unwrap_err();
     assert!(err.to_string().contains("CRC32 mismatch"), "{err}");
     assert_eq!(std::fs::read(&target).unwrap(), old, "old file untouched");
     let leftovers: Vec<_> = std::fs::read_dir(&game_dir)
@@ -374,9 +490,18 @@ fn torrent_selective_update_transfers_fewer_bytes_than_archive() {
     let _ = seeder.tick();
 
     // Final directory matches the archive contents (CRC verified per file).
-    assert_eq!(std::fs::read(game_dir.join("unchanged.bin")).unwrap(), unchanged);
-    assert_eq!(std::fs::read(game_dir.join("keep.txt")).unwrap(), unchanged_text);
-    assert_eq!(std::fs::read(game_dir.join("modified.bin")).unwrap(), modified_new);
+    assert_eq!(
+        std::fs::read(game_dir.join("unchanged.bin")).unwrap(),
+        unchanged
+    );
+    assert_eq!(
+        std::fs::read(game_dir.join("keep.txt")).unwrap(),
+        unchanged_text
+    );
+    assert_eq!(
+        std::fs::read(game_dir.join("modified.bin")).unwrap(),
+        modified_new
+    );
     assert_eq!(std::fs::read(game_dir.join("new.bin")).unwrap(), new_file);
     assert!(!game_dir.join("orphan.txt").exists());
     let archive = ZipArchive::open(&archive_path).unwrap();
@@ -424,10 +549,11 @@ fn torrent_selective_update_transfers_fewer_bytes_than_archive() {
     );
 
     let events = events.lock().unwrap();
-    assert!(events.iter().any(|e| matches!(
-        e,
-        UpdateEvent::TorrentMetadata { .. }
-    )));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, UpdateEvent::TorrentMetadata { .. }))
+    );
     assert!(events.iter().any(|e| matches!(e, UpdateEvent::Plan(_))));
     assert!(events.iter().any(|e| matches!(e, UpdateEvent::Complete(_))));
 
@@ -438,7 +564,6 @@ fn torrent_selective_update_transfers_fewer_bytes_than_archive() {
 fn seven_zip_tool() -> std::ffi::OsString {
     std::env::var_os("GAMEUP_7Z").unwrap_or_else(|| "7z".into())
 }
-
 
 fn rar_available() -> bool {
     Command::new("rar").output().is_ok()
@@ -543,15 +668,22 @@ fn rar_archive_falls_back_to_clean_full_reinstall() {
     assert_eq!(std::fs::read(game_dir.join("same.txt")).unwrap(), same);
     assert_eq!(std::fs::read(game_dir.join("sub/b.bin")).unwrap(), b_data);
     assert!(!game_dir.join("old.txt").exists());
-    assert!(!game_dir.join("extra.url").exists(), "outside prefix not installed");
+    assert!(
+        !game_dir.join("extra.url").exists(),
+        "outside prefix not installed"
+    );
 
     let events = events.lock().unwrap();
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, UpdateEvent::ReinstallPlanned { .. })));
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, UpdateEvent::ReinstallComplete { .. })));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, UpdateEvent::ReinstallPlanned { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, UpdateEvent::ReinstallComplete { .. }))
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -634,18 +766,25 @@ fn seven_zip_archive_falls_back_to_clean_full_reinstall() {
         deleted,
         vec![PathBuf::from("old.txt"), PathBuf::from("sub/old2.txt")]
     );
-    assert_eq!(std::fs::read(game_dir.join("a.txt")).unwrap(), b"old version of a");
+    assert_eq!(
+        std::fs::read(game_dir.join("a.txt")).unwrap(),
+        b"old version of a"
+    );
 
     // Reinstall: old folder is deleted, archive fully unpacked fresh.
     let (progress, events) = collect_events();
-    let report = reinstall::reinstall_archive(&archive_path, &game_dir, &options, &progress).unwrap();
+    let report =
+        reinstall::reinstall_archive(&archive_path, &game_dir, &options, &progress).unwrap();
     assert_eq!(report.extracted_entries, plan.total_entries);
     assert_eq!(std::fs::read(game_dir.join("a.txt")).unwrap(), new_a);
     assert_eq!(std::fs::read(game_dir.join("same.txt")).unwrap(), same);
     assert_eq!(std::fs::read(game_dir.join("sub/b.bin")).unwrap(), b_data);
     assert!(!game_dir.join("old.txt").exists());
     assert!(!game_dir.join("sub/old2.txt").exists());
-    assert!(!game_dir.join("extra.url").exists(), "outside prefix not installed");
+    assert!(
+        !game_dir.join("extra.url").exists(),
+        "outside prefix not installed"
+    );
 
     // No staging directory left next to the game folder.
     let leftovers: Vec<_> = std::fs::read_dir(&dir)
@@ -657,15 +796,21 @@ fn seven_zip_archive_falls_back_to_clean_full_reinstall() {
     assert!(leftovers.is_empty(), "staging leftovers: {leftovers:?}");
 
     let events = events.lock().unwrap();
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, UpdateEvent::ReinstallPlanned { .. })));
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, UpdateEvent::ExtractStarted { .. })));
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, UpdateEvent::ReinstallComplete { .. })));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, UpdateEvent::ReinstallPlanned { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, UpdateEvent::ExtractStarted { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, UpdateEvent::ReinstallComplete { .. }))
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -741,9 +886,13 @@ fn reinstall_requires_confirmation_and_preserves_kept_files() {
         include_prefix: Some("Game/".into()),
         ..Default::default()
     };
-    let err = reinstall::reinstall_archive(&archive_path, &game_dir, &unconfirmed, &Progress::silent())
-        .unwrap_err();
-    assert!(matches!(err, reinstall::ReinstallError::DeletionNotConfirmed(_)));
+    let err =
+        reinstall::reinstall_archive(&archive_path, &game_dir, &unconfirmed, &Progress::silent())
+            .unwrap_err();
+    assert!(matches!(
+        err,
+        reinstall::ReinstallError::DeletionNotConfirmed(_)
+    ));
     assert!(game_dir.join("delete_me.txt").exists());
     assert!(game_dir.join("saves/keep_me.sav").exists());
 
@@ -755,10 +904,17 @@ fn reinstall_requires_confirmation_and_preserves_kept_files() {
     confirmed.deletion.confirm_delete = true;
 
     let (progress, events) = collect_events();
-    let report = reinstall::reinstall_archive(&archive_path, &game_dir, &confirmed, &progress).unwrap();
+    let report =
+        reinstall::reinstall_archive(&archive_path, &game_dir, &confirmed, &progress).unwrap();
 
-    assert_eq!(report.plan.plan.delete_files, vec![PathBuf::from("delete_me.txt")]);
-    assert_eq!(report.plan.plan.kept_files, vec![PathBuf::from("saves/keep_me.sav")]);
+    assert_eq!(
+        report.plan.plan.delete_files,
+        vec![PathBuf::from("delete_me.txt")]
+    );
+    assert_eq!(
+        report.plan.plan.kept_files,
+        vec![PathBuf::from("saves/keep_me.sav")]
+    );
     assert_eq!(report.files_kept, vec![PathBuf::from("saves/keep_me.sav")]);
     assert!(!game_dir.join("delete_me.txt").exists());
     assert_eq!(
@@ -795,9 +951,16 @@ fn cli_plan_displays_auto_detected_prefix() {
         .output()
         .unwrap();
 
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("Detected archive prefix: App/"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("Detected archive prefix: App/"),
+        "stdout: {stdout}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -854,7 +1017,10 @@ fn cli_non_interactive_update_requires_confirm_delete_and_supports_keep() {
     );
     assert_eq!(std::fs::read(game_dir.join("a.txt")).unwrap(), b"v2");
     assert!(!game_dir.join("old.txt").exists());
-    assert_eq!(std::fs::read(game_dir.join("keep.txt")).unwrap(), b"preserve me");
+    assert_eq!(
+        std::fs::read(game_dir.join("keep.txt")).unwrap(),
+        b"preserve me"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

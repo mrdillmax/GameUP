@@ -9,13 +9,17 @@
 //! * [`updater`] — selective update pipeline with progress events (UI-agnostic).
 //! * [`reinstall`] — full-reinstall fallback for 7z/RAR (list, diff, clean
 //!   extraction) via 7-Zip.
+//! * [`settings`] — persisted app/network settings.
+//! * [`lifecycle`] — declared deferred cleanup for work and optional data.
 
 pub mod diff;
 pub mod disk;
+pub mod lifecycle;
 pub mod lt;
 pub mod manifest;
 pub mod pieces;
 pub mod reinstall;
+pub mod settings;
 pub mod torrent;
 pub mod updater;
 pub mod ziparch;
