@@ -1,0 +1,466 @@
+use gameup::diff::ChangeReason;
+use gameup::reinstall::{self, ReinstallOptions};
+use gameup::torrent::{
+    self, Seeder, TorrentConfig, TorrentSourceSpec,
+};
+use gameup::updater::{
+    self, Progress, SelectiveOptions, UpdateEvent,
+};
+use gameup::ziparch::{self, ZipArchive};
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "gameup-integration-{}-{tag}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn pseudo_random(len: usize, seed: u32) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(2654435761).max(1);
+    let mut out = Vec::with_capacity(len);
+    for _ in 0..len {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        out.push((x & 0xFF) as u8);
+    }
+    out
+}
+
+fn build_zip(path: &Path, files: &[(&str, &[u8])]) {
+    let file = File::create(path).unwrap();
+    let mut zw = zip::ZipWriter::new(file);
+    for (name, data) in files {
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zw.start_file(*name, opts).unwrap();
+        zw.write_all(data).unwrap();
+    }
+    zw.finish().unwrap();
+}
+
+fn write_file(root: &Path, rel: &str, data: &[u8]) {
+    let path = root.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, data).unwrap();
+}
+
+fn collect_events() -> (Progress, Arc<Mutex<Vec<UpdateEvent>>>) {
+    let events: Arc<Mutex<Vec<UpdateEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let events_clone = events.clone();
+    let progress = Progress::new(move |ev| {
+        events_clone.lock().unwrap().push(ev.clone());
+    });
+    (progress, events)
+}
+
+#[test]
+fn local_selective_update_only_touches_changed_files() {
+    let dir = temp_dir("local-update");
+    let zip_path = dir.join("game.zip");
+    let game_dir = dir.join("installed");
+    std::fs::create_dir_all(&game_dir).unwrap();
+
+    let unchanged = pseudo_random(120_000, 1);
+    let modified_new = b"new modified content ".repeat(400);
+    let new_file = pseudo_random(60_000, 2);
+    let deep = b"deep new file".repeat(50);
+    let root_readme = b"this root-level file is outside the prefix and must be ignored";
+
+    build_zip(
+        &zip_path,
+        &[
+            ("Game/unchanged.bin", &unchanged),
+            ("Game/modified.txt", &modified_new),
+            ("Game/new.bin", &new_file),
+            ("Game/sub/deep.txt", &deep),
+            ("Readme.url", root_readme),
+        ],
+    );
+
+    write_file(&game_dir, "unchanged.bin", &unchanged);
+    write_file(&game_dir, "modified.txt", b"old");
+    // new.bin and sub/deep.txt are missing
+    write_file(&game_dir, "orphan.txt", b"stale");
+    write_file(&game_dir, "old/stale.dat", b"stale deep");
+
+    let (progress, events) = collect_events();
+    let report = updater::selective_update_from_archive(
+        &zip_path,
+        &game_dir,
+        &SelectiveOptions {
+            include_prefix: Some("Game/".into()),
+            delete_orphans: true,
+        },
+        &progress,
+    )
+    .unwrap();
+
+    let changed: Vec<_> = report
+        .plan
+        .changed
+        .iter()
+        .map(|c| (c.path.clone(), c.reason))
+        .collect();
+    assert_eq!(changed.len(), 3, "got {changed:?}");
+    assert_eq!(changed[0].0, PathBuf::from("modified.txt"));
+    assert!(matches!(changed[0].1, ChangeReason::SizeMismatch { .. }));
+    assert_eq!(changed[1].0, PathBuf::from("new.bin"));
+    assert_eq!(changed[1].1, ChangeReason::Missing);
+    assert_eq!(changed[2].0, PathBuf::from("sub/deep.txt"));
+    assert_eq!(changed[2].1, ChangeReason::Missing);
+    assert_eq!(report.plan.unchanged_count, 1);
+    assert_eq!(report.files_written, 3);
+    assert_eq!(report.files_deleted, 2);
+
+    // Final directory matches the archive content under the prefix.
+    assert_eq!(std::fs::read(game_dir.join("unchanged.bin")).unwrap(), unchanged);
+    assert_eq!(std::fs::read(game_dir.join("modified.txt")).unwrap(), modified_new);
+    assert_eq!(std::fs::read(game_dir.join("new.bin")).unwrap(), new_file);
+    assert_eq!(std::fs::read(game_dir.join("sub/deep.txt")).unwrap(), deep);
+    assert!(!game_dir.join("orphan.txt").exists());
+    assert!(!game_dir.join("old/stale.dat").exists());
+    assert!(!game_dir.join("old").exists(), "empty orphan dirs are pruned");
+    assert!(!game_dir.join("Readme.url").exists(), "outside prefix");
+    // No temp files left behind.
+    for entry in walk(&game_dir) {
+        assert!(
+            !entry.to_string_lossy().contains(".gameup.tmp"),
+            "leftover temp file {}",
+            entry.display()
+        );
+    }
+
+    // Events were emitted for UI consumers.
+    let events = events.lock().unwrap();
+    let has_plan = events
+        .iter()
+        .any(|e| matches!(e, UpdateEvent::Plan(p) if p.changed.len() == 3));
+    let has_complete = events.iter().any(|e| matches!(e, UpdateEvent::Complete(_)));
+    let file_events = events
+        .iter()
+        .filter(|e| matches!(e, UpdateEvent::FileFinished { .. }))
+        .count();
+    assert!(has_plan && has_complete);
+    assert_eq!(file_events, 3);
+
+    // Second run: idempotent, nothing to do.
+    let report2 = updater::selective_update_from_archive(
+        &zip_path,
+        &game_dir,
+        &SelectiveOptions {
+            include_prefix: Some("Game/".into()),
+            delete_orphans: true,
+        },
+        &Progress::silent(),
+    )
+    .unwrap();
+    assert!(report2.plan.changed.is_empty());
+    assert_eq!(report2.files_written, 0);
+    assert_eq!(report2.files_deleted, 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    fn rec(dir: &Path, out: &mut Vec<PathBuf>) {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for item in rd.flatten() {
+                let p = item.path();
+                if p.is_dir() {
+                    rec(&p, out);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    rec(dir, &mut out);
+    out
+}
+
+#[test]
+fn crc_mismatch_does_not_overwrite_existing_file() {
+    let dir = temp_dir("atomic");
+    let zip_path = dir.join("game.zip");
+    let content = b"correct archive content".repeat(100);
+    build_zip(&zip_path, &[("a.bin", &content)]);
+    let game_dir = dir.join("installed");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    let old = b"precious local data that must survive a failed update";
+    write_file(&game_dir, "a.bin", old);
+
+    let mut file = File::open(&zip_path).unwrap();
+    let len = file.metadata().unwrap().len();
+    let archive = ZipArchive::parse_tail(&mut file, len).unwrap();
+    let mut entry = archive.entries[0].clone();
+    ziparch::resolve_local_header(&mut file, &mut entry, len).unwrap();
+    // Simulate corruption: flip the expected CRC32.
+    entry.crc32 ^= 0xFFFF_FFFF;
+
+    let target = game_dir.join("a.bin");
+    let err = updater::write_entry_atomic(&mut file, &entry, &target, Path::new("a.bin"))
+        .unwrap_err();
+    assert!(err.to_string().contains("CRC32 mismatch"), "{err}");
+    assert_eq!(std::fs::read(&target).unwrap(), old, "old file untouched");
+    let leftovers: Vec<_> = std::fs::read_dir(&game_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .filter(|n| n.to_string_lossy().contains(".gameup.tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "temp file removed: {leftovers:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn torrent_selective_update_transfers_fewer_bytes_than_archive() {
+    let dir = temp_dir("torrent-update");
+    let archive_path = dir.join("game.zip");
+    let game_dir = dir.join("installed");
+    std::fs::create_dir_all(&game_dir).unwrap();
+
+    // Unchanged data dominates the archive; only two entries changed.
+    let unchanged = pseudo_random(800_000, 11);
+    let unchanged_text = b"configuration that stays the same".repeat(100);
+    let modified_new = pseudo_random(120_000, 12);
+    let new_file = pseudo_random(80_000, 13);
+    build_zip(
+        &archive_path,
+        &[
+            ("Game/unchanged.bin", &unchanged),
+            ("Game/keep.txt", &unchanged_text),
+            ("Game/modified.bin", &modified_new),
+            ("Game/new.bin", &new_file),
+        ],
+    );
+    let archive_size = std::fs::metadata(&archive_path).unwrap().len();
+
+    write_file(&game_dir, "unchanged.bin", &unchanged);
+    write_file(&game_dir, "keep.txt", &unchanged_text);
+    write_file(&game_dir, "modified.bin", &pseudo_random(120_000, 99));
+    write_file(&game_dir, "orphan.txt", b"delete me during update");
+
+    // --- Seed the archive from a local session ----------------------------
+    let piece_size = 32 * 1024;
+    let torrent_bytes = torrent::create_torrent_bytes(&archive_path, piece_size).unwrap();
+    assert!(!torrent_bytes.is_empty());
+
+    let seed_port = torrent::pick_free_port().unwrap();
+    let mut leech_port = torrent::pick_free_port().unwrap();
+    while leech_port == seed_port {
+        leech_port = torrent::pick_free_port().unwrap();
+    }
+    let mut seeder = Seeder::start(torrent_bytes.clone(), &archive_path, seed_port, false).unwrap();
+
+    // --- Selective leech through the torrent ------------------------------
+    let leech_dir = dir.join("leech-work");
+    let config = TorrentConfig {
+        save_dir: leech_dir.clone(),
+        listen_port: leech_port,
+        initial_peers: vec![format!("127.0.0.1:{seed_port}")],
+        enable_dht: false,
+        enable_lsd: false,
+        enable_upnp: false,
+        timeout: Duration::from_secs(60),
+    };
+    let (progress, events) = collect_events();
+    let report = updater::selective_update_from_torrent(
+        TorrentSourceSpec::Bytes(torrent_bytes),
+        config,
+        &game_dir,
+        &SelectiveOptions {
+            include_prefix: Some("Game/".into()),
+            delete_orphans: true,
+        },
+        &progress,
+    )
+    .unwrap();
+    let _ = seeder.tick();
+
+    // Final directory matches the archive contents (CRC verified per file).
+    assert_eq!(std::fs::read(game_dir.join("unchanged.bin")).unwrap(), unchanged);
+    assert_eq!(std::fs::read(game_dir.join("keep.txt")).unwrap(), unchanged_text);
+    assert_eq!(std::fs::read(game_dir.join("modified.bin")).unwrap(), modified_new);
+    assert_eq!(std::fs::read(game_dir.join("new.bin")).unwrap(), new_file);
+    assert!(!game_dir.join("orphan.txt").exists());
+    let archive = ZipArchive::open(&archive_path).unwrap();
+    let mut file = File::open(&archive_path).unwrap();
+    for entry in &archive.entries {
+        let rel = entry.filename.strip_prefix("Game/").unwrap();
+        let local = game_dir.join(rel);
+        let (crc, size) = gameup::diff::file_crc32(&local).unwrap();
+        assert_eq!(size, entry.uncompressed_size);
+        assert_eq!(crc, entry.crc32, "final CRC mismatch for {rel}");
+        let data = ziparch::extract_entry(&mut file, entry).unwrap();
+        assert_eq!(std::fs::read(&local).unwrap(), data);
+    }
+
+    // Strictly fewer bytes than the full archive.
+    let transfer = report.torrent.as_ref().expect("torrent transfer stats");
+    assert_eq!(report.plan.changed.len(), 2, "only modified + new");
+    assert_eq!(report.plan.unchanged_count, 2);
+    assert_eq!(report.files_written, 2);
+    assert_eq!(report.files_deleted, 1);
+    let downloaded = transfer.payload_downloaded.max(0) as u64;
+    assert!(
+        downloaded > 0,
+        "expected some payload downloaded, got {downloaded}"
+    );
+    assert!(
+        downloaded < archive_size,
+        "selective transfer ({downloaded}) must be smaller than full archive ({archive_size})"
+    );
+    assert!(
+        downloaded < archive_size * 3 / 4,
+        "expected big savings: downloaded {downloaded} of {archive_size}"
+    );
+    assert!(
+        transfer.pieces_requested < transfer.pieces_total,
+        "only some pieces should be requested: {} of {}",
+        transfer.pieces_requested,
+        transfer.pieces_total
+    );
+    assert!(
+        transfer.requested_piece_bytes < archive_size,
+        "requested piece bytes {} < archive {}",
+        transfer.requested_piece_bytes,
+        archive_size
+    );
+
+    let events = events.lock().unwrap();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        UpdateEvent::TorrentMetadata { .. }
+    )));
+    assert!(events.iter().any(|e| matches!(e, UpdateEvent::Plan(_))));
+    assert!(events.iter().any(|e| matches!(e, UpdateEvent::Complete(_))));
+
+    drop(seeder);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn seven_zip_tool() -> std::ffi::OsString {
+    std::env::var_os("GAMEUP_7Z").unwrap_or_else(|| "7z".into())
+}
+
+fn seven_zip_available() -> bool {
+    Command::new(seven_zip_tool())
+        .arg("i")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+#[test]
+fn seven_zip_archive_falls_back_to_clean_full_reinstall() {
+    if !seven_zip_available() {
+        eprintln!("skipping: 7z not available");
+        return;
+    }
+    let dir = temp_dir("reinstall-7z");
+    let src = dir.join("src");
+    std::fs::create_dir_all(src.join("Crime Simulator/sub")).unwrap();
+    let new_a = b"new version of a".repeat(50);
+    let same = b"identical content that stays unchanged".repeat(30);
+    let b_data = pseudo_random(40_000, 21);
+    write_file(&src, "Crime Simulator/a.txt", &new_a);
+    write_file(&src, "Crime Simulator/same.txt", &same);
+    write_file(&src, "Crime Simulator/sub/b.bin", &b_data);
+    write_file(&src, "extra.url", b"outside prefix");
+
+    let archive_path = dir.join("game.7z");
+    let status = Command::new(seven_zip_tool())
+        .args(["a", "-t7z", "-bd"])
+        .arg(&archive_path)
+        .arg(".")
+        .current_dir(&src)
+        .status()
+        .unwrap();
+    assert!(status.success(), "failed to create 7z test archive");
+
+    // Format detection from magic bytes.
+    assert_eq!(
+        reinstall::detect_format(&archive_path).unwrap(),
+        reinstall::ArchiveFormat::SevenZip
+    );
+
+    let game_dir = dir.join("Crime Simulator");
+    write_file(&game_dir, "a.txt", b"old version of a");
+    write_file(&game_dir, "same.txt", &same);
+    write_file(&game_dir, "old.txt", b"orphan from previous install");
+    write_file(&game_dir, "sub/old2.txt", b"another orphan");
+
+    let options = ReinstallOptions {
+        include_prefix: Some("Crime Simulator/".into()),
+        tools: reinstall::ToolConfig::default(),
+    };
+
+    // Plan shows added / modified / deleted entries, without touching the disk.
+    let plan = reinstall::plan_reinstall(&archive_path, &game_dir, &options).unwrap();
+    assert_eq!(plan.format, reinstall::ArchiveFormat::SevenZip);
+    let changed: Vec<_> = plan
+        .plan
+        .changed
+        .iter()
+        .map(|c| (c.path.clone(), c.reason))
+        .collect();
+    assert_eq!(changed.len(), 2, "got {changed:?}");
+    assert_eq!(changed[0].0, PathBuf::from("a.txt"));
+    assert!(matches!(changed[0].1, ChangeReason::SizeMismatch { .. }));
+    assert_eq!(changed[1].0, PathBuf::from("sub/b.bin"));
+    assert_eq!(changed[1].1, ChangeReason::Missing);
+    assert_eq!(plan.plan.unchanged_count, 1);
+    let mut deleted = plan.plan.delete_files.clone();
+    deleted.sort();
+    assert_eq!(
+        deleted,
+        vec![PathBuf::from("old.txt"), PathBuf::from("sub/old2.txt")]
+    );
+    assert_eq!(std::fs::read(game_dir.join("a.txt")).unwrap(), b"old version of a");
+
+    // Reinstall: old folder is deleted, archive fully unpacked fresh.
+    let (progress, events) = collect_events();
+    let report = reinstall::reinstall_archive(&archive_path, &game_dir, &options, &progress).unwrap();
+    assert_eq!(report.extracted_entries, plan.total_entries);
+    assert_eq!(std::fs::read(game_dir.join("a.txt")).unwrap(), new_a);
+    assert_eq!(std::fs::read(game_dir.join("same.txt")).unwrap(), same);
+    assert_eq!(std::fs::read(game_dir.join("sub/b.bin")).unwrap(), b_data);
+    assert!(!game_dir.join("old.txt").exists());
+    assert!(!game_dir.join("sub/old2.txt").exists());
+    assert!(!game_dir.join("extra.url").exists(), "outside prefix not installed");
+
+    // No staging directory left next to the game folder.
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains("gameup-staging"))
+        .collect();
+    assert!(leftovers.is_empty(), "staging leftovers: {leftovers:?}");
+
+    let events = events.lock().unwrap();
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, UpdateEvent::ReinstallPlanned { .. })));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, UpdateEvent::ExtractStarted { .. })));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, UpdateEvent::ReinstallComplete { .. })));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

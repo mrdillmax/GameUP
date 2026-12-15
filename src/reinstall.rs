@@ -1,0 +1,567 @@
+//! Full-reinstall fallback for archives that cannot be updated selectively
+//! (7z, RAR, or any forced reinstall).
+//!
+//! Flow:
+//! 1. List the archive with 7-Zip and diff it against the installed game folder
+//!    so the user can see every added / modified / removed file.
+//! 2. Extract the whole archive into a sibling staging directory (so a failed
+//!    extraction never damages the working install).
+//! 3. Delete the previous game folder and atomically move the extracted tree
+//!    into place.
+
+use crate::diff::{self, DiffOptions};
+use crate::updater::{PlanSummary, Progress, UpdateEvent};
+use crate::ziparch::ZipEntry;
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveFormat {
+    Zip,
+    SevenZip,
+    Rar,
+}
+
+impl ArchiveFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            ArchiveFormat::Zip => "ZIP",
+            ArchiveFormat::SevenZip => "7z",
+            ArchiveFormat::Rar => "RAR",
+        }
+    }
+
+    pub fn reinstall_reason(self) -> &'static str {
+        match self {
+            ArchiveFormat::Zip => {
+                "full reinstall was requested; the old game folder is removed and the archive is unpacked fresh"
+            }
+            ArchiveFormat::SevenZip => {
+                "selective piece-level update is not supported for 7z archives; \
+                 the old game folder is removed and the archive is fully unpacked fresh"
+            }
+            ArchiveFormat::Rar => {
+                "RAR archives are extracted with the external 7-Zip executable (no UnRAR library is \
+                 linked or bundled, avoiding licensing issues); the old game folder is removed and \
+                 the archive is fully unpacked fresh"
+            }
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReinstallError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Unsupported(String),
+    #[error("required archive tool '{0}' was not found (install 7-Zip, or set GAMEUP_7Z to its path)")]
+    ToolMissing(String),
+    #[error("failed to run archive tool '{tool}': {source}")]
+    ToolSpawn {
+        tool: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("'{tool}' failed (exit code {code:?}): {stderr}")]
+    ToolFailed {
+        tool: String,
+        code: Option<i32>,
+        stderr: String,
+    },
+    #[error("unexpected archive tool output: {0}")]
+    UnexpectedOutput(String),
+    #[error("diff error: {0}")]
+    Diff(#[from] diff::DiffError),
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolConfig {
+    pub seven_zip: PathBuf,
+}
+
+impl Default for ToolConfig {
+    fn default() -> Self {
+        Self {
+            seven_zip: std::env::var_os("GAMEUP_7Z")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("7z")),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ReinstallOptions {
+    pub include_prefix: Option<String>,
+    pub tools: ToolConfig,
+}
+
+impl Default for ReinstallOptions {
+    fn default() -> Self {
+        Self {
+            include_prefix: None,
+            tools: ToolConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ListedEntry {
+    pub path: String,
+    pub size: u64,
+    pub crc32: Option<u32>,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReinstallPlan {
+    pub format: ArchiveFormat,
+    /// Changes relative to the current install (from the archive listing).
+    pub plan: PlanSummary,
+    pub total_entries: usize,
+    pub total_uncompressed: u64,
+    pub archive_size: u64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReinstallReport {
+    pub plan: ReinstallPlan,
+    pub extracted_entries: usize,
+    pub extracted_bytes: u64,
+}
+
+/// Identify the archive format from its leading magic bytes.
+pub fn detect_format_magic(magic: &[u8]) -> Option<ArchiveFormat> {
+    if magic.starts_with(b"Rar!\x1a\x07") {
+        return Some(ArchiveFormat::Rar);
+    }
+    if magic.starts_with(b"7z\xbc\xaf\x27\x1c") {
+        return Some(ArchiveFormat::SevenZip);
+    }
+    if magic.starts_with(b"PK\x03\x04")
+        || magic.starts_with(b"PK\x05\x06")
+        || magic.starts_with(b"PK\x07\x08")
+    {
+        return Some(ArchiveFormat::Zip);
+    }
+    None
+}
+
+/// Detect the archive format from magic bytes, with a filename extension
+/// fallback when the magic is inconclusive.
+pub fn detect_format(path: &Path) -> Result<ArchiveFormat, ReinstallError> {
+    let mut file = File::open(path)?;
+    let mut magic = [0u8; 6];
+    let n = file.read(&mut magic)?;
+    if let Some(format) = detect_format_magic(&magic[..n]) {
+        return Ok(format);
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("zip") => Ok(ArchiveFormat::Zip),
+        Some("7z") => Ok(ArchiveFormat::SevenZip),
+        Some("rar") => Ok(ArchiveFormat::Rar),
+        _ => Err(ReinstallError::Unsupported(format!(
+            "'{}' is not a recognized archive (expected ZIP, 7z or RAR)",
+            path.display()
+        ))),
+    }
+}
+
+/// Guess the archive format from a filename extension (used to avoid fetching
+/// content pieces just to probe the leading magic bytes of a torrent archive).
+pub fn format_from_name(name: &str) -> Option<ArchiveFormat> {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".zip") {
+        Some(ArchiveFormat::Zip)
+    } else if lower.ends_with(".7z") {
+        Some(ArchiveFormat::SevenZip)
+    } else if lower.ends_with(".rar") {
+        Some(ArchiveFormat::Rar)
+    } else {
+        None
+    }
+}
+
+fn tool_name(tool: &Path) -> String {
+    tool.display().to_string()
+}
+
+fn run_tool(tool: &Path, args: &[OsString]) -> Result<std::process::Output, ReinstallError> {
+    match Command::new(tool).args(args).output() {
+        Ok(out) => Ok(out),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            Err(ReinstallError::ToolMissing(tool_name(tool)))
+        }
+        Err(source) => Err(ReinstallError::ToolSpawn {
+            tool: tool_name(tool),
+            source,
+        }),
+    }
+}
+
+fn arg(s: impl AsRef<std::ffi::OsStr>) -> OsString {
+    s.as_ref().to_os_string()
+}
+
+/// List archive entries using `7z l -slt -ba`.
+pub fn list_archive(archive: &Path, tools: &ToolConfig) -> Result<Vec<ListedEntry>, ReinstallError> {
+    let out = run_tool(
+        &tools.seven_zip,
+        &[
+            arg("l"),
+            arg("-slt"),
+            arg("-ba"),
+            arg("-spd"),
+            arg("--"),
+            archive.as_os_str().to_os_string(),
+        ],
+    )?;
+    if !out.status.success() {
+        return Err(ReinstallError::ToolFailed {
+            tool: tool_name(&tools.seven_zip),
+            code: out.status.code(),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        });
+    }
+    parse_7z_slt(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_7z_slt(text: &str) -> Result<Vec<ListedEntry>, ReinstallError> {
+    let mut entries = Vec::new();
+    let mut fields: HashMap<String, String> = HashMap::new();
+    let flush = |fields: &mut HashMap<String, String>,
+                     entries: &mut Vec<ListedEntry>|
+     -> Result<(), ReinstallError> {
+        if let Some(path) = fields.remove("Path") {
+            let path = path.trim().replace('\\', "/");
+            if !path.is_empty() {
+                let size = fields
+                    .get("Size")
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                let crc32 = fields
+                    .get("CRC")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("0"))
+                    .and_then(|s| u32::from_str_radix(s, 16).ok());
+                let attrs = fields.get("Attributes").map(|s| s.trim()).unwrap_or("");
+                let attr_flags = attrs.split_whitespace().next().unwrap_or("");
+                let is_dir = attr_flags.contains('D')
+                    || fields.get("Folder").map(|v| v.trim() == "+").unwrap_or(false)
+                    || path.ends_with('/');
+                entries.push(ListedEntry {
+                    path,
+                    size,
+                    crc32,
+                    is_dir,
+                });
+            }
+        }
+        fields.clear();
+        Ok(())
+    };
+
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            flush(&mut fields, &mut entries)?;
+            continue;
+        }
+        if let Some((key, value)) = line.split_once(" = ") {
+            fields.insert(key.trim().to_string(), value.to_string());
+        }
+    }
+    flush(&mut fields, &mut entries)?;
+    if entries.is_empty() && !text.trim().is_empty() {
+        return Err(ReinstallError::UnexpectedOutput(format!(
+            "could not parse archive listing: {}",
+            text.lines().next().unwrap_or("")
+        )));
+    }
+    Ok(entries)
+}
+
+fn listed_to_zip_entry(entry: &ListedEntry) -> ZipEntry {
+    ZipEntry {
+        filename: entry.path.clone(),
+        flags: 0,
+        compression_method: 0,
+        crc32: entry.crc32.unwrap_or(0),
+        compressed_size: 0,
+        uncompressed_size: entry.size,
+        local_header_offset: 0,
+        compressed_data_offset: 0,
+        header_verified: true,
+    }
+}
+
+fn normalized_prefix(prefix: Option<&str>) -> Option<String> {
+    let p = prefix?.replace('\\', "/");
+    let p = p.trim_matches('/');
+    if p.is_empty() {
+        None
+    } else {
+        Some(p.to_string())
+    }
+}
+
+/// Compute what a full reinstall would change, using the archive's listing.
+pub fn plan_reinstall(
+    archive: &Path,
+    game_dir: &Path,
+    options: &ReinstallOptions,
+) -> Result<ReinstallPlan, ReinstallError> {
+    let format = detect_format(archive)?;
+    plan_reinstall_with_format(archive, format, game_dir, options)
+}
+
+fn plan_reinstall_with_format(
+    archive: &Path,
+    format: ArchiveFormat,
+    game_dir: &Path,
+    options: &ReinstallOptions,
+) -> Result<ReinstallPlan, ReinstallError> {
+    let listed = list_archive(archive, &options.tools)?;
+    let archive_size = fs::metadata(archive)?.len();
+    let total_entries = listed.len();
+    let total_uncompressed = listed.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
+    let zip_entries: Vec<ZipEntry> = listed
+        .iter()
+        .filter(|e| !e.is_dir)
+        .map(listed_to_zip_entry)
+        .collect();
+    let manifest = diff::diff_archive(
+        &zip_entries,
+        game_dir,
+        &DiffOptions {
+            include_prefix: options.include_prefix.clone(),
+            compute_delete_list: true,
+        },
+    )?;
+    let mut plan = crate::updater::plan_from_manifest(archive_size, zip_entries.len(), &manifest);
+    // Staging is extracted next to the game folder, so the full unpacked
+    // archive must fit on that filesystem before the old install is removed.
+    plan.required_disk_bytes = total_uncompressed;
+    if let Some(space) = crate::disk::disk_space_for_path(game_dir) {
+        plan.free_disk_bytes = Some(space.available);
+        plan.disk_total_bytes = Some(space.total);
+    }
+    Ok(ReinstallPlan {
+        format,
+        plan,
+        total_entries,
+        total_uncompressed,
+        archive_size,
+        reason: format.reinstall_reason().to_string(),
+    })
+}
+
+struct StagingGuard {
+    path: PathBuf,
+    active: bool,
+}
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn normalize_game_dir(game_dir: &Path) -> std::io::Result<PathBuf> {
+    if game_dir.exists() {
+        game_dir.canonicalize()
+    } else {
+        std::path::absolute(game_dir)
+    }
+}
+
+/// Full reinstall: extract the entire archive into a staging folder next to the
+/// game folder, verify extraction succeeded, delete the old game folder and
+/// move the new tree into place. On failure before deletion the old install is
+/// left untouched and the staging folder is removed.
+pub fn reinstall_archive(
+    archive: &Path,
+    game_dir: &Path,
+    options: &ReinstallOptions,
+    progress: &Progress,
+) -> Result<ReinstallReport, ReinstallError> {
+    let format = detect_format(archive)?;
+    let plan = plan_reinstall_with_format(archive, format, game_dir, options)?;
+    progress.emit(&UpdateEvent::ReinstallPlanned {
+        plan: plan.plan.clone(),
+        format: format.label().to_string(),
+        reason: plan.reason.clone(),
+    });
+
+    let game_dir = normalize_game_dir(game_dir)?;
+    let name = game_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            ReinstallError::Unsupported(format!(
+                "game directory '{}' has no usable folder name",
+                game_dir.display()
+            ))
+        })?
+        .to_string();
+    let parent = game_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    fs::create_dir_all(&parent)?;
+    let staging = parent.join(format!(".{name}.gameup-staging-{}", std::process::id()));
+    if staging.exists() {
+        fs::remove_dir_all(&staging)?;
+    }
+    fs::create_dir_all(&staging)?;
+    let mut guard = StagingGuard {
+        path: staging.clone(),
+        active: true,
+    };
+
+    progress.emit(&UpdateEvent::ExtractStarted {
+        total_entries: plan.total_entries,
+        total_bytes: plan.total_uncompressed,
+    });
+
+    // --- Extract the whole archive into staging --------------------------
+    let out = run_tool(
+        &options.tools.seven_zip,
+        &[
+            arg("x"),
+            arg("-y"),
+            arg("-bd"),
+            arg("-bso0"),
+            arg("-bsp0"),
+            arg("-spd"),
+            arg(format!("-o{}", staging.display())),
+            arg("--"),
+            archive.as_os_str().to_os_string(),
+        ],
+    )?;
+    if !out.status.success() {
+        return Err(ReinstallError::ToolFailed {
+            tool: tool_name(&options.tools.seven_zip),
+            code: out.status.code(),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        });
+    }
+
+    // Locate the extracted content root.
+    let prefix = normalized_prefix(options.include_prefix.as_deref());
+    let content = match &prefix {
+        Some(rel) => {
+            let root = staging.join(rel);
+            if !root.is_dir() {
+                return Err(ReinstallError::UnexpectedOutput(format!(
+                    "extracted archive does not contain the folder '{rel}' (required by --prefix)"
+                )));
+            }
+            root
+        }
+        None => staging.clone(),
+    };
+
+    // --- Swap: delete old install, move new tree into place --------------
+    match fs::symlink_metadata(&game_dir) {
+        Ok(meta) => {
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                fs::remove_dir_all(&game_dir)?;
+            } else {
+                fs::remove_file(&game_dir)?;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    if let Err(e) = fs::rename(&content, &game_dir) {
+        return Err(ReinstallError::Io(e));
+    }
+    guard.active = content == staging;
+    if content != staging {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    guard.active = false;
+
+    progress.emit(&UpdateEvent::ReinstallComplete {
+        extracted_entries: plan.total_entries,
+        total_bytes: plan.total_uncompressed,
+    });
+
+    Ok(ReinstallReport {
+        extracted_entries: plan.total_entries,
+        extracted_bytes: plan.total_uncompressed,
+        plan,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_7z_slt_blocks() {
+        let text = "\
+Path = Sub
+Size = 0
+Attributes = D drwxr-xr-x
+CRC = 
+
+Path = Sub/b.bin
+Size = 7
+Attributes = A -rw-r--r--
+CRC = 30CB1101
+
+Path = a.txt
+Size = 5
+Attributes = A -rw-r--r--
+CRC = 3610A686
+";
+        let entries = parse_7z_slt(text).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert!(entries[0].is_dir);
+        assert_eq!(entries[0].path, "Sub");
+        assert_eq!(entries[1].path, "Sub/b.bin");
+        assert_eq!(entries[1].size, 7);
+        assert_eq!(entries[1].crc32, Some(0x30CB1101));
+        assert!(!entries[1].is_dir);
+        assert_eq!(entries[2].crc32, Some(0x3610A686));
+    }
+
+    #[test]
+    fn detects_archive_formats_from_magic() {
+        assert_eq!(
+            detect_format_magic(b"PK\x03\x04rest"),
+            Some(ArchiveFormat::Zip)
+        );
+        assert_eq!(
+            detect_format_magic(b"7z\xbc\xaf\x27\x1c"),
+            Some(ArchiveFormat::SevenZip)
+        );
+        assert_eq!(
+            detect_format_magic(b"Rar!\x1a\x07\x01\x00"),
+            Some(ArchiveFormat::Rar)
+        );
+        assert_eq!(detect_format_magic(b"not an archive"), None);
+    }
+
+    #[test]
+    fn normalizes_prefix() {
+        assert_eq!(normalized_prefix(Some("Game/")), Some("Game".into()));
+        assert_eq!(normalized_prefix(Some("/Game")), Some("Game".into()));
+        assert_eq!(normalized_prefix(Some("")), None);
+        assert_eq!(normalized_prefix(None), None);
+    }
+}

@@ -1,0 +1,20 @@
+//! GameUP library: selective torrent-based updater for game archives.
+//!
+//! * [`ziparch`] — ZIP tail/Central Directory parser, byte-range mapper,
+//!   streaming verified extraction.
+//! * [`diff`] — local folder vs archive diff (CRC32) and orphan delete list.
+//! * [`pieces`] — byte ranges to torrent piece indices.
+//! * [`lt`] / [`torrent`] — libtorrent FFI and a lazily-fetching `Read + Seek`
+//!   reader that only requests the pieces that overlap bytes actually read.
+//! * [`updater`] — selective update pipeline with progress events (UI-agnostic).
+//! * [`reinstall`] — full-reinstall fallback for 7z/RAR (list, diff, clean
+//!   extraction) via 7-Zip.
+
+pub mod diff;
+pub mod disk;
+pub mod lt;
+pub mod pieces;
+pub mod reinstall;
+pub mod torrent;
+pub mod updater;
+pub mod ziparch;
