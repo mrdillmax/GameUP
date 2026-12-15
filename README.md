@@ -31,7 +31,7 @@ gameup plan --archive game.zip --game-dir "/path/to/Game" --prefix "Game/"
 gameup plan --torrent game.zip.torrent --peer 127.0.0.1:6881 --game-dir "/path/to/Game"
 
 # Apply a selective ZIP update or a clean 7z/RAR reinstall
-gameup update --archive game.zip --game-dir "/path/to/Game" --prefix "Game/" --delete-orphans
+gameup update --archive game.zip --game-dir "/path/to/Game" --prefix "Game/" --confirm-delete
 gameup update --torrent game.zip.torrent --peer 127.0.0.1:6881 --game-dir "/path/to/Game"
 gameup update --torrent game.zip.torrent --peer 127.0.0.1:6881 --game-dir "/path/to/Game" --force-reinstall
 

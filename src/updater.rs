@@ -6,8 +6,9 @@
 //! streamed through a temporary file, CRC32-verified, and atomically renamed
 //! into place. Orphaned files are deleted only after all writes succeeded.
 
-use crate::diff::{self, ChangeReason, DiffManifest, DiffOptions};
+use crate::diff::{self, ChangeReason, DeletionNotConfirmed, DeletionOptions, DiffManifest, DiffOptions};
 use crate::disk::{self, DiskAccounting, DiskBudgetError, DiskBudgetOptions, SpaceOp};
+use crate::manifest::ManifestError;
 use crate::torrent::{
     TorrentConfig, TorrentError, TorrentReader, TorrentSourceSpec,
 };
@@ -36,6 +37,12 @@ pub enum UpdateError {
     Reinstall(#[from] crate::reinstall::ReinstallError),
     #[error(transparent)]
     DiskBudget(#[from] DiskBudgetError),
+    #[error(transparent)]
+    DeletionNotConfirmed(#[from] DeletionNotConfirmed),
+    #[error(transparent)]
+    Manifest(#[from] ManifestError),
+    #[error("unsafe path in deletion list: '{0}'")]
+    UnsafeDeletePath(PathBuf),
 }
 
 /// One planned change, suitable for displaying to a user (CLI/TUI/GUI).
@@ -60,6 +67,8 @@ pub struct PlanSummary {
     pub unchanged_count: usize,
     pub skipped_count: usize,
     pub delete_files: Vec<PathBuf>,
+    /// Local files absent from the archive that the user chose to keep.
+    pub kept_files: Vec<PathBuf>,
     /// Sum of compressed sizes of changed entries (bytes to decompress/extract).
     pub changed_compressed_bytes: u64,
     /// Sum of uncompressed sizes of changed entries.
@@ -105,6 +114,7 @@ pub struct UpdateReport {
     pub plan: PlanSummary,
     pub files_written: usize,
     pub files_deleted: usize,
+    pub files_kept: Vec<PathBuf>,
     pub bytes_written: u64,
     pub torrent: Option<TorrentTransfer>,
 }
@@ -118,6 +128,11 @@ pub enum UpdateEvent {
         pieces_total: usize,
     },
     Plan(PlanSummary),
+    /// Emitted before modifying the target directory when local files are
+    /// absent from the new archive and scheduled for deletion.
+    DeletionWarning {
+        files: Vec<PathBuf>,
+    },
     FileStarted {
         index: usize,
         total: usize,
@@ -132,6 +147,9 @@ pub enum UpdateEvent {
         uncompressed_size: u64,
     },
     FileDeleted {
+        path: PathBuf,
+    },
+    FileKept {
         path: PathBuf,
     },
     /// A non-ZIP torrent is being fully downloaded because selective extraction
@@ -178,15 +196,33 @@ impl Progress {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SelectiveOptions {
     /// Only consider archive entries under this prefix (e.g. `"Game/"`) and
     /// strip it when mapping to local paths.
     pub include_prefix: Option<String>,
-    /// Delete local files that are not present in the archive.
+    /// Detect and delete local files that are not present in the archive
+    /// (enabled by default).
     pub delete_orphans: bool,
+    /// Deletion confirmation and keep-selection options.
+    pub deletion: DeletionOptions,
+    /// Optional opt-in manifest mode: record GameUP-installed files in
+    /// `.gameup-manifest` (off by default).
+    pub use_manifest: bool,
     /// Disk-space budget and low-space mode options.
     pub disk: DiskBudgetOptions,
+}
+
+impl Default for SelectiveOptions {
+    fn default() -> Self {
+        Self {
+            include_prefix: None,
+            delete_orphans: true,
+            deletion: DeletionOptions::default(),
+            use_manifest: false,
+            disk: DiskBudgetOptions::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -244,6 +280,7 @@ pub(crate) fn plan_from_manifest(
         unchanged_count: manifest.unchanged_count,
         skipped_count: manifest.skipped_count,
         delete_files: manifest.delete_list.files.clone(),
+        kept_files: Vec::new(),
         changed_compressed_bytes,
         changed_uncompressed_bytes,
         required_disk_bytes,
@@ -272,8 +309,12 @@ fn prepare<R: Read + Seek>(
 ) -> Result<(ZipArchive, DiffManifest, PlanSummary), UpdateError> {
     progress.emit(&UpdateEvent::ParsingArchive);
     let archive = ZipArchive::parse_tail(reader, archive_len)?;
-    let manifest = diff::diff_archive(&archive.entries, game_dir, &diff_options(options))?;
+    let mut manifest = diff::diff_archive(&archive.entries, game_dir, &diff_options(options))?;
+    let (to_delete, kept_files) =
+        diff::partition_delete_list(&manifest.delete_list, &options.deletion.keep_files);
+    manifest.delete_list = to_delete;
     let mut plan = plan_from_manifest(archive_len, archive.entries.len(), &manifest);
+    plan.kept_files = kept_files;
     if let Some(wd) = work_dir {
         if disk::same_filesystem(wd, game_dir) {
             let work_bytes = plan.changed_compressed_bytes;
@@ -292,6 +333,11 @@ fn prepare<R: Read + Seek>(
         plan.free_disk_bytes = Some(avail);
     }
     progress.emit(&UpdateEvent::Plan(plan.clone()));
+    if !plan.delete_files.is_empty() {
+        progress.emit(&UpdateEvent::DeletionWarning {
+            files: plan.delete_files.clone(),
+        });
+    }
     Ok((archive, manifest, plan))
 }
 
@@ -302,6 +348,9 @@ fn delete_orphans(
 ) -> Result<usize, UpdateError> {
     let mut deleted = 0usize;
     for rel in files {
+        if !diff::is_safe_relative_path(rel) {
+            return Err(UpdateError::UnsafeDeletePath(rel.clone()));
+        }
         let path = game_dir.join(rel);
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => {
@@ -338,8 +387,9 @@ fn selective_update_from_reader_with_work<R: Read + Seek>(
     work_dir: Option<&Path>,
     progress: &Progress,
 ) -> Result<UpdateReport, UpdateError> {
-    let (_archive, manifest, plan) =
+    let (archive, manifest, plan) =
         prepare(reader, archive_len, game_dir, options, work_dir, progress)?;
+    diff::enforce_deletion_confirmation(&plan.delete_files, options.deletion.confirm_delete)?;
     disk::enforce_budget(plan.free_disk_bytes, plan.disk_accounting, &options.disk)?;
 
     let total = manifest.changed.len();
@@ -394,7 +444,18 @@ fn selective_update_from_reader_with_work<R: Read + Seek>(
         files_deleted += delete_orphans(game_dir, &manifest.delete_list.files, progress)?;
     }
 
+    for path in &plan.kept_files {
+        progress.emit(&UpdateEvent::FileKept { path: path.clone() });
+    }
+
+    if options.use_manifest {
+        let install_manifest =
+            diff::build_install_manifest(&archive.entries, options.include_prefix.as_deref())?;
+        install_manifest.save(game_dir)?;
+    }
+
     let report = UpdateReport {
+        files_kept: plan.kept_files.clone(),
         plan,
         files_written,
         files_deleted,
@@ -796,7 +857,7 @@ mod tests {
         let mut cursor = std::io::Cursor::new(&archive);
 
         // Unconfirmed low-space mode must fail before touching disk.
-        let unconfirmed = SelectiveOptions {
+        let mut unconfirmed = SelectiveOptions {
             delete_orphans: true,
             disk: DiskBudgetOptions {
                 low_space_mode: true,
@@ -805,6 +866,7 @@ mod tests {
             },
             ..Default::default()
         };
+        unconfirmed.deletion.confirm_delete = true;
         let err = selective_update_from_reader(
             &mut cursor,
             archive.len() as u64,
@@ -822,7 +884,7 @@ mod tests {
 
         // Confirmed low-space mode needs only low_space_peak_bytes (1024 - 11 = 1013 bytes).
         cursor.set_position(0);
-        let confirmed = SelectiveOptions {
+        let mut confirmed = SelectiveOptions {
             delete_orphans: true,
             disk: DiskBudgetOptions {
                 low_space_mode: true,
@@ -831,6 +893,7 @@ mod tests {
             },
             ..Default::default()
         };
+        confirmed.deletion.confirm_delete = true;
         let report = selective_update_from_reader(
             &mut cursor,
             archive.len() as u64,
@@ -843,6 +906,202 @@ mod tests {
         assert_eq!(report.files_deleted, 1);
         assert_eq!(fs::read(dir.join("big.bin")).unwrap(), new_big);
         assert!(!dir.join("orphan.bin").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_plan_detects_missing_local_files_and_emits_deletion_warning() {
+        let dir = temp_dir("default-delete-warn");
+        fs::write(dir.join("a.txt"), b"v1").unwrap();
+        fs::write(dir.join("extra.txt"), b"extra").unwrap();
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub/old.txt"), b"old").unwrap();
+
+        let archive = make_zip(&[("a.txt", b"v2")]);
+        let mut cursor = std::io::Cursor::new(&archive);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let events_ref = Arc::clone(&events);
+        let progress = Progress::new(move |ev| {
+            events_ref.lock().unwrap().push(ev.clone());
+        });
+
+        let (_, _, plan) = prepare(
+            &mut cursor,
+            archive.len() as u64,
+            &dir,
+            &SelectiveOptions::default(),
+            None,
+            &progress,
+        )
+        .unwrap();
+
+        assert_eq!(
+            plan.delete_files,
+            vec![PathBuf::from("extra.txt"), PathBuf::from("sub/old.txt")]
+        );
+        let events = events.lock().unwrap();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            UpdateEvent::DeletionWarning { files }
+                if files == &vec![PathBuf::from("extra.txt"), PathBuf::from("sub/old.txt")]
+        )));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_requires_confirmation_when_deletions_present_and_preserves_kept_files() {
+        let dir = temp_dir("keep-and-confirm");
+        fs::write(dir.join("a.txt"), b"v1").unwrap();
+        fs::write(dir.join("delete_me.txt"), b"bye").unwrap();
+        fs::write(dir.join("keep_me.txt"), b"stay").unwrap();
+
+        let archive = make_zip(&[("a.txt", b"v2")]);
+        let mut cursor = std::io::Cursor::new(&archive);
+
+        // Unconfirmed update must fail before modifying target directory.
+        let err = selective_update_from_reader(
+            &mut cursor,
+            archive.len() as u64,
+            &dir,
+            &SelectiveOptions::default(),
+            &Progress::silent(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, UpdateError::DeletionNotConfirmed(_)));
+        assert_eq!(fs::read(dir.join("a.txt")).unwrap(), b"v1");
+        assert!(dir.join("delete_me.txt").exists());
+        assert!(dir.join("keep_me.txt").exists());
+
+        // Keeping one file and confirming deletes only the non-kept file.
+        cursor.set_position(0);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let events_ref = Arc::clone(&events);
+        let progress = Progress::new(move |ev| {
+            events_ref.lock().unwrap().push(ev.clone());
+        });
+        let mut opts = SelectiveOptions::default();
+        opts.deletion.keep_files.insert(PathBuf::from("keep_me.txt"));
+        opts.deletion.confirm_delete = true;
+
+        let report = selective_update_from_reader(
+            &mut cursor,
+            archive.len() as u64,
+            &dir,
+            &opts,
+            &progress,
+        )
+        .unwrap();
+
+        assert_eq!(report.plan.delete_files, vec![PathBuf::from("delete_me.txt")]);
+        assert_eq!(report.plan.kept_files, vec![PathBuf::from("keep_me.txt")]);
+        assert_eq!(report.files_deleted, 1);
+        assert_eq!(report.files_kept, vec![PathBuf::from("keep_me.txt")]);
+        assert!(!dir.join("delete_me.txt").exists());
+        assert_eq!(fs::read(dir.join("keep_me.txt")).unwrap(), b"stay");
+        assert_eq!(fs::read(dir.join("a.txt")).unwrap(), b"v2");
+
+        let events = events.lock().unwrap();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            UpdateEvent::DeletionWarning { files } if files == &vec![PathBuf::from("delete_me.txt")]
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            UpdateEvent::FileKept { path } if path == &PathBuf::from("keep_me.txt")
+        )));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_orphans_rejects_path_traversal() {
+        let parent = temp_dir("delete-traversal");
+        let game_dir = parent.join("game");
+        fs::create_dir_all(&game_dir).unwrap();
+        let outside = parent.join("outside.txt");
+        fs::write(&outside, b"must-not-delete").unwrap();
+
+        let err = delete_orphans(
+            &game_dir,
+            &[PathBuf::from("../outside.txt")],
+            &Progress::silent(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, UpdateError::UnsafeDeletePath(_)));
+        assert!(outside.exists());
+
+        let _ = fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn optional_manifest_mode_is_off_by_default_and_records_when_enabled() {
+        let dir = temp_dir("manifest-mode");
+        let archive1 = make_zip(&[("a.txt", b"hello"), ("sub/b.txt", b"world")]);
+        let mut cursor1 = std::io::Cursor::new(&archive1);
+
+        // Default mode creates no manifest file.
+        selective_update_from_reader(
+            &mut cursor1,
+            archive1.len() as u64,
+            &dir,
+            &SelectiveOptions::default(),
+            &Progress::silent(),
+        )
+        .unwrap();
+        assert!(!crate::manifest::InstallManifest::path(&dir).exists());
+
+        // Enabled manifest mode records installed files.
+        cursor1.set_position(0);
+        let mut opts = SelectiveOptions::default();
+        opts.use_manifest = true;
+        selective_update_from_reader(
+            &mut cursor1,
+            archive1.len() as u64,
+            &dir,
+            &opts,
+            &Progress::silent(),
+        )
+        .unwrap();
+        let loaded = crate::manifest::InstallManifest::load(&dir)
+            .unwrap()
+            .expect("manifest should be written when use_manifest=true");
+        assert!(loaded.entries.contains_key(Path::new("a.txt")));
+        assert!(loaded.entries.contains_key(Path::new("sub/b.txt")));
+
+        // Subsequent update with a smaller archive still uses the same default
+        // deletion warning/confirmation flow and ignores the manifest file itself.
+        let archive2 = make_zip(&[("a.txt", b"hello")]);
+        let mut cursor2 = std::io::Cursor::new(&archive2);
+        let err = selective_update_from_reader(
+            &mut cursor2,
+            archive2.len() as u64,
+            &dir,
+            &opts,
+            &Progress::silent(),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            UpdateError::DeletionNotConfirmed(d) if d.files == vec![PathBuf::from("sub/b.txt")]
+        ));
+
+        cursor2.set_position(0);
+        opts.deletion.confirm_delete = true;
+        selective_update_from_reader(
+            &mut cursor2,
+            archive2.len() as u64,
+            &dir,
+            &opts,
+            &Progress::silent(),
+        )
+        .unwrap();
+        let updated = crate::manifest::InstallManifest::load(&dir)
+            .unwrap()
+            .unwrap();
+        assert!(updated.entries.contains_key(Path::new("a.txt")));
+        assert!(!updated.entries.contains_key(Path::new("sub/b.txt")));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -1,7 +1,8 @@
 # GameUP PLAN
 
-Status: Draft — task ordering and dependencies; see [`PROGRESS.md`](PROGRESS.md)
-for live status and [`SPEC.md`](SPEC.md) for acceptance criteria.
+Status: Active — P0.1, T1, and T2 are complete; task ordering and dependencies
+continue in [`PROGRESS.md`](PROGRESS.md), with acceptance criteria in
+[`SPEC.md`](SPEC.md).
 
 Each task follows the repo's test-first rule: write the failing test that
 matches its acceptance criterion, implement the smallest change, refactor, run
@@ -20,7 +21,7 @@ Implementation proceeds task by task in dependency order; tests come first.
 
 ## Tasks
 
-### T1 — Disk-space accounting and low-space mode (C5)
+### T1 — Disk-space accounting and low-space mode (C5) ✅
 
 - Dependencies: P0.1 disk decision (resolved).
 - Scope: default atomic mode reports net permanent change and temporary peak,
@@ -30,7 +31,7 @@ Implementation proceeds task by task in dependency order; tests come first.
   output on a replacement update shows small net change; default low-space block
   test; low-space mode risk-confirmation and non-atomic path test.
 
-### T2 — Deletion warning/list, keep-selection, optional manifest (C4)
+### T2 — Deletion warning/list, keep-selection, optional manifest (C4) ✅
 
 - Dependencies: P0.1 deletion decision (resolved).
 - Scope: by default list local files absent from the new archive, emit a

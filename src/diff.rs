@@ -5,7 +5,7 @@
 //! downloaded, plus (optionally) orphaned local files not present in the archive.
 
 use crate::ziparch::{ZipEntry, ZipError};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Component, Path, PathBuf};
@@ -59,6 +59,83 @@ pub struct DeleteList {
     pub files: Vec<PathBuf>,
     /// Byte size of each orphaned file, aligned with `files`.
     pub sizes: Vec<u64>,
+}
+
+/// User choices for handling local files absent from the new archive.
+#[derive(Debug, Clone, Default)]
+pub struct DeletionOptions {
+    /// Relative paths (under the target root) the user chose to keep instead
+    /// of deleting.
+    pub keep_files: BTreeSet<PathBuf>,
+    /// Explicit confirmation to delete the non-kept missing local files.
+    pub confirm_delete: bool,
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+#[error(
+    "deletion of {} local file(s) absent from the archive requires confirmation (or choose files to keep): {}",
+    files.len(),
+    format_preview(files)
+)]
+pub struct DeletionNotConfirmed {
+    pub files: Vec<PathBuf>,
+}
+
+fn format_preview(files: &[PathBuf]) -> String {
+    let mut parts: Vec<String> = files
+        .iter()
+        .take(5)
+        .map(|p| p.display().to_string())
+        .collect();
+    if files.len() > 5 {
+        parts.push(format!("... (+{} more)", files.len() - 5));
+    }
+    parts.join(", ")
+}
+
+/// Return `true` if `path` is a non-empty relative path with only normal
+/// components (no `..`, root, or prefix), so it cannot escape the target root.
+pub fn is_safe_relative_path(path: &Path) -> bool {
+    let mut has_component = false;
+    for comp in path.components() {
+        match comp {
+            Component::Normal(_) => has_component = true,
+            _ => return false,
+        }
+    }
+    has_component
+}
+
+/// Split `delete_list` into `(to_delete, kept)` according to `keep_files`.
+pub fn partition_delete_list(
+    delete_list: &DeleteList,
+    keep_files: &BTreeSet<PathBuf>,
+) -> (DeleteList, Vec<PathBuf>) {
+    let mut to_delete = DeleteList::default();
+    let mut kept = Vec::new();
+    for (file, &size) in delete_list.files.iter().zip(&delete_list.sizes) {
+        if keep_files.contains(file) {
+            kept.push(file.clone());
+        } else {
+            to_delete.files.push(file.clone());
+            to_delete.sizes.push(size);
+        }
+    }
+    (to_delete, kept)
+}
+
+/// Require explicit confirmation whenever non-kept files are scheduled for
+/// deletion.
+pub fn enforce_deletion_confirmation(
+    delete_files: &[PathBuf],
+    confirm_delete: bool,
+) -> Result<(), DeletionNotConfirmed> {
+    if !delete_files.is_empty() && !confirm_delete {
+        return Err(DeletionNotConfirmed {
+            files: delete_files.to_vec(),
+        });
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default)]
@@ -162,6 +239,29 @@ fn map_entry_path(
         return Err(DiffError::UnsafeEntryPath(name.to_string()));
     }
     Ok(Some(out))
+}
+
+/// Build an [`crate::manifest::InstallManifest`] from archive entries under `include_prefix`.
+pub fn build_install_manifest(
+    entries: &[ZipEntry],
+    include_prefix: Option<&str>,
+) -> Result<crate::manifest::InstallManifest, DiffError> {
+    let prefix = normalize_prefix(include_prefix);
+    let mut manifest = crate::manifest::InstallManifest::default();
+    for entry in entries {
+        let Some(rel) = map_entry_path(&entry.filename, prefix.as_deref())? else {
+            continue;
+        };
+        manifest.entries.insert(
+            rel.clone(),
+            crate::manifest::ManifestEntry {
+                path: rel,
+                size: entry.uncompressed_size,
+                crc32: entry.crc32,
+            },
+        );
+    }
+    Ok(manifest)
 }
 
 /// Compare `entries` (from the ZIP Central Directory) against the game folder.
@@ -291,6 +391,9 @@ fn walk_files(
                 .strip_prefix(root)
                 .map_err(|_| DiffError::UnsafeEntryPath(path.display().to_string()))?
                 .to_path_buf();
+            if rel == Path::new(crate::manifest::MANIFEST_FILENAME) {
+                continue;
+            }
             let size = if file_type.is_symlink() {
                 0
             } else {

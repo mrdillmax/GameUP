@@ -9,8 +9,9 @@
 //! 3. Delete the previous game folder and atomically move the extracted tree
 //!    into place.
 
-use crate::diff::{self, DiffOptions};
+use crate::diff::{self, DeletionNotConfirmed, DeletionOptions, DiffOptions};
 use crate::disk::{self, DiskAccounting, DiskBudgetError, DiskBudgetOptions};
+use crate::manifest::ManifestError;
 use crate::updater::{PlanSummary, Progress, UpdateEvent};
 use crate::ziparch::ZipEntry;
 use std::collections::HashMap;
@@ -80,6 +81,12 @@ pub enum ReinstallError {
     Diff(#[from] diff::DiffError),
     #[error(transparent)]
     DiskBudget(#[from] DiskBudgetError),
+    #[error(transparent)]
+    DeletionNotConfirmed(#[from] DeletionNotConfirmed),
+    #[error(transparent)]
+    Manifest(#[from] ManifestError),
+    #[error("unsafe path in keep/deletion list: '{0}'")]
+    UnsafePath(PathBuf),
 }
 
 #[derive(Debug, Clone)]
@@ -101,6 +108,11 @@ impl Default for ToolConfig {
 pub struct ReinstallOptions {
     pub include_prefix: Option<String>,
     pub tools: ToolConfig,
+    /// Deletion confirmation and keep-selection options.
+    pub deletion: DeletionOptions,
+    /// Optional opt-in manifest mode: record GameUP-installed files in
+    /// `.gameup-manifest` (off by default).
+    pub use_manifest: bool,
     /// Disk-space budget and low-space mode options.
     pub disk: DiskBudgetOptions,
 }
@@ -110,6 +122,8 @@ impl Default for ReinstallOptions {
         Self {
             include_prefix: None,
             tools: ToolConfig::default(),
+            deletion: DeletionOptions::default(),
+            use_manifest: false,
             disk: DiskBudgetOptions::default(),
         }
     }
@@ -139,6 +153,7 @@ pub struct ReinstallReport {
     pub plan: ReinstallPlan,
     pub extracted_entries: usize,
     pub extracted_bytes: u64,
+    pub files_kept: Vec<PathBuf>,
 }
 
 /// Identify the archive format from its leading magic bytes.
@@ -345,7 +360,7 @@ fn plan_reinstall_with_format(
         .filter(|e| !e.is_dir)
         .map(listed_to_zip_entry)
         .collect();
-    let manifest = diff::diff_archive(
+    let mut manifest = diff::diff_archive(
         &zip_entries,
         game_dir,
         &DiffOptions {
@@ -353,9 +368,20 @@ fn plan_reinstall_with_format(
             compute_delete_list: true,
         },
     )?;
+    let (to_delete, kept_files) =
+        diff::partition_delete_list(&manifest.delete_list, &options.deletion.keep_files);
+    manifest.delete_list = to_delete;
     let mut plan = crate::updater::plan_from_manifest(archive_size, zip_entries.len(), &manifest);
-    let existing_bytes = dir_total_bytes(game_dir);
-    let net_change = i128::from(total_uncompressed) - i128::from(existing_bytes);
+    plan.kept_files = kept_files;
+    let kept_bytes: u64 = plan
+        .kept_files
+        .iter()
+        .filter_map(|rel| fs::symlink_metadata(game_dir.join(rel)).ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum();
+    let removed_existing_bytes = dir_total_bytes(game_dir).saturating_sub(kept_bytes);
+    let net_change = i128::from(total_uncompressed) - i128::from(removed_existing_bytes);
     plan.disk_accounting = DiskAccounting {
         net_change_bytes: net_change.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
         // Staging is extracted next to the game folder before old install removal.
@@ -441,6 +467,63 @@ fn remove_existing_target(game_dir: &Path) -> std::io::Result<()> {
     }
 }
 
+fn move_kept_files(
+    src_root: &Path,
+    dst_root: &Path,
+    kept: &[PathBuf],
+) -> Result<(), ReinstallError> {
+    let mut moved = Vec::new();
+    for rel in kept {
+        if !diff::is_safe_relative_path(rel) {
+            for moved_rel in moved.iter().rev() {
+                let _ = fs::rename(&dst_root.join(moved_rel), &src_root.join(moved_rel));
+            }
+            return Err(ReinstallError::UnsafePath(rel.clone()));
+        }
+        let src = src_root.join(rel);
+        if fs::symlink_metadata(&src).is_ok() {
+            let dst = dst_root.join(rel);
+            if let Some(parent) = dst.parent() {
+                if let Err(source) = fs::create_dir_all(parent) {
+                    for moved_rel in moved.iter().rev() {
+                        let _ = fs::rename(&dst_root.join(moved_rel), &src_root.join(moved_rel));
+                    }
+                    return Err(ReinstallError::Io(source));
+                }
+            }
+            if let Err(source) = fs::rename(&src, &dst) {
+                for moved_rel in moved.iter().rev() {
+                    let _ = fs::rename(&dst_root.join(moved_rel), &src_root.join(moved_rel));
+                }
+                return Err(ReinstallError::Io(source));
+            }
+            moved.push(rel.clone());
+        }
+    }
+    Ok(())
+}
+
+fn copy_kept_files(
+    src_root: &Path,
+    dst_root: &Path,
+    kept: &[PathBuf],
+) -> Result<(), ReinstallError> {
+    for rel in kept {
+        if !diff::is_safe_relative_path(rel) {
+            return Err(ReinstallError::UnsafePath(rel.clone()));
+        }
+        let src = src_root.join(rel);
+        if fs::symlink_metadata(&src).is_ok() {
+            let dst = dst_root.join(rel);
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
 /// Full reinstall: in default atomic mode, extract the entire archive into a
 /// staging folder next to the game folder, verify extraction succeeded, delete
 /// the old game folder and move the new tree into place (leaving the old install
@@ -460,6 +543,12 @@ pub fn reinstall_archive(
         format: format.label().to_string(),
         reason: plan.reason.clone(),
     });
+    if !plan.plan.delete_files.is_empty() {
+        progress.emit(&UpdateEvent::DeletionWarning {
+            files: plan.plan.delete_files.clone(),
+        });
+    }
+    diff::enforce_deletion_confirmation(&plan.plan.delete_files, options.deletion.confirm_delete)?;
     disk::enforce_budget(
         plan.plan.free_disk_bytes,
         plan.plan.disk_accounting,
@@ -493,9 +582,22 @@ pub fn reinstall_archive(
         active: true,
     };
 
+    let mut kept_staging_guard: Option<StagingGuard> = None;
     if options.disk.low_space_mode {
-        // Non-atomic low-space mode: remove the old install before extracting
-        // so only net growth is needed.
+        // Non-atomic low-space mode: preserve kept files in a sibling dir,
+        // then remove the old install before extracting.
+        if !plan.plan.kept_files.is_empty() {
+            let kept_dir = parent.join(format!(".{name}.gameup-kept-{}", std::process::id()));
+            if kept_dir.exists() {
+                fs::remove_dir_all(&kept_dir)?;
+            }
+            fs::create_dir_all(&kept_dir)?;
+            kept_staging_guard = Some(StagingGuard {
+                path: kept_dir.clone(),
+                active: true,
+            });
+            move_kept_files(&game_dir, &kept_dir, &plan.plan.kept_files)?;
+        }
         remove_existing_target(&game_dir)?;
     }
 
@@ -542,16 +644,43 @@ pub fn reinstall_archive(
         None => staging.clone(),
     };
 
-    // --- Swap: delete old install, move new tree into place --------------
+    // --- Preserve kept files & swap: delete old install, move new tree ---
+    if let Some(ref mut kept_guard) = kept_staging_guard {
+        move_kept_files(&kept_guard.path, &content, &plan.plan.kept_files)?;
+    } else if !plan.plan.kept_files.is_empty() {
+        // Default atomic mode copies kept files into the completed staging
+        // tree, never removing them from the live install before the swap.
+        copy_kept_files(&game_dir, &content, &plan.plan.kept_files)?;
+    }
     remove_existing_target(&game_dir)?;
     if let Err(e) = fs::rename(&content, &game_dir) {
         return Err(ReinstallError::Io(e));
+    }
+    if let Some(mut kept_guard) = kept_staging_guard {
+        let _ = fs::remove_dir_all(&kept_guard.path);
+        kept_guard.active = false;
     }
     guard.active = content == staging;
     if content != staging {
         let _ = fs::remove_dir_all(&staging);
     }
     guard.active = false;
+
+    for path in &plan.plan.kept_files {
+        progress.emit(&UpdateEvent::FileKept { path: path.clone() });
+    }
+
+    if options.use_manifest {
+        let listed = list_archive(archive, &options.tools)?;
+        let zip_entries: Vec<ZipEntry> = listed
+            .iter()
+            .filter(|e| !e.is_dir)
+            .map(listed_to_zip_entry)
+            .collect();
+        let install_manifest =
+            diff::build_install_manifest(&zip_entries, options.include_prefix.as_deref())?;
+        install_manifest.save(&game_dir)?;
+    }
 
     progress.emit(&UpdateEvent::ReinstallComplete {
         extracted_entries: plan.total_entries,
@@ -561,6 +690,7 @@ pub fn reinstall_archive(
     Ok(ReinstallReport {
         extracted_entries: plan.total_entries,
         extracted_bytes: plan.total_uncompressed,
+        files_kept: plan.plan.kept_files.clone(),
         plan,
     })
 }

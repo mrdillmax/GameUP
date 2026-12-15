@@ -9,6 +9,7 @@ use gameup::torrent::{
 use gameup::updater::{
     self, PlanSummary, Progress, SelectiveOptions, UpdateEvent, UpdateReport,
 };
+use std::collections::BTreeSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -59,11 +60,17 @@ struct TargetArgs {
     #[arg(long, value_name = "PREFIX")]
     prefix: Option<String>,
 
-    /// Also treat local files missing from the archive as orphans (shown in the
-    /// plan; update deletes them). For reinstall plans orphan detection is
-    /// always on.
+    /// Explicitly confirm deletion of local files absent from the new archive.
     #[arg(long)]
-    delete_orphans: bool,
+    confirm_delete: bool,
+
+    /// Keep this local file instead of deleting it (repeatable relative path).
+    #[arg(long = "keep", value_name = "PATH")]
+    keep_files: Vec<PathBuf>,
+
+    /// Record/update the optional `.gameup-manifest` for installed files.
+    #[arg(long)]
+    manifest: bool,
 
     /// Extra peer address for torrent mode, e.g. 127.0.0.1:6881 (repeatable)
     #[arg(long = "peer", value_name = "HOST:PORT")]
@@ -190,7 +197,13 @@ fn disk_budget_options(target: &TargetArgs) -> disk::DiskBudgetOptions {
 fn selective_options(target: &TargetArgs) -> SelectiveOptions {
     SelectiveOptions {
         include_prefix: target.prefix.clone(),
-        delete_orphans: target.delete_orphans,
+        // C4 orphan detection is enabled by default for update/plan.
+        delete_orphans: true,
+        deletion: gameup::diff::DeletionOptions {
+            keep_files: target.keep_files.iter().cloned().collect::<BTreeSet<_>>(),
+            confirm_delete: target.confirm_delete,
+        },
+        use_manifest: target.manifest,
         disk: disk_budget_options(target),
     }
 }
@@ -203,6 +216,11 @@ fn reinstall_options(target: &TargetArgs) -> ReinstallOptions {
     ReinstallOptions {
         include_prefix: target.prefix.clone(),
         tools,
+        deletion: gameup::diff::DeletionOptions {
+            keep_files: target.keep_files.iter().cloned().collect::<BTreeSet<_>>(),
+            confirm_delete: target.confirm_delete,
+        },
+        use_manifest: target.manifest,
         disk: disk_budget_options(target),
     }
 }
@@ -269,7 +287,7 @@ fn cmd_plan(target: TargetArgs) -> Result<()> {
     if target.archive.is_none() && target.torrent.is_none() {
         bail!("either --archive <PATH> or --torrent <FILE|MAGNET> is required");
     }
-    let progress = make_progress(target.delete_orphans);
+    let progress = make_progress(true);
     if let Some(archive) = &target.archive {
         match reinstall::detect_format(archive)? {
             ArchiveFormat::Zip if !target.force_reinstall => {
@@ -350,7 +368,7 @@ fn cmd_update(args: UpdateArgs) -> Result<()> {
     if args.dry_run {
         return cmd_plan(target);
     }
-    let progress = make_progress(target.delete_orphans);
+    let progress = make_progress(true);
 
     if let Some(archive) = &target.archive {
         match reinstall::detect_format(archive)? {
@@ -605,6 +623,15 @@ fn print_event(event: &UpdateEvent, orphans_checked: bool) {
         UpdateEvent::Plan(plan) => {
             print_plan(plan, orphans_checked);
         }
+        UpdateEvent::DeletionWarning { files } => {
+            println!(
+                "Warning: {} local file(s) absent from the archive will be deleted unless kept:",
+                files.len()
+            );
+            for path in files {
+                println!("  ! {}", path.display());
+            }
+        }
         UpdateEvent::FileStarted {
             index,
             total,
@@ -637,6 +664,9 @@ fn print_event(event: &UpdateEvent, orphans_checked: bool) {
         }
         UpdateEvent::FileDeleted { path } => {
             println!("  deleted {}", path.display());
+        }
+        UpdateEvent::FileKept { path } => {
+            println!("  kept {}", path.display());
         }
         UpdateEvent::ReinstallDownload {
             archive_size,
@@ -762,10 +792,7 @@ fn print_plan(plan: &PlanSummary, orphans_checked: bool) {
         );
     }
     if !orphans_checked {
-        println!(
-            "(Orphan detection is off: pass --delete-orphans to list/delete local files missing \
-             from the archive.)"
-        );
+        println!("(Orphan detection is off.)");
     }
 }
 

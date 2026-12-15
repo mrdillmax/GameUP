@@ -24,6 +24,10 @@ Updated: 2026-12-15
 - [x] Git commits through `8d6dd88` on `master` (not pushed).
 - [x] New-phase docs authored with `writing-for-agents`: `SPEC.md`, `PLAN.md`,
   `PROGRESS.md`, and `AGENTS.md` workflow/architecture rules.
+- [x] T1 (C5) — net/peak disk accounting, default low-space block, and confirmed
+  non-atomic low-space mode.
+- [x] T2 (C4) — deletion warning/list, explicit confirmation, keep-selection for
+  ZIP/reinstall, traversal protection, and optional `.gameup-manifest` mode.
 
 ## Agreed decisions
 
@@ -61,23 +65,14 @@ Updated: 2026-12-15
 
 ## In progress
 
-- [x] P0.1 Requirements clarification complete. All decisions recorded in
-  `SPEC.md`/`PLAN.md`; `PEC.md` confirmed as typo for `SPEC.md`.
-- [x] T1 — accurate disk-space accounting (C5): `DiskAccounting` (net
-  permanent change, atomic temporary peak, low-space peak, same-FS torrent
-  work bytes), default-mode block below temporary peak, optional non-atomic
-  `--low-space` with `--confirm-low-space-risk` across selective ZIP and
-  reinstall, matching CLI plan/result output.
-
-## In progress
-
-- [ ] Ready to start T2 (deletion warning/list, keep-selection, optional
-  manifest) or T3 (general non-game content and auto-prefix).
+- [ ] T3 (C9/C11) general non-game layouts and automatic single-root prefix,
+  or T4 (C10/C6-C7 foundation) UI-agnostic lifecycle/settings. T3 is independent;
+  T4 may start now because T1 and T2 are complete.
 
 ## Next
 
-1. Start T2 (C4) or T3 (C9/C11) tests-first per `PLAN.md`.
-2. T4 after T1/T2; T5/T6 after T4; optional features per `PLAN.md`.
+1. Choose T3 or T4 from `PLAN.md`, then run the test-first slice.
+2. T5/T6 after T4; optional features follow `PLAN.md` dependencies.
 
 ## Blocked / Open questions
 

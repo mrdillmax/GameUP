@@ -102,6 +102,10 @@ fn local_selective_update_only_touches_changed_files() {
         &SelectiveOptions {
             include_prefix: Some("Game/".into()),
             delete_orphans: true,
+            deletion: gameup::diff::DeletionOptions {
+                confirm_delete: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         &progress,
@@ -286,6 +290,10 @@ fn torrent_selective_update_transfers_fewer_bytes_than_archive() {
         &SelectiveOptions {
             include_prefix: Some("Game/".into()),
             delete_orphans: true,
+            deletion: gameup::diff::DeletionOptions {
+                confirm_delete: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         &progress,
@@ -403,6 +411,10 @@ fn rar_archive_falls_back_to_clean_full_reinstall() {
     let options = ReinstallOptions {
         include_prefix: Some("Crime Simulator/".into()),
         tools: reinstall::ToolConfig::default(),
+        deletion: gameup::diff::DeletionOptions {
+            confirm_delete: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let plan = reinstall::plan_reinstall(&archive_path, &game_dir, &options).unwrap();
@@ -479,6 +491,10 @@ fn seven_zip_archive_falls_back_to_clean_full_reinstall() {
     let options = ReinstallOptions {
         include_prefix: Some("Crime Simulator/".into()),
         tools: reinstall::ToolConfig::default(),
+        deletion: gameup::diff::DeletionOptions {
+            confirm_delete: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
 
@@ -535,6 +551,131 @@ fn seven_zip_archive_falls_back_to_clean_full_reinstall() {
     assert!(events
         .iter()
         .any(|e| matches!(e, UpdateEvent::ReinstallComplete { .. })));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reinstall_requires_confirmation_and_preserves_kept_files() {
+    if !seven_zip_available() {
+        eprintln!("skipping reinstall keep test: 7z not found");
+        return;
+    }
+
+    let dir = temp_dir("reinstall-keep");
+    let staging = dir.join("src");
+    write_file(&staging, "Game/a.txt", b"new a");
+    let archive_path = dir.join("game.7z");
+    let status = Command::new(seven_zip_tool())
+        .args(["a", "-t7z", "-bd"])
+        .arg(&archive_path)
+        .arg(".")
+        .current_dir(&staging)
+        .status()
+        .unwrap();
+    assert!(status.success(), "failed to create 7z test archive");
+
+    let game_dir = dir.join("Game");
+    write_file(&game_dir, "a.txt", b"old a");
+    write_file(&game_dir, "delete_me.txt", b"bye");
+    write_file(&game_dir, "saves/keep_me.sav", b"important save");
+
+    let unconfirmed = ReinstallOptions {
+        include_prefix: Some("Game/".into()),
+        ..Default::default()
+    };
+    let err = reinstall::reinstall_archive(&archive_path, &game_dir, &unconfirmed, &Progress::silent())
+        .unwrap_err();
+    assert!(matches!(err, reinstall::ReinstallError::DeletionNotConfirmed(_)));
+    assert!(game_dir.join("delete_me.txt").exists());
+    assert!(game_dir.join("saves/keep_me.sav").exists());
+
+    let mut confirmed = unconfirmed;
+    confirmed
+        .deletion
+        .keep_files
+        .insert(PathBuf::from("saves/keep_me.sav"));
+    confirmed.deletion.confirm_delete = true;
+
+    let (progress, events) = collect_events();
+    let report = reinstall::reinstall_archive(&archive_path, &game_dir, &confirmed, &progress).unwrap();
+
+    assert_eq!(report.plan.plan.delete_files, vec![PathBuf::from("delete_me.txt")]);
+    assert_eq!(report.plan.plan.kept_files, vec![PathBuf::from("saves/keep_me.sav")]);
+    assert_eq!(report.files_kept, vec![PathBuf::from("saves/keep_me.sav")]);
+    assert!(!game_dir.join("delete_me.txt").exists());
+    assert_eq!(
+        std::fs::read(game_dir.join("saves/keep_me.sav")).unwrap(),
+        b"important save"
+    );
+    assert_eq!(std::fs::read(game_dir.join("a.txt")).unwrap(), b"new a");
+
+    let events = events.lock().unwrap();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        UpdateEvent::DeletionWarning { files } if files == &vec![PathBuf::from("delete_me.txt")]
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        UpdateEvent::FileKept { path } if path == &PathBuf::from("saves/keep_me.sav")
+    )));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_non_interactive_update_requires_confirm_delete_and_supports_keep() {
+    let dir = temp_dir("cli-confirm-keep");
+    let zip_path = dir.join("update.zip");
+    build_zip(&zip_path, &[("a.txt", b"v2")]);
+
+    let game_dir = dir.join("game");
+    write_file(&game_dir, "a.txt", b"v1");
+    write_file(&game_dir, "old.txt", b"remove me");
+    write_file(&game_dir, "keep.txt", b"preserve me");
+
+    let bin = env!("CARGO_BIN_EXE_gameup");
+
+    // Non-interactive update without --confirm-delete must fail and touch nothing.
+    let out = Command::new(bin)
+        .args([
+            "update",
+            "--archive",
+            zip_path.to_str().unwrap(),
+            "--game-dir",
+            game_dir.to_str().unwrap(),
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "unconfirmed CLI deletion must fail");
+    assert_eq!(std::fs::read(game_dir.join("a.txt")).unwrap(), b"v1");
+    assert!(game_dir.join("old.txt").exists());
+    assert!(game_dir.join("keep.txt").exists());
+
+    // With --keep and --confirm-delete, only non-kept orphan is deleted.
+    let out = Command::new(bin)
+        .args([
+            "update",
+            "--archive",
+            zip_path.to_str().unwrap(),
+            "--game-dir",
+            game_dir.to_str().unwrap(),
+            "--keep",
+            "keep.txt",
+            "--confirm-delete",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "confirmed CLI update failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read(game_dir.join("a.txt")).unwrap(), b"v2");
+    assert!(!game_dir.join("old.txt").exists());
+    assert_eq!(std::fs::read(game_dir.join("keep.txt")).unwrap(), b"preserve me");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -13,6 +13,7 @@
 pub mod diff;
 pub mod disk;
 pub mod lt;
+pub mod manifest;
 pub mod pieces;
 pub mod reinstall;
 pub mod torrent;
