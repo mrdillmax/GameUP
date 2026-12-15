@@ -10,16 +10,13 @@ addition to `cargo test` and pre-commit code review.
 
 ## P0 — Requirements clarification (current gate)
 
-- **P0.1** Resolve open decisions in `SPEC.md` with the user one topic at a time:
-  `PEC.md` naming. Deletion, disk-space, interface-priority, resource-default,
-  optional-feature, P2P transport, folder-sharing implementation, TUI-stack,
-  and GUI-stack decisions are resolved.
+- **P0.1 (complete)** Requirements clarification finished: `PEC.md` confirmed as
+  `SPEC.md`; all decisions in `SPEC.md` are resolved.
   - Dependencies: none.
-  - Verification: every Open decision in `SPEC.md` has an agreed answer and
+  - Verification: every decision in `SPEC.md` has an agreed answer and
     acceptance criteria are unambiguous.
 
-Implementation code does not start until P0.1 is complete for the relevant
-task.
+Implementation proceeds task by task in dependency order; tests come first.
 
 ## Tasks
 

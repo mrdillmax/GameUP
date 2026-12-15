@@ -1,8 +1,8 @@
 # GameUP SPEC
 
-Status: Draft — requirements clarification in progress. Open decisions are listed
-under [Open decisions](#open-decisions); resolve them with the user one topic at
-a time before implementing the affected task in [`PLAN.md`](PLAN.md).
+Status: Active — P0.1 requirements clarification complete. All open decisions
+are resolved; implementation tasks are tracked in [`PLAN.md`](PLAN.md) and
+current status in [`PROGRESS.md`](PROGRESS.md).
 
 ## Product
 
@@ -332,6 +332,7 @@ changes, share code carries/checks fingerprint, and UI shows fingerprint.
 - GUI stack (2026-12-15): `egui`/`eframe` native Rust over the same
   UI-independent state/model layer (no webview/Node), mouse and keyboard input,
   headless model/state tests plus Linux build and manual checklist.
+- `PEC.md` naming (2026-12-15): typo for `SPEC.md`; no separate `PEC.md` file.
 - Default resource behavior (2026-12-15): lightweight/no leftover caches or
   rollback copies by default; optional completion prompt to clean caches now or
   wait while the user checks the game works, then clean later.
@@ -358,7 +359,7 @@ All are accepted; optional-only features stay off by default:
 
 ## Open decisions
 
-- Whether `PEC.md` is intended as a separate file or is a typo for `SPEC.md`.
+None. `PEC.md` was confirmed to mean `SPEC.md` (2026-12-15).
 
 ## Change process
 

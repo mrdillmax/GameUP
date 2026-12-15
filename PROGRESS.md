@@ -61,18 +61,23 @@ Updated: 2026-12-15
 
 ## In progress
 
-- [ ] P0.1 Requirements clarification for new phase. Deletion, disk, optional
-  features, resource defaults, interface priority, P2P transport,
-  folder-sharing mode, TUI stack/input, and GUI stack recorded in
-  `SPEC.md`/`PLAN.md`; only `PEC.md` naming remains. No implementation code for
-  new tasks has been started.
+- [x] P0.1 Requirements clarification complete. All decisions recorded in
+  `SPEC.md`/`PLAN.md`; `PEC.md` confirmed as typo for `SPEC.md`. No
+  implementation code for new tasks had been started before P0.1.
+
+## In progress
+
+- [ ] T1 — accurate disk-space accounting (C5): net permanent change,
+  temporary peak, default-mode block below peak, optional low-space mode with
+  explicit risk confirmation. Starting tests first.
 
 ## Next
 
-1. Ask final topic (Q7): whether `PEC.md` means `SPEC.md` or a separate file.
-2. Mark P0.1 complete and finalize `SPEC.md`/`PLAN.md`.
-3. Start tasks in `PLAN.md` dependency order; tests first.
+1. Complete T1 tests-first, then update docs and commit.
+2. Continue independent tasks from `PLAN.md` (T2 deletion warning/keep flow,
+   T3 non-game/auto-prefix, etc.) in dependency order.
+3. T4 after T1/T2; T5/T6 after T4; optional features per `PLAN.md`.
 
 ## Blocked / Open questions
 
-- Naming: confirm whether `PEC.md` is intended separately or means `SPEC.md`.
+- None; P0.1 complete. Remaining work follows `PLAN.md` dependencies.
