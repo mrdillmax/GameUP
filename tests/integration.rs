@@ -356,6 +356,75 @@ fn seven_zip_tool() -> std::ffi::OsString {
     std::env::var_os("GAMEUP_7Z").unwrap_or_else(|| "7z".into())
 }
 
+
+fn rar_available() -> bool {
+    Command::new("rar").output().is_ok()
+}
+
+#[test]
+fn rar_archive_falls_back_to_clean_full_reinstall() {
+    if !seven_zip_available() || !rar_available() {
+        eprintln!("skipping: 7z or rar not available");
+        return;
+    }
+    let dir = temp_dir("reinstall-rar");
+    let src = dir.join("src");
+    std::fs::create_dir_all(src.join("Crime Simulator/sub")).unwrap();
+    let new_a = b"new version of a in rar".repeat(40);
+    let same = b"identical content that stays unchanged".repeat(30);
+    let b_data = pseudo_random(30_000, 31);
+    write_file(&src, "Crime Simulator/a.txt", &new_a);
+    write_file(&src, "Crime Simulator/same.txt", &same);
+    write_file(&src, "Crime Simulator/sub/b.bin", &b_data);
+    write_file(&src, "extra.url", b"outside prefix");
+
+    let archive_path = dir.join("game.rar");
+    let status = Command::new("rar")
+        .args(["a", "-idq", "-ma5"])
+        .arg(&archive_path)
+        .args(["Crime Simulator", "extra.url"])
+        .current_dir(&src)
+        .status()
+        .unwrap();
+    assert!(status.success(), "failed to create RAR test archive");
+    assert_eq!(
+        reinstall::detect_format(&archive_path).unwrap(),
+        reinstall::ArchiveFormat::Rar
+    );
+
+    let game_dir = dir.join("Crime Simulator");
+    write_file(&game_dir, "a.txt", b"old version of a");
+    write_file(&game_dir, "same.txt", &same);
+    write_file(&game_dir, "old.txt", b"orphan from previous install");
+
+    let options = ReinstallOptions {
+        include_prefix: Some("Crime Simulator/".into()),
+        tools: reinstall::ToolConfig::default(),
+    };
+    let plan = reinstall::plan_reinstall(&archive_path, &game_dir, &options).unwrap();
+    assert_eq!(plan.format, reinstall::ArchiveFormat::Rar);
+    assert_eq!(plan.plan.changed.len(), 2, "only modified + new");
+    assert_eq!(plan.plan.unchanged_count, 1);
+
+    let (progress, events) = collect_events();
+    reinstall::reinstall_archive(&archive_path, &game_dir, &options, &progress).unwrap();
+    assert_eq!(std::fs::read(game_dir.join("a.txt")).unwrap(), new_a);
+    assert_eq!(std::fs::read(game_dir.join("same.txt")).unwrap(), same);
+    assert_eq!(std::fs::read(game_dir.join("sub/b.bin")).unwrap(), b_data);
+    assert!(!game_dir.join("old.txt").exists());
+    assert!(!game_dir.join("extra.url").exists(), "outside prefix not installed");
+
+    let events = events.lock().unwrap();
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, UpdateEvent::ReinstallPlanned { .. })));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, UpdateEvent::ReinstallComplete { .. })));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn seven_zip_available() -> bool {
     Command::new(seven_zip_tool())
         .arg("i")
