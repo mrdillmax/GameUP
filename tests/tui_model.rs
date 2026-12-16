@@ -12,8 +12,8 @@ use gameup::diff::ChangeReason;
 use gameup::disk::DiskAccounting;
 use gameup::reinstall::{ArchiveFormat, ReinstallPlan, ReinstallReport};
 use gameup::tui::model::{
-    Action, Command, Confirm, Model, PlanOutcome, PlanSection, RunOutcome, Screen, SourceMode,
-    TargetState, WorkPhase,
+    peers_text_column, Action, Command, Confirm, Model, PlanOutcome, PlanSection, RunOutcome,
+    Screen, SourceMode, TargetState, WorkPhase,
 };
 use gameup::updater::{PlanSummary, PlannedChange, UpdateEvent, UpdateReport};
 
@@ -222,6 +222,81 @@ fn target_and_prefix_forms_advance_and_go_back() {
 }
 
 /// Walk the Update form up to the Options screen.
+#[test]
+fn mouse_click_on_the_peers_row_places_the_cursor_in_the_text() {
+    let mut model = Model::new();
+    to_torrent_options(&mut model, "game.torrent", "/tmp/target", "");
+
+    // Move to the peers row (the last of the seven torrent rows).
+    for _ in 0..6 {
+        model.handle_key(key(KeyCode::Down));
+    }
+    assert_eq!(model.options_selection(), 6);
+    type_text(&mut model, "127.0.0.1:6881");
+
+    // The row renders the selection prefix and the peers label before the
+    // text; a click on the 4th character of the text must place the cursor
+    // there, not somewhere inside the label.
+    let r = model.regions();
+    let row = r.option_rows[6];
+    let column = row.x + peers_text_column() as u16 + 3;
+    model.handle_mouse(&click_at(column, row.y));
+    assert_eq!(model.text_cursor(), 3);
+}
+
+#[test]
+fn mouse_clicks_on_form_and_options_buttons_match_their_keys() {
+    let mut model = Model::new();
+    let r = model.regions();
+
+    // Main -> Source via a menu-row click.
+    model.handle_mouse(&click(r.menu[0]));
+    assert_eq!(model.screen(), Screen::Source);
+    let r = model.regions();
+
+    // Back on the source form returns to the menu (Esc equivalent).
+    model.handle_mouse(&click(r.secondary));
+    assert_eq!(model.screen(), Screen::Main);
+
+    // Continue with an empty input only sets a hint (Enter equivalent).
+    model.handle_mouse(&click(r.menu[0]));
+    let r = model.regions();
+    model.handle_mouse(&click(r.primary));
+    assert_eq!(model.screen(), Screen::Source);
+
+    // Typing and Continue advance to the Target form.
+    type_text(&mut model, "game.zip");
+    model.handle_mouse(&click(r.primary));
+    assert_eq!(model.screen(), Screen::Target);
+    let r = model.regions();
+
+    // Back from Target returns to Source.
+    model.handle_mouse(&click(r.secondary));
+    assert_eq!(model.screen(), Screen::Source);
+
+    // Continue with the source filled advances to Target; Continue with an
+    // empty target only hints; after typing, Continue reaches Prefix.
+    let r = model.regions();
+    model.handle_mouse(&click(r.primary));
+    assert_eq!(model.screen(), Screen::Target);
+    let r = model.regions();
+    model.handle_mouse(&click(r.primary));
+    assert_eq!(model.screen(), Screen::Target);
+    type_text(&mut model, "/tmp/target");
+    model.handle_mouse(&click(r.primary));
+    assert_eq!(model.screen(), Screen::Prefix);
+
+    // Continue on the (optional) prefix reaches Options.
+    let r = model.regions();
+    model.handle_mouse(&click(r.primary));
+    assert_eq!(model.screen(), Screen::Options);
+    let r = model.regions();
+
+    // Back on Options returns to the Prefix form.
+    model.handle_mouse(&click(r.secondary));
+    assert_eq!(model.screen(), Screen::Prefix);
+}
+
 fn to_options(model: &mut Model, source: &str, target: &str) {
     model.handle_key(key(KeyCode::Enter)); // Main -> Source
     type_text(model, source);
@@ -427,6 +502,14 @@ fn torrent_run_completion_prompt_offers_clean_now_or_defer() {
     // The front-end reports the outcome; the model returns to Main.
     model2.apply_work_done("Temporary work data kept for later cleanup.".into());
     assert_eq!(model2.screen(), Screen::Main);
+
+    // Enter is the safe "no" here too, like in the confirmation dialogs.
+    let mut model3 = Model::new();
+    model3.set_completion_prompt(true);
+    to_torrent_result(&mut model3);
+    model3.handle_key(key(KeyCode::Enter)); // result -> prompt
+    assert_eq!(model3.screen(), Screen::CompletionPrompt);
+    assert_eq!(model3.handle_key(key(KeyCode::Enter)), Some(Command::DeferWork));
 }
 
 #[test]
@@ -621,13 +704,18 @@ fn mouse_clicks_scroll_select_and_toggle_on_plan_screen() {
     }));
     let r = model.regions();
 
-    // Clicking a changes row selects it.
-    model.handle_mouse(&click_at(r.plan_changes.x + 2, r.plan_changes.y));
+    // Clicking a changes data row selects it; the first row of the region
+    // is the section header, data starts one row below it.
+    model.handle_mouse(&click_at(r.plan_changes.x + 2, r.plan_changes.y + 1));
     assert_eq!(model.plan_view().unwrap().section, PlanSection::Changes);
     assert_eq!(model.plan_view().unwrap().selection, 0);
 
-    // Clicking a deletion row selects and toggles keep.
-    model.handle_mouse(&click_at(r.plan_deletes.x + 2, r.plan_deletes.y));
+    // Clicking the header row itself is a no-op.
+    model.handle_mouse(&click_at(r.plan_changes.x + 2, r.plan_changes.y));
+    assert_eq!(model.plan_view().unwrap().selection, 0);
+
+    // Clicking a deletion data row selects and toggles keep.
+    model.handle_mouse(&click_at(r.plan_deletes.x + 2, r.plan_deletes.y + 1));
     assert_eq!(model.plan_view().unwrap().section, PlanSection::Deletions);
     assert_eq!(model.plan_view().unwrap().selection, 0);
     assert!(model.keep_selection().contains(Path::new("old0.bin")));
@@ -638,9 +726,15 @@ fn mouse_clicks_scroll_select_and_toggle_on_plan_screen() {
     assert_eq!(model.confirm(), Some(&Confirm::Deletion { count: 1 }));
     model.handle_key(key(KeyCode::Char('n')));
 
-    // After scrolling, the row under the click maps through the offset.
-    model.handle_mouse(&mouse(MouseEventKind::ScrollDown));
+    // The deletions header click is a no-op: selection and keep set are
+    // unchanged.
     model.handle_mouse(&click_at(r.plan_deletes.x + 2, r.plan_deletes.y));
+    assert_eq!(model.plan_view().unwrap().selection, 0);
+    assert!(!model.keep_selection().contains(Path::new("old1.bin")));
+
+    // After scrolling, the data row under the click maps through the offset.
+    model.handle_mouse(&mouse(MouseEventKind::ScrollDown));
+    model.handle_mouse(&click_at(r.plan_deletes.x + 2, r.plan_deletes.y + 1));
     assert!(model.keep_selection().contains(Path::new("old1.bin")));
 
     // With nothing left to delete, Start runs directly.
@@ -930,4 +1024,83 @@ fn install_options_start_a_target_check_before_planning() {
     assert!(matches!(cmd, Some(Command::TargetCheck { .. })));
     let cmd = model2.apply_target_check(TargetState::Empty);
     assert!(matches!(cmd, Some(Command::Plan(_))));
+}
+#[test]
+fn help_screen_scrolls_with_page_keys_and_wheel() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Help (item 3)
+    model.handle_key(key(KeyCode::Enter));
+    assert_eq!(model.screen(), Screen::Help);
+
+    // PageUp/PageDown are the keyboard equivalents of the mouse wheel.
+    model.handle_key(key(KeyCode::PageDown));
+    assert_eq!(model.help_scroll(), 1);
+    model.handle_key(key(KeyCode::PageDown));
+    assert_eq!(model.help_scroll(), 2);
+    model.handle_key(key(KeyCode::PageUp));
+    assert_eq!(model.help_scroll(), 1);
+    model.handle_key(key(KeyCode::PageUp));
+    assert_eq!(model.help_scroll(), 0);
+    model.handle_key(key(KeyCode::PageUp));
+    assert_eq!(model.help_scroll(), 0, "PageUp clamps at 0");
+
+    // The wheel keeps the same scroll offset.
+    model.handle_mouse(&mouse(MouseEventKind::ScrollDown));
+    assert_eq!(model.help_scroll(), 1);
+    model.handle_mouse(&mouse(MouseEventKind::ScrollUp));
+    assert_eq!(model.help_scroll(), 0);
+
+    model.handle_key(key(KeyCode::Esc));
+    assert_eq!(model.screen(), Screen::Main);
+}
+
+#[test]
+fn text_cursor_follows_the_active_form_input() {
+    let mut model = Model::new();
+    model.handle_key(key(KeyCode::Enter)); // -> Source
+    type_text(&mut model, "game.zip");
+    model.handle_key(key(KeyCode::Home));
+    assert_eq!(model.text_cursor(), 0);
+    model.handle_key(key(KeyCode::Right));
+    model.handle_key(key(KeyCode::Right));
+    assert_eq!(model.text_cursor(), 2);
+
+    // Each form screen reports its own input cursor.
+    model.handle_key(key(KeyCode::Enter)); // -> Target
+    assert_eq!(model.text_cursor(), 0);
+    type_text(&mut model, "/tmp/target");
+    assert_eq!(model.text_cursor(), 11);
+    model.handle_key(key(KeyCode::Enter)); // -> Prefix
+    assert_eq!(model.text_cursor(), 0);
+
+    // Options in archive mode has no text row: the caret rests at 0.
+    model.handle_key(key(KeyCode::Enter)); // -> Options
+    assert_eq!(model.text_cursor(), 0);
+
+    // In torrent mode the peers row reports the peers-input cursor.
+    let mut torrent = Model::new();
+    to_torrent_options(&mut torrent, "game.torrent", "/tmp/target", "");
+    for _ in 0..6 {
+        torrent.handle_key(key(KeyCode::Down)); // peers row (last of 7)
+    }
+    type_text(&mut torrent, "1.2.3.4:1");
+    assert_eq!(torrent.text_cursor(), 9);
+    torrent.handle_key(key(KeyCode::Up));
+    assert_eq!(torrent.text_cursor(), 0, "off the peers row: no caret");
+}
+
+#[test]
+fn async_errors_reach_the_error_screen() {
+    let mut model = Model::new();
+    // Front-end failures that do not come from plan/run (e.g. a corrupt
+    // cleanup registry) reach the model as plain display strings.
+    model.apply_error("registry is corrupted".into());
+    assert_eq!(model.screen(), Screen::Error);
+    assert_eq!(model.error_text(), Some("registry is corrupted"));
+    model.handle_key(key(KeyCode::Enter));
+    assert_eq!(model.screen(), Screen::Main);
+    assert!(model.error_text().is_none());
 }

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
@@ -27,6 +27,16 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// Default settings path: `$XDG_CONFIG_HOME/gameup/settings.json`, else
+    /// `~/.config/gameup/settings.json`, else the system temp directory.
+    pub fn default_path() -> PathBuf {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("gameup").join("settings.json")
+    }
+
     pub fn load(path: &Path) -> Result<Self, SettingsError> {
         let data = fs::read(path)?;
         Ok(serde_json::from_slice(&data)?)

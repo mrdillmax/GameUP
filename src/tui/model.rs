@@ -318,6 +318,36 @@ pub struct ResultView {
 /// Main-menu entries, in order.
 pub const MENU_ITEMS: [&str; 5] = ["Update", "Install", "Cleanup", "Help", "Quit"];
 
+/// Help-screen content: the single source of truth for the documented keys,
+/// mouse controls, and confirmations (SPEC C6 requires them documented).
+/// Keep in sync with the key/mouse handling in this module.
+pub const HELP_LINES: &[&str] = &[
+    "Keys (every action is reachable without the mouse)",
+    "  Enter            activate / continue / start",
+    "  Esc              back one step; closes dialogs",
+    "  q                quit from the menu; back from Help/Cleanup",
+    "  Up/Down or j/k   move the selection",
+    "  Tab              source mode (Archive/Torrent); plan section",
+    "  Space            toggle checkboxes; keep a deletion row",
+    "  PageUp/PageDown  scroll lists (mouse-wheel equivalent)",
+    "  Left/Right/Home/End  move the text cursor",
+    "  Backspace/Delete edit the text at the cursor",
+    "Mouse",
+    "  click            menu rows, tabs, checkboxes, list rows, buttons",
+    "  click in input   place the text cursor",
+    "  wheel            scroll the plan and help lists",
+    "  Yes / No         confirmation dialogs are clickable",
+    "Confirmations",
+    "  y / Y yes; n / N / Esc / Enter no (Enter is the safe 'no')",
+    "  Low-space mode (non-atomic), install over a non-empty directory,",
+    "  deletions and cleanup all ask for confirmation first.",
+    "Notes",
+    "  A run cannot be cancelled mid-flight; wait for it to finish.",
+    "  Ctrl+C quits when nothing is running (ignored during a run).",
+    "  Results and errors close with Enter/Esc/q or the OK button.",
+    "  Help scrolls with PageUp/PageDown or the wheel; Esc goes back.",
+];
+
 /// Default terminal size used until the event loop reports the real one.
 const DEFAULT_SIZE: Rect = Rect::new(0, 0, 80, 24);
 
@@ -451,6 +481,27 @@ impl Model {
         self.help_scroll
     }
 
+    /// Cursor position of the text input the current screen edits, so the
+    /// view can draw the caret. 0 when the screen has no active text input.
+    pub fn text_cursor(&self) -> usize {
+        match self.screen {
+            Screen::Source => self.source.cursor,
+            Screen::Target => self.target.cursor,
+            Screen::Prefix => self.prefix.cursor,
+            Screen::Options => {
+                let rows = self.option_rows();
+                let on_peers = rows.last() == Some(&OptionRow::Peers)
+                    && self.options_selection == rows.len() - 1;
+                if on_peers {
+                    self.peers_input.cursor
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        }
+    }
+
     pub fn screen(&self) -> Screen {
         self.screen
     }
@@ -564,10 +615,21 @@ impl Model {
                 None
             }
             Screen::CompletionPrompt => self.completion_prompt_key(key),
-            Screen::Help if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) => {
-                self.screen = Screen::Main;
-                None
-            }
+            Screen::Help => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    self.screen = Screen::Main;
+                    None
+                }
+                KeyCode::PageDown => {
+                    self.help_scroll += 1;
+                    None
+                }
+                KeyCode::PageUp => {
+                    self.help_scroll = self.help_scroll.saturating_sub(1);
+                    None
+                }
+                _ => None,
+            },
             Screen::Error if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) => {
                 self.error = None;
                 self.finish_flow();
@@ -697,10 +759,23 @@ impl Model {
         Some(Command::Run(self.build_run_request(confirm_delete)))
     }
 
+    /// Enter/Esc on the Target or Prefix form, shared by key presses and by
+    /// the Continue/Back button clicks.
+    fn form_key(&mut self, key: KeyEvent) -> Option<Command> {
+        if self.screen == Screen::Target {
+            self.target_key(key)
+        } else {
+            self.prefix_key(key)
+        }
+    }
+
     fn completion_prompt_key(&mut self, key: KeyEvent) -> Option<Command> {
         match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => Some(Command::CleanWorkNow),
-            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => Some(Command::DeferWork),
+            // Enter is the safe "no", like in the confirmation dialogs.
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Enter => {
+                Some(Command::DeferWork)
+            }
             _ => None,
         }
     }
@@ -946,6 +1021,12 @@ impl Model {
         }
     }
 
+    /// Report an asynchronous front-end failure (e.g. a corrupt cleanup
+    /// registry) as a plain display string on the error screen.
+    pub fn apply_error(&mut self, message: String) {
+        self.fail(message);
+    }
+
     /// Feed the result of the run phase.
     pub fn apply_run_result(&mut self, result: Result<RunOutcome, String>) {
         match result {
@@ -1003,17 +1084,29 @@ impl Model {
                         self.source_mode = SourceMode::Torrent;
                     } else if regions.input.contains(at) {
                         click_cursor(&mut self.source, &regions.input, mouse.column);
+                    } else if regions.primary.contains(at) {
+                        return self.source_key(enter_key());
+                    } else if regions.secondary.contains(at) {
+                        return self.source_key(esc_key());
                     }
                 }
                 None
             }
-            Screen::Target | Screen::Prefix if clicked && regions.input.contains(at) => {
-                let input = if self.screen == Screen::Target {
-                    &mut self.target
-                } else {
-                    &mut self.prefix
-                };
-                click_cursor(input, &regions.input, mouse.column);
+            Screen::Target | Screen::Prefix => {
+                if clicked {
+                    if regions.input.contains(at) {
+                        let input = if self.screen == Screen::Target {
+                            &mut self.target
+                        } else {
+                            &mut self.prefix
+                        };
+                        click_cursor(input, &regions.input, mouse.column);
+                    } else if regions.primary.contains(at) {
+                        return self.form_key(enter_key());
+                    } else if regions.secondary.contains(at) {
+                        return self.form_key(esc_key());
+                    }
+                }
                 None
             }
             Screen::Options => {
@@ -1026,14 +1119,18 @@ impl Model {
                         if option.is_checkbox() {
                             self.toggle_option(option);
                         } else {
+                            // The peers text starts after the selection
+                            // prefix and the row label.
                             click_cursor(
                                 &mut self.peers_input,
                                 &regions.option_rows[row],
-                                mouse.column,
+                                mouse.column.saturating_sub(peers_text_column() as u16),
                             );
                         }
                     } else if regions.primary.contains(at) {
                         return self.start_plan_or_check();
+                    } else if regions.secondary.contains(at) {
+                        return self.options_key(esc_key());
                     }
                 }
                 None
@@ -1053,21 +1150,26 @@ impl Model {
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
                     if regions.plan_changes.contains(at) {
-                        let row =
-                            self.plan_click_row(regions.plan_changes, mouse.row, PlanSection::Changes);
-                        if let Some(view) = &mut self.plan {
-                            view.section = PlanSection::Changes;
-                            view.selection = row;
+                        // The first row of the region is the section header.
+                        if mouse.row > regions.plan_changes.y {
+                            let row =
+                                self.plan_click_row(regions.plan_changes, mouse.row, PlanSection::Changes);
+                            if let Some(view) = &mut self.plan {
+                                view.section = PlanSection::Changes;
+                                view.selection = row;
+                            }
                         }
                         None
                     } else if regions.plan_deletes.contains(at) {
-                        let row =
-                            self.plan_click_row(regions.plan_deletes, mouse.row, PlanSection::Deletions);
-                        if let Some(view) = &mut self.plan {
-                            view.section = PlanSection::Deletions;
-                            view.selection = row;
+                        if mouse.row > regions.plan_deletes.y {
+                            let row =
+                                self.plan_click_row(regions.plan_deletes, mouse.row, PlanSection::Deletions);
+                            if let Some(view) = &mut self.plan {
+                                view.section = PlanSection::Deletions;
+                                view.selection = row;
+                            }
+                            self.toggle_keep_row(row);
                         }
-                        self.toggle_keep_row(row);
                         None
                     } else if regions.primary.contains(at) {
                         self.start_run_or_confirm_deletion()
@@ -1134,7 +1236,9 @@ impl Model {
     }
 
     /// Plan-list row under a click at `row`, offset by the current scroll and
-    /// clamped to the section length.
+    /// clamped to the section length. The region's first row is the section
+    /// header, so data rows start one row below `rect.y` (callers guard
+    /// against header clicks).
     fn plan_click_row(&self, rect: Rect, row: u16, section: PlanSection) -> usize {
         let (scroll, count) = self
             .plan
@@ -1149,7 +1253,7 @@ impl Model {
                 )
             })
             .unwrap_or((0, 0));
-        (scroll + row.saturating_sub(rect.y) as usize).min(count.saturating_sub(1))
+        (scroll + row.saturating_sub(rect.y + 1) as usize).min(count.saturating_sub(1))
     }
 
     fn source_key(&mut self, key: KeyEvent) -> Option<Command> {
@@ -1435,6 +1539,25 @@ fn apply_text_key(input: &mut TextInput, key: KeyEvent) {
 /// Place a text-input cursor from a click column inside `rect`.
 fn click_cursor(input: &mut TextInput, rect: &Rect, column: u16) {
     input.set_cursor(column.saturating_sub(rect.x) as usize);
+}
+
+/// Display width before the peers text inside its option row: the selection
+/// prefix plus the row label (including its ": " suffix). The view caret and
+/// the click-to-cursor mapping both derive it from here, so the rendered
+/// caret and the click position always agree.
+pub fn peers_text_column() -> usize {
+    2 + OptionRow::Peers.label().chars().count() + ": ".chars().count()
+}
+
+/// Synthetic Enter key event: clicking a form/button that stands for Enter
+/// must behave exactly like pressing it.
+fn enter_key() -> KeyEvent {
+    KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+}
+
+/// Synthetic Esc key event, for the same reason as [`enter_key`].
+fn esc_key() -> KeyEvent {
+    KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
 }
 
 fn selective_result_view(report: &UpdateReport) -> ResultView {

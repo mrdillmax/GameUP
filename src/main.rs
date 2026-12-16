@@ -22,8 +22,9 @@ use std::time::Duration;
              clean full reinstall (old folder removed, archive fully unpacked)."
 )]
 struct Cli {
+    /// Interactive terminal UI (the default with no subcommand)
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -179,13 +180,16 @@ struct SeedArgs {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        Command::Plan(args) => cmd_plan(args.target),
-        Command::Update(args) => cmd_update(args),
-        Command::Install(args) => cmd_install(args),
-        Command::CreateTorrent(args) => cmd_create_torrent(args),
-        Command::Seed(args) => cmd_seed(args),
-        Command::Cleanup => cmd_cleanup(),
+        // No subcommand: the interactive TUI over the same library core.
+        None => gameup::tui::app::run().context("interactive TUI failed")?,
+        Some(Command::Plan(args)) => cmd_plan(args.target)?,
+        Some(Command::Update(args)) => cmd_update(args)?,
+        Some(Command::Install(args)) => cmd_install(args)?,
+        Some(Command::CreateTorrent(args)) => cmd_create_torrent(args)?,
+        Some(Command::Seed(args)) => cmd_seed(args)?,
+        Some(Command::Cleanup) => cmd_cleanup()?,
     }
+    Ok(())
 }
 
 fn disk_budget_options(target: &TargetArgs) -> disk::DiskBudgetOptions {

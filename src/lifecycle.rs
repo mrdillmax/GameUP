@@ -4,6 +4,21 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// GameUP data directory inside the user cache (`XDG_CACHE_HOME`, else
+/// `~/.cache`, else the system temp directory, plus `gameup`).
+pub fn cache_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("gameup")
+}
+
+/// Path of the persistent deferred-cleanup registry inside the cache dir.
+pub fn deferred_cleanup_registry_path() -> PathBuf {
+    cache_dir().join("deferred-cleanup.json")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LifecycleError {
     #[error("I/O error: {0}")]
@@ -139,6 +154,43 @@ impl Drop for TemporaryGuard {
         if !self.path.as_os_str().is_empty() {
             let _ = remove_declared_item(&self.path);
         }
+    }
+}
+
+/// Per-process temporary work directory for torrent downloads, removed when
+/// dropped unless [`WorkDir::defer_cleanup`] hands the path to the registry.
+pub struct WorkDir {
+    guard: TemporaryGuard,
+}
+
+impl WorkDir {
+    /// Create `<cache>/work-<pid>`, replacing any stale directory.
+    pub fn create_default() -> Result<Self, LifecycleError> {
+        Self::create_in(cache_dir())
+    }
+
+    /// Create `<base>/work-<pid>`, replacing any stale directory.
+    pub fn create_in(base: impl Into<PathBuf>) -> Result<Self, LifecycleError> {
+        let path = base.into().join(format!("work-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        Ok(Self {
+            guard: TemporaryGuard::new(path)?,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        self.guard.path()
+    }
+
+    /// Remove the work directory now; returns the freed bytes.
+    pub fn cleanup_now(&mut self) -> Result<u64, LifecycleError> {
+        self.guard.cleanup_now()
+    }
+
+    /// Keep the work directory for a later `DeferredCleanup` run; returns
+    /// the registered path once the guard no longer owns it.
+    pub fn defer_cleanup(&mut self) -> Option<PathBuf> {
+        self.guard.defer_cleanup()
     }
 }
 

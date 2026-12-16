@@ -1,0 +1,497 @@
+//! Headless render tests for the TUI view (SPEC C6 / T5 slice 7).
+//!
+//! The view is drawn into a ratatui `TestBackend` (no real terminal) and the
+//! resulting character grid is asserted: every screen the model can reach must
+//! render its content, and the interactive rows/buttons must land on the very
+//! regions the model hit-tests (`Model::regions`).
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use gameup::diff::ChangeReason;
+use gameup::disk::DiskAccounting;
+use gameup::tui::model::{Confirm, Model, PlanOutcome, RunOutcome, Screen};
+use gameup::tui::view;
+use gameup::updater::{PlanSummary, PlannedChange, UpdateEvent, UpdateReport};
+use ratatui::backend::TestBackend;
+use ratatui::layout::Position;
+use ratatui::Terminal;
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn type_text(model: &mut Model, text: &str) {
+    for ch in text.chars() {
+        model.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+}
+
+/// Draw `model` into an off-screen terminal and return the character grid
+/// plus the cursor position the view requested.
+fn render(model: &Model, w: u16, h: u16) -> (Vec<String>, Position) {
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).expect("test backend");
+    terminal
+        .draw(|frame| view::draw(model, frame))
+        .expect("draw succeeds");
+    let backend = terminal.backend();
+    let buf = backend.buffer();
+    let area = buf.area();
+    let lines = (0..area.height)
+        .map(|y| {
+            (0..area.width)
+                .map(|x| {
+                    buf.cell((area.x + x, area.y + y))
+                        .expect("cell inside the buffer area")
+                        .symbol()
+                        .to_string()
+                })
+                .collect()
+        })
+        .collect();
+    (lines, backend.cursor_position())
+}
+
+/// Walk the Update form up to the Options screen.
+fn to_options(model: &mut Model, source: &str, target: &str) {
+    model.handle_key(key(KeyCode::Enter)); // Main -> Source
+    type_text(model, source);
+    model.handle_key(key(KeyCode::Enter)); // -> Target
+    type_text(model, target);
+    model.handle_key(key(KeyCode::Enter)); // -> Prefix
+    model.handle_key(key(KeyCode::Enter)); // -> Options
+    assert_eq!(model.screen(), Screen::Options);
+}
+
+/// Walk the form up to the Options screen in torrent mode.
+fn to_torrent_options(model: &mut Model, source: &str, target: &str) {
+    model.handle_key(key(KeyCode::Enter)); // Main -> Source
+    model.handle_key(key(KeyCode::Tab)); // Torrent mode
+    type_text(model, source);
+    model.handle_key(key(KeyCode::Enter)); // -> Target
+    type_text(model, target);
+    model.handle_key(key(KeyCode::Enter)); // -> Prefix
+    model.handle_key(key(KeyCode::Enter)); // -> Options
+    assert_eq!(model.screen(), Screen::Options);
+}
+
+fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
+    PlanSummary {
+        archive_size: 1000,
+        total_archive_entries: changed + 5,
+        changed: (0..changed)
+            .map(|i| PlannedChange {
+                path: format!("file{i}.txt").into(),
+                archive_name: format!("file{i}.txt"),
+                reason: ChangeReason::Missing,
+                compressed_size: 100,
+                uncompressed_size: 200,
+                old_size: 0,
+                crc32: 0,
+            })
+            .collect(),
+        unchanged_count: 5,
+        skipped_count: 0,
+        delete_files: (0..deletes).map(|i| format!("old{i}.bin").into()).collect(),
+        kept_files: vec![],
+        detected_prefix: None,
+        changed_compressed_bytes: (changed * 100) as u64,
+        changed_uncompressed_bytes: (changed * 200) as u64,
+        required_disk_bytes: (changed * 200) as u64,
+        disk_accounting: DiskAccounting {
+            net_change_bytes: (changed * 200) as i64,
+            temporary_peak_bytes: (changed * 200) as u64,
+            low_space_peak_bytes: 0,
+        },
+        work_disk_bytes: 0,
+        free_disk_bytes: Some(1_000_000),
+        disk_total_bytes: Some(10_000_000),
+    }
+}
+
+#[test]
+fn main_screen_shows_menu_selection_and_hints() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    let (lines, _) = render(&model, 80, 24);
+    assert!(lines[0].contains("GameUP"), "title row: {}", lines[0]);
+    for (i, item) in ["Update", "Install", "Cleanup", "Help", "Quit"].iter().enumerate() {
+        assert!(
+            lines[3 + i].contains(item),
+            "menu row {}: {}",
+            3 + i,
+            lines[3 + i]
+        );
+    }
+    assert!(lines[3].contains('>'), "selected menu row is marked");
+    assert!(
+        lines[23].to_lowercase().contains("quit"),
+        "bottom hint mentions quit: {}",
+        lines[23]
+    );
+}
+
+#[test]
+fn source_form_shows_tabs_label_input_and_cursor() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    model.handle_key(key(KeyCode::Enter)); // -> Source
+    let (lines, _) = render(&model, 80, 24);
+    assert!(
+        lines[1].contains("Archive") && lines[1].contains("Torrent"),
+        "tab row: {}",
+        lines[1]
+    );
+    assert!(
+        lines[2].to_lowercase().contains("source"),
+        "form label: {}",
+        lines[2]
+    );
+
+    // The typed text shows in the input region and the caret follows it.
+    type_text(&mut model, "game.zip");
+    let (lines, cursor) = render(&model, 80, 24);
+    assert!(lines[3].contains("game.zip"), "input row: {}", lines[3]);
+    let regions = model.regions();
+    assert_eq!(
+        (cursor.x, cursor.y),
+        (regions.input.x + 8, regions.input.y),
+        "caret sits after the typed text"
+    );
+}
+
+#[test]
+fn target_and_prefix_forms_show_their_labels() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    model.handle_key(key(KeyCode::Enter)); // -> Source
+    type_text(&mut model, "game.zip");
+    model.handle_key(key(KeyCode::Enter)); // -> Target
+    let (lines, _) = render(&model, 80, 24);
+    assert!(
+        lines[2].to_lowercase().contains("target"),
+        "target label: {}",
+        lines[2]
+    );
+    model.handle_key(key(KeyCode::Enter)); // empty target: rejected with a hint
+    type_text(&mut model, "/tmp/target");
+    model.handle_key(key(KeyCode::Enter)); // -> Prefix
+    let (lines, _) = render(&model, 80, 24);
+    assert!(
+        lines[2].to_lowercase().contains("prefix"),
+        "prefix label: {}",
+        lines[2]
+    );
+}
+
+#[test]
+fn status_hints_render_on_the_bottom_line() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    model.handle_key(key(KeyCode::Enter)); // -> Source
+    model.handle_key(key(KeyCode::Enter)); // empty -> status hint
+    let (lines, _) = render(&model, 80, 24);
+    assert!(
+        lines[23].contains("Source path is required"),
+        "bottom line: {}",
+        lines[23]
+    );
+}
+
+#[test]
+fn options_screen_shows_rows_selection_and_buttons() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    to_options(&mut model, "game.zip", "/tmp/target");
+    let (lines, _) = render(&model, 80, 24);
+    assert!(lines[3].contains("Force full reinstall"), "{}", lines[3]);
+    assert!(lines[4].contains("Record manifest"), "{}", lines[4]);
+    assert!(
+        lines[5].contains("[x] Delete files missing from the archive"),
+        "default-on row is checked: {}",
+        lines[5]
+    );
+    assert!(lines[3].contains("[ ]"), "unchecked row shows [ ]");
+    assert!(lines[3].contains('>'), "selected row is marked");
+    // Buttons sit on the row above the status line.
+    assert!(lines[22].contains("Start"), "{}", lines[22]);
+    assert!(lines[22].contains("Back"), "{}", lines[22]);
+}
+
+#[test]
+fn torrent_options_show_dht_lsd_and_peers_rows() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    to_torrent_options(&mut model, "game.torrent", "/tmp/target");
+    let (lines, _) = render(&model, 80, 24);
+    assert!(lines[7].contains("Enable DHT"), "{}", lines[7]);
+    assert!(
+        lines[8].contains("Enable local peer discovery"),
+        "{}",
+        lines[8]
+    );
+    assert!(lines[9].contains("Peers"), "{}", lines[9]);
+}
+
+#[test]
+fn working_screen_shows_progress_and_log() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter)); // -> Plan command, Working screen
+    model.apply_event(&UpdateEvent::TorrentMetadata {
+        archive_size: 1000,
+        piece_length: 256,
+        pieces_total: 4,
+    });
+    model.apply_event(&UpdateEvent::FileStarted {
+        index: 0,
+        total: 2,
+        path: "file0.txt".into(),
+        compressed_size: 100,
+        uncompressed_size: 200,
+    });
+    model.apply_event(&UpdateEvent::FileFinished {
+        index: 0,
+        total: 2,
+        path: "file0.txt".into(),
+        uncompressed_size: 200,
+    });
+    let (lines, _) = render(&model, 80, 24);
+    let joined = lines.join("\n");
+    assert!(joined.contains("file0.txt"), "file name shown: {joined}");
+    assert!(joined.contains("ok"), "finished log line: {joined}");
+    assert!(joined.contains("Torrent:"), "status line: {joined}");
+}
+
+#[test]
+fn plan_screen_shows_summary_lists_marks_and_disk_impact() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter));
+    model.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(2, 2),
+    }));
+    let (lines, _) = render(&model, 80, 24);
+    assert!(lines[1].contains("2 new"), "summary counts: {}", lines[1]);
+    assert!(lines[1].contains("2 deleted"), "{}", lines[1]);
+    assert!(lines[2].contains("Disk impact"), "disk row: {}", lines[2]);
+    let joined = lines.join("\n");
+    assert!(joined.contains("file0.txt") && joined.contains("file1.txt"));
+    assert!(joined.contains("old0.bin") && joined.contains("old1.bin"));
+    assert!(
+        joined.contains("[ ] old0.bin"),
+        "unkept deletion row shows its mark: {joined}"
+    );
+
+    // Keeping a deletion row flips its mark.
+    model.handle_key(key(KeyCode::Tab)); // -> Deletions section
+    model.handle_key(key(KeyCode::Char(' '))); // keep old0.bin
+    let (lines, _) = render(&model, 80, 24);
+    let joined = lines.join("\n");
+    assert!(
+        joined.contains("[x] old0.bin"),
+        "kept deletion row shows its mark: {joined}"
+    );
+    assert!(lines[22].contains("Start") && lines[22].contains("Back"));
+}
+
+#[test]
+fn plan_screen_shows_reinstall_reason_and_nonzip_notice() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    to_options(&mut model, "game.7z", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter));
+    model.apply_plan_result(Ok(PlanOutcome::Reinstall {
+        plan: plan_summary(1, 0),
+        format: "7z".into(),
+        reason: "selective extraction is not possible".into(),
+    }));
+    let (lines, _) = render(&model, 80, 24);
+    let joined = lines.join("\n");
+    assert!(
+        joined.contains("7z") && joined.contains("selective extraction is not possible"),
+        "reinstall banner: {joined}"
+    );
+
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    to_options(&mut model, "game.7z", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter));
+    model.apply_plan_result(Ok(PlanOutcome::TorrentNonZip {
+        message: "non-ZIP torrent: full reinstall".into(),
+    }));
+    let (lines, _) = render(&model, 80, 24);
+    assert!(lines.join("\n").contains("non-ZIP torrent: full reinstall"));
+}
+
+#[test]
+fn confirm_modal_shows_warning_and_clickable_buttons() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // low-space row
+    model.handle_key(key(KeyCode::Char(' ')));
+    assert_eq!(model.confirm(), Some(&Confirm::LowSpaceRisk));
+    let (lines, _) = render(&model, 80, 24);
+    let joined = lines.join("\n");
+    assert!(joined.contains("non-atomic"), "risk warning: {joined}");
+    assert!(joined.contains("Yes") && joined.contains("No"), "modal buttons");
+    // The buttons sit exactly on the confirm regions the model hit-tests.
+    let regions = model.regions();
+    assert!(
+        lines[regions.confirm_yes.y as usize].contains("Yes"),
+        "yes button row: {}",
+        lines[regions.confirm_yes.y as usize]
+    );
+    assert!(
+        lines[regions.confirm_no.y as usize].contains("No"),
+        "no button row: {}",
+        lines[regions.confirm_no.y as usize]
+    );
+
+    // A deletion confirmation states the file count.
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter));
+    model.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(1, 2),
+    }));
+    model.handle_key(key(KeyCode::Enter)); // -> Deletion confirm
+    assert_eq!(model.confirm(), Some(&Confirm::Deletion { count: 2 }));
+    let (lines, _) = render(&model, 80, 24);
+    assert!(
+        lines.join("\n").contains("2 local file(s)"),
+        "deletion count: {}",
+        lines.join("\n")
+    );
+}
+
+#[test]
+fn result_screen_shows_title_lines_and_ok_button() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter));
+    model.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(2, 0),
+    }));
+    model.handle_key(key(KeyCode::Enter)); // -> Run
+    model.apply_run_result(Ok(RunOutcome::Selective(UpdateReport {
+        plan: plan_summary(2, 0),
+        files_written: 2,
+        files_deleted: 0,
+        files_kept: vec![],
+        bytes_written: 400,
+        torrent: None,
+    })));
+    let (lines, _) = render(&model, 80, 24);
+    let joined = lines.join("\n");
+    assert!(joined.contains("Update complete"), "result title: {joined}");
+    assert!(joined.contains("2 file(s) written"), "{joined}");
+    assert!(lines[22].contains("OK"), "ok button: {}", lines[22]);
+}
+
+#[test]
+fn completion_prompt_shows_clean_and_keep_choices() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    model.set_completion_prompt(true);
+    to_torrent_options(&mut model, "game.torrent", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter)); // -> Plan
+    model.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(1, 0),
+    }));
+    model.handle_key(key(KeyCode::Enter)); // -> Run
+    model.apply_run_result(Ok(RunOutcome::Selective(UpdateReport {
+        plan: plan_summary(1, 0),
+        files_written: 1,
+        files_deleted: 0,
+        files_kept: vec![],
+        bytes_written: 200,
+        torrent: None,
+    })));
+    model.handle_key(key(KeyCode::Enter)); // result -> CompletionPrompt
+    assert_eq!(model.screen(), Screen::CompletionPrompt);
+    let (lines, _) = render(&model, 80, 24);
+    let joined = lines.join("\n").to_lowercase();
+    assert!(joined.contains("clean"), "clean-now choice: {joined}");
+    assert!(joined.contains("keep") || joined.contains("later"), "defer choice");
+    assert!(lines[22].contains("Clean now"), "{}", lines[22]);
+    assert!(lines[22].contains("Keep"), "{}", lines[22]);
+}
+
+#[test]
+fn cleanup_screen_lists_deferred_items() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Cleanup (item 2)
+    model.handle_key(key(KeyCode::Enter));
+    model.apply_cleanup_list(vec!["/tmp/gameup/work-1".into(), "/tmp/gameup/work-2".into()]);
+    let (lines, _) = render(&model, 80, 24);
+    let joined = lines.join("\n");
+    assert!(joined.contains("/tmp/gameup/work-1"), "{joined}");
+    assert!(joined.contains("/tmp/gameup/work-2"), "{joined}");
+    assert!(lines[22].contains("Clean") && lines[22].contains("Back"));
+
+    // An empty registry says so instead of listing items.
+    let mut empty = Model::new();
+    empty.set_size(80, 24);
+    empty.handle_key(key(KeyCode::Down));
+    empty.handle_key(key(KeyCode::Down));
+    empty.handle_key(key(KeyCode::Enter));
+    let (lines, _) = render(&empty, 80, 24);
+    assert!(
+        lines.join("\n").contains("No deferred cleanup data"),
+        "{}",
+        lines.join("\n")
+    );
+}
+
+#[test]
+fn help_screen_documents_keys_mouse_and_confirmations() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Help (item 3)
+    model.handle_key(key(KeyCode::Enter));
+    let (lines, _) = render(&model, 80, 24);
+    let joined = lines.join("\n");
+    for needle in [
+        "Enter",
+        "Esc",
+        "Tab",
+        "Space",
+        "PageUp",
+        "Mouse",
+        "click",
+        "wheel",
+        "non-atomic",
+        "y / Y",
+    ] {
+        assert!(joined.contains(needle), "help documents {needle:?}");
+    }
+    assert!(lines[22].contains("Back"), "help back button");
+
+    // Scrolling shifts the visible window.
+    model.handle_key(key(KeyCode::PageDown));
+    let (lines2, _) = render(&model, 80, 24);
+    assert_ne!(lines2[1], lines[1], "PageDown scrolls the help window");
+}
+
+#[test]
+fn error_screen_shows_the_message_and_ok() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    model.apply_plan_result(Err("archive not found".into()));
+    assert_eq!(model.screen(), Screen::Error);
+    let (lines, _) = render(&model, 80, 24);
+    let joined = lines.join("\n");
+    assert!(joined.contains("Error"), "{joined}");
+    assert!(joined.contains("archive not found"), "{joined}");
+    assert!(lines[22].contains("OK"), "ok button: {}", lines[22]);
+}

@@ -53,6 +53,35 @@ Updated: 2026-12-16
   Two pre-written slice-6 tests had unreachable setups (they started a
   second scenario from the Options screen / kept the Cleanup menu selection);
   fixed minimally to reach the screens they describe. 72 tests green.
+- [x] T5 slice 7 — ratatui view + crossterm event loop + library-core workers
+  and the bare `gameup` entry: `src/tui/view.rs` renders every screen from
+  `model.regions()` only (menu, forms with caret, options checkboxes, working
+  progress+log, plan lists with keep marks and disk rows, confirm modals with
+  the C6 warning texts, result, completion prompt, cleanup, help, error,
+  status/hint line); `HELP_LINES` in the model is the single documented
+  source for keys/mouse/confirmations (C6 Ready). `src/tui/app.rs` runs the
+  loop (raw mode + alt screen + mouse capture, restored on all exit paths
+  incl. panics via a Drop guard; Resize→`set_size`; Ctrl+C quits outside a
+  run), executes model commands with threads + `mpsc` (plan/run workers clone
+  progress events into the channel), maps `RunRequest` onto core
+  selective/reinstall options, checks the install target, loads/cleans the
+  deferred registry, and manages the torrent `WorkDir` from plan until the
+  completion choice (auto-cleaned when the flow is abandoned). Shared
+  `lifecycle::cache_dir`/`deferred_cleanup_registry_path`/`WorkDir` and
+  `AppSettings::default_path` replace duplicated path logic in the TUI;
+  `main.rs` takes `Option<Command>` — no subcommand launches the TUI, CLI
+  surface unchanged. Model additions: `HELP_LINES`, `text_cursor()`,
+  `apply_error()`, PageUp/PageDown help scroll. Review fixes: plan-list
+  header reserved in the hit-test contract (header clicks are no-ops, data
+  rows start one row below the region top), form Continue/Back and Options
+  Back buttons clickable (delegated to the Enter/Esc handlers so key and
+  click behave identically), Enter on the completion prompt defers the work
+  data (the safe "no", like the confirm dialogs), peers caret and click
+  mapping share `peers_text_column()`, terminal restored on setup failure,
+  defer errors state that the work data was removed, TorrentNonZip message
+  matches the CLI text including the disk-space line. Headless tests: 15
+  view render tests (TestBackend), 4 front-end glue tests, 29 model tests —
+  96 tests green; clippy clean on new code including the tests.
 
 ## Agreed decisions
 
@@ -90,17 +119,15 @@ Updated: 2026-12-16
 
 ## In progress
 
-- [ ] T5 (C6) — TUI primary interface over the T4 core surface. Model layer
-  and headless tests are committed; slice 6 (mouse hit-testing on the model)
-  is done in the working tree. Remaining: slice 7 (ratatui view + event loop +
-  workers + bare `gameup` entry) and slice 8 (pty tests, manual checklist,
-  docs). The full state, decisions, and slice plan are written up in
-  [`HANDOFF.md`](HANDOFF.md).
+- [ ] T5 (C6) — TUI primary interface over the T4 core surface. Slices 1–7
+  are done (model, mouse, view, event loop, workers, bare `gameup` entry).
+  Remaining: slice 8 (pty tests, manual checklist, docs). The full state,
+  decisions, and slice plan are written up in [`HANDOFF.md`](HANDOFF.md).
 
 ## Next
 
-1. Finish T5: slice 7 (view + event loop + CLI entry), slice 8 (pty tests,
-   checklist, docs); then delete `HANDOFF.md`.
+1. Finish T5 slice 8: pty tests against the real binary, manual checklist
+   (`docs/tui-checklist.md`), final docs pass; then delete `HANDOFF.md`.
 2. T6 follows T4 independently; optional features follow `PLAN.md` dependencies.
 
 ## Blocked / Open questions
