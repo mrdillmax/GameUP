@@ -9,11 +9,12 @@
 //! never raises errors itself, the front-end flattens core errors with
 //! `ToString` before handing them over, and the model only shows them.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crate::format::{human, human_signed};
 use crate::lifecycle::CleanupReport;
 use crate::reinstall::ReinstallReport;
 use crate::updater::{PlanSummary, UpdateEvent, UpdateReport};
+use ratatui::layout::{Position, Rect};
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 
@@ -317,6 +318,35 @@ pub struct ResultView {
 /// Main-menu entries, in order.
 pub const MENU_ITEMS: [&str; 5] = ["Update", "Install", "Cleanup", "Help", "Quit"];
 
+/// Default terminal size used until the event loop reports the real one.
+const DEFAULT_SIZE: Rect = Rect::new(0, 0, 80, 24);
+
+/// Mouse hit-test regions derived from the current terminal size. The view
+/// renders from these same regions, so clicks and pixels never drift apart.
+#[derive(Debug, Clone, Default)]
+pub struct Regions {
+    /// One row per main-menu item.
+    pub menu: Vec<Rect>,
+    /// Source-mode tabs: `[Archive, Torrent]`.
+    pub source_tabs: [Rect; 2],
+    /// The text input of the active form screen.
+    pub input: Rect,
+    /// One row per options row.
+    pub option_rows: Vec<Rect>,
+    /// Changes list on the plan screen.
+    pub plan_changes: Rect,
+    /// Deletions list on the plan screen.
+    pub plan_deletes: Rect,
+    /// Primary button (Continue/Start/OK/Yes/Clean).
+    pub primary: Rect,
+    /// Secondary button (Back/Cancel/No).
+    pub secondary: Rect,
+    /// Yes button of the confirmation modal.
+    pub confirm_yes: Rect,
+    /// No button of the confirmation modal.
+    pub confirm_no: Rect,
+}
+
 pub struct Model {
     screen: Screen,
     main_selection: usize,
@@ -340,6 +370,10 @@ pub struct Model {
     /// downloads) that the completion prompt can clean now or defer.
     work_data: bool,
     completion_prompt: bool,
+    /// Terminal size for layout hit-testing (resizes come from the event loop).
+    size: Rect,
+    /// Scroll offset of the help screen.
+    help_scroll: usize,
 }
 
 impl Default for Model {
@@ -374,7 +408,47 @@ impl Model {
             result: None,
             work_data: false,
             completion_prompt: false,
+            size: DEFAULT_SIZE,
+            help_scroll: 0,
         }
+    }
+
+    /// Feed the terminal size (the event loop reports resizes); layout
+    /// hit-testing derives from it.
+    pub fn set_size(&mut self, width: u16, height: u16) {
+        self.size = Rect::new(0, 0, width, height);
+    }
+
+    /// Mouse hit-test regions for the current screen and terminal size.
+    pub fn regions(&self) -> Regions {
+        let w = self.size.width;
+        let h = self.size.height;
+        let body_w = w.saturating_sub(4);
+        let content_h = h.saturating_sub(5);
+        let half = content_h / 2;
+        let mx = w.saturating_sub(40) / 2;
+        let my = h.saturating_sub(7) / 2;
+        Regions {
+            menu: (0..MENU_ITEMS.len())
+                .map(|i| Rect::new(2, 3 + i as u16, body_w, 1))
+                .collect(),
+            source_tabs: [Rect::new(2, 1, 16, 1), Rect::new(19, 1, 16, 1)],
+            input: Rect::new(2, 3, body_w, 1),
+            option_rows: (0..self.option_rows().len() as u16)
+                .map(|i| Rect::new(2, 3 + i, body_w, 1))
+                .collect(),
+            plan_changes: Rect::new(2, 3, body_w, half),
+            plan_deletes: Rect::new(2, 3 + half, body_w, content_h - half),
+            primary: Rect::new(w.saturating_sub(12), h.saturating_sub(2), 10, 1),
+            secondary: Rect::new(w.saturating_sub(24), h.saturating_sub(2), 10, 1),
+            confirm_yes: Rect::new(mx + 6, my + 4, 12, 1),
+            confirm_no: Rect::new(mx + 22, my + 4, 12, 1),
+        }
+    }
+
+    /// Scroll offset of the help screen (mouse wheel).
+    pub fn help_scroll(&self) -> usize {
+        self.help_scroll
     }
 
     pub fn screen(&self) -> Screen {
@@ -568,16 +642,23 @@ impl Model {
         }
     }
 
-    /// Keep/delete toggle for the deletion row under the cursor.
+    /// Keep/delete toggle for the deletion row under the cursor (Space key).
     fn toggle_keep_selected(&mut self) {
-        let Some(view) = &self.plan else { return };
-        if view.section != PlanSection::Deletions {
-            return;
-        }
-        let Some(path) = view
-            .outcome
-            .plan()
-            .and_then(|plan| plan.delete_files.get(view.selection))
+        let row = match &self.plan {
+            Some(view) if view.section == PlanSection::Deletions => view.selection,
+            _ => return,
+        };
+        self.toggle_keep_row(row);
+    }
+
+    /// Keep/delete toggle for one deletion row; shared by the Space key and
+    /// mouse clicks on the deletions list.
+    fn toggle_keep_row(&mut self, row: usize) {
+        let Some(path) = self
+            .plan
+            .as_ref()
+            .and_then(|view| view.outcome.plan())
+            .and_then(|plan| plan.delete_files.get(row))
         else {
             return;
         };
@@ -630,16 +711,21 @@ impl Model {
                 self.screen = Screen::Main;
                 None
             }
-            KeyCode::Enter if self.cleanup.is_empty() => {
-                self.status = Some("No deferred cleanup data.".into());
-                None
-            }
-            KeyCode::Enter => {
-                let count = self.cleanup.len();
-                self.confirm = Some(Confirm::Cleanup { count });
-                None
-            }
+            KeyCode::Enter => self.cleanup_confirm(),
             _ => None,
+        }
+    }
+
+    /// Enter on the cleanup screen: confirm removal or hint about an empty
+    /// registry; shared by the Enter key and the primary mouse button.
+    fn cleanup_confirm(&mut self) -> Option<Command> {
+        if self.cleanup.is_empty() {
+            self.status = Some("No deferred cleanup data.".into());
+            None
+        } else {
+            let count = self.cleanup.len();
+            self.confirm = Some(Confirm::Cleanup { count });
+            None
         }
     }
 
@@ -882,11 +968,76 @@ impl Model {
     }
 
     /// Handle one mouse event (hit regions come from the shared layout).
+    /// A click is a left-button press; the wheel scrolls lists.
     pub fn handle_mouse(&mut self, mouse: &MouseEvent) -> Option<Command> {
+        let clicked = matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left));
+        let at = Position {
+            x: mouse.column,
+            y: mouse.row,
+        };
+        let regions = self.regions();
         if self.confirm.is_some() {
+            // The open modal intercepts every click: its Yes/No buttons
+            // answer the dialog, anything else is ignored.
+            if clicked && regions.confirm_yes.contains(at) {
+                return self.resolve_confirm(true);
+            }
+            if clicked && regions.confirm_no.contains(at) {
+                return self.resolve_confirm(false);
+            }
             return None;
         }
         match self.screen {
+            Screen::Main if clicked => {
+                if let Some(item) = regions.menu.iter().position(|r| r.contains(at)) {
+                    self.main_selection = item;
+                    return self.activate_main();
+                }
+                None
+            }
+            Screen::Source => {
+                if clicked {
+                    if regions.source_tabs[0].contains(at) {
+                        self.source_mode = SourceMode::Archive;
+                    } else if regions.source_tabs[1].contains(at) {
+                        self.source_mode = SourceMode::Torrent;
+                    } else if regions.input.contains(at) {
+                        click_cursor(&mut self.source, &regions.input, mouse.column);
+                    }
+                }
+                None
+            }
+            Screen::Target | Screen::Prefix if clicked && regions.input.contains(at) => {
+                let input = if self.screen == Screen::Target {
+                    &mut self.target
+                } else {
+                    &mut self.prefix
+                };
+                click_cursor(input, &regions.input, mouse.column);
+                None
+            }
+            Screen::Options => {
+                if clicked {
+                    if let Some(row) = regions.option_rows.iter().position(|r| r.contains(at)) {
+                        self.options_selection = row;
+                        // Region rows and option rows are built from the same
+                        // list, so the index is always valid.
+                        let option = self.option_rows()[row];
+                        if option.is_checkbox() {
+                            self.toggle_option(option);
+                        } else {
+                            click_cursor(
+                                &mut self.peers_input,
+                                &regions.option_rows[row],
+                                mouse.column,
+                            );
+                        }
+                    } else if regions.primary.contains(at) {
+                        return self.start_plan_or_check();
+                    }
+                }
+                None
+            }
             Screen::Plan => match mouse.kind {
                 MouseEventKind::ScrollDown => {
                     if let Some(view) = &mut self.plan {
@@ -900,10 +1051,105 @@ impl Model {
                     }
                     None
                 }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if regions.plan_changes.contains(at) {
+                        let row =
+                            self.plan_click_row(regions.plan_changes, mouse.row, PlanSection::Changes);
+                        if let Some(view) = &mut self.plan {
+                            view.section = PlanSection::Changes;
+                            view.selection = row;
+                        }
+                        None
+                    } else if regions.plan_deletes.contains(at) {
+                        let row =
+                            self.plan_click_row(regions.plan_deletes, mouse.row, PlanSection::Deletions);
+                        if let Some(view) = &mut self.plan {
+                            view.section = PlanSection::Deletions;
+                            view.selection = row;
+                        }
+                        self.toggle_keep_row(row);
+                        None
+                    } else if regions.primary.contains(at) {
+                        self.start_run_or_confirm_deletion()
+                    } else if regions.secondary.contains(at) {
+                        self.screen = Screen::Options;
+                        None
+                    } else {
+                        None
+                    }
+                }
                 _ => None,
             },
+            Screen::Result => {
+                if clicked && regions.primary.contains(at) {
+                    self.dismiss_result();
+                }
+                None
+            }
+            Screen::CompletionPrompt => {
+                if clicked && regions.primary.contains(at) {
+                    Some(Command::CleanWorkNow)
+                } else if clicked && regions.secondary.contains(at) {
+                    Some(Command::DeferWork)
+                } else {
+                    None
+                }
+            }
+            Screen::Cleanup => {
+                if clicked && regions.primary.contains(at) {
+                    self.cleanup_confirm()
+                } else if clicked && regions.secondary.contains(at) {
+                    self.screen = Screen::Main;
+                    None
+                } else {
+                    None
+                }
+            }
+            Screen::Help => match mouse.kind {
+                MouseEventKind::ScrollDown => {
+                    self.help_scroll += 1;
+                    None
+                }
+                MouseEventKind::ScrollUp => {
+                    self.help_scroll = self.help_scroll.saturating_sub(1);
+                    None
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if regions.secondary.contains(at) {
+                        self.screen = Screen::Main;
+                    }
+                    None
+                }
+                _ => None,
+            },
+            Screen::Error => {
+                if clicked && regions.primary.contains(at) {
+                    self.error = None;
+                    self.finish_flow();
+                }
+                None
+            }
             _ => None,
         }
+    }
+
+    /// Plan-list row under a click at `row`, offset by the current scroll and
+    /// clamped to the section length.
+    fn plan_click_row(&self, rect: Rect, row: u16, section: PlanSection) -> usize {
+        let (scroll, count) = self
+            .plan
+            .as_ref()
+            .map(|view| {
+                (
+                    view.scroll,
+                    match section {
+                        PlanSection::Changes => view.outcome.change_count(),
+                        PlanSection::Deletions => view.outcome.delete_count(),
+                    },
+                )
+            })
+            .unwrap_or((0, 0));
+        (scroll + row.saturating_sub(rect.y) as usize).min(count.saturating_sub(1))
     }
 
     fn source_key(&mut self, key: KeyEvent) -> Option<Command> {
@@ -1186,6 +1432,11 @@ fn apply_text_key(input: &mut TextInput, key: KeyEvent) {
     }
 }
 
+/// Place a text-input cursor from a click column inside `rect`.
+fn click_cursor(input: &mut TextInput, rect: &Rect, column: u16) {
+    input.set_cursor(column.saturating_sub(rect.x) as usize);
+}
+
 fn selective_result_view(report: &UpdateReport) -> ResultView {
     let mut lines = vec![format!(
         "Done: {} file(s) written ({}), {} deleted",
@@ -1285,6 +1536,11 @@ impl TextInput {
 
     fn end(&mut self) {
         self.cursor = self.chars.len();
+    }
+
+    /// Move the cursor to `pos`, clamped to the text length (mouse clicks).
+    fn set_cursor(&mut self, pos: usize) {
+        self.cursor = pos.min(self.chars.len());
     }
 
     fn is_empty(&self) -> bool {

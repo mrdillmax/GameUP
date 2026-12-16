@@ -4,8 +4,9 @@
 //! terminal; these tests assert screen transitions, selections, and the
 //! commands the model asks the front-end to execute.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use gameup::lifecycle::CleanupReport;
+use ratatui::layout::Rect;
 use std::path::Path;
 use gameup::diff::ChangeReason;
 use gameup::disk::DiskAccounting;
@@ -25,6 +26,26 @@ fn mouse(kind: MouseEventKind) -> MouseEvent {
         kind,
         column: 0,
         row: 0,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+/// Left click at the center of a layout region.
+fn click(rect: Rect) -> MouseEvent {
+    MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: rect.x + rect.width / 2,
+        row: rect.y + rect.height / 2,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+/// Left click at an explicit position.
+fn click_at(column: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
         modifiers: KeyModifiers::NONE,
     }
 }
@@ -536,6 +557,163 @@ fn cleanup_screen_lists_items_and_confirms_removal() {
     assert_eq!(model.screen(), Screen::Main);
     assert!(model.cleanup_items().is_empty());
     assert!(model.status().unwrap().contains("42"));
+}
+
+#[test]
+fn mouse_clicks_map_to_menu_tabs_rows_and_buttons() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+
+    // Clicking the third menu row (Cleanup) selects and activates it.
+    let r = model.regions();
+    let cmd = model.handle_mouse(&click(r.menu[2]));
+    assert_eq!(cmd, Some(Command::LoadCleanup));
+    assert_eq!(model.screen(), Screen::Cleanup);
+    assert_eq!(model.main_selection(), 2);
+    model.handle_key(key(KeyCode::Esc));
+    assert_eq!(model.screen(), Screen::Main);
+
+    // Source screen: clicking a tab switches the mode; clicking the input
+    // places the cursor. (The menu selection stayed on Cleanup, so click
+    // row 0 to reach Source.)
+    let r = model.regions();
+    model.handle_mouse(&click(r.menu[0])); // -> Source
+    let r = model.regions();
+    model.handle_mouse(&click(r.source_tabs[1]));
+    assert_eq!(model.source_mode(), SourceMode::Torrent);
+    model.handle_mouse(&click(r.source_tabs[0]));
+    assert_eq!(model.source_mode(), SourceMode::Archive);
+
+    type_text(&mut model, "ab");
+    model.handle_mouse(&click_at(r.input.x + 1, r.input.y));
+    type_text(&mut model, "X");
+    assert_eq!(model.source_text(), "aXb");
+}
+
+#[test]
+fn mouse_click_toggles_option_rows_and_starts_plan() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    to_options(&mut model, "game.zip", "/tmp/target");
+
+    let r = model.regions();
+    assert_eq!(r.option_rows.len(), 4);
+
+    // Clicking a checkbox row selects and toggles it.
+    model.handle_mouse(&click(r.option_rows[1])); // manifest
+    assert_eq!(model.options_selection(), 1);
+    assert!(model.options().manifest);
+
+    // Clicking Start (primary button) plans.
+    let cmd = model.handle_mouse(&click(r.primary));
+    assert!(matches!(cmd, Some(Command::Plan(_))));
+    assert_eq!(model.screen(), Screen::Working);
+}
+
+#[test]
+fn mouse_clicks_scroll_select_and_toggle_on_plan_screen() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter));
+    model.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(1, 2),
+    }));
+    let r = model.regions();
+
+    // Clicking a changes row selects it.
+    model.handle_mouse(&click_at(r.plan_changes.x + 2, r.plan_changes.y));
+    assert_eq!(model.plan_view().unwrap().section, PlanSection::Changes);
+    assert_eq!(model.plan_view().unwrap().selection, 0);
+
+    // Clicking a deletion row selects and toggles keep.
+    model.handle_mouse(&click_at(r.plan_deletes.x + 2, r.plan_deletes.y));
+    assert_eq!(model.plan_view().unwrap().section, PlanSection::Deletions);
+    assert_eq!(model.plan_view().unwrap().selection, 0);
+    assert!(model.keep_selection().contains(Path::new("old0.bin")));
+
+    // Start with one pending deletion asks for confirmation.
+    let cmd = model.handle_mouse(&click(r.primary));
+    assert_eq!(cmd, None);
+    assert_eq!(model.confirm(), Some(&Confirm::Deletion { count: 1 }));
+    model.handle_key(key(KeyCode::Char('n')));
+
+    // After scrolling, the row under the click maps through the offset.
+    model.handle_mouse(&mouse(MouseEventKind::ScrollDown));
+    model.handle_mouse(&click_at(r.plan_deletes.x + 2, r.plan_deletes.y));
+    assert!(model.keep_selection().contains(Path::new("old1.bin")));
+
+    // With nothing left to delete, Start runs directly.
+    let cmd = model.handle_mouse(&click(r.primary));
+    let req = match cmd {
+        Some(Command::Run(req)) => req,
+        other => panic!("expected a Run command, got {other:?}"),
+    };
+    assert_eq!(req.keep_files.len(), 2);
+}
+
+#[test]
+fn mouse_clicks_resolve_confirmation_and_result_screens() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    model.set_completion_prompt(true);
+
+    // Low-space risk dialog: the Yes button confirms.
+    to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // low-space row
+    model.handle_key(key(KeyCode::Char(' ')));
+    assert_eq!(model.confirm(), Some(&Confirm::LowSpaceRisk));
+    let r = model.regions();
+    model.handle_mouse(&click(r.confirm_yes));
+    assert_eq!(model.confirm(), None);
+    assert!(model.options().low_space);
+
+    // Result screen: clicking OK leads to the completion prompt; its
+    // buttons choose clean-now or defer. (Fresh model: the low-space
+    // scenario above ends on the Options screen.)
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    model.set_completion_prompt(true);
+    to_torrent_result(&mut model);
+    let r = model.regions();
+    model.handle_mouse(&click(r.primary));
+    assert_eq!(model.screen(), Screen::CompletionPrompt);
+    let r = model.regions();
+    let cmd = model.handle_mouse(&click(r.secondary));
+    assert_eq!(cmd, Some(Command::DeferWork));
+    model.apply_work_done("kept for later".into());
+    assert_eq!(model.screen(), Screen::Main);
+}
+
+#[test]
+fn mouse_clicks_drive_cleanup_and_error_screens() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+
+    // Cleanup screen: primary opens the confirmation, Yes removes now.
+    let r = model.regions();
+    let cmd = model.handle_mouse(&click(r.menu[2]));
+    assert_eq!(cmd, Some(Command::LoadCleanup));
+    model.apply_cleanup_list(vec!["/tmp/gameup/work-1".into()]);
+    let r = model.regions();
+    model.handle_mouse(&click(r.primary));
+    assert_eq!(model.confirm(), Some(&Confirm::Cleanup { count: 1 }));
+    let r = model.regions();
+    let cmd = model.handle_mouse(&click(r.confirm_yes));
+    assert_eq!(cmd, Some(Command::CleanupNow));
+
+    // Error screen: clicking OK dismisses back to Main.
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter));
+    model.apply_plan_result(Err("boom".into()));
+    assert_eq!(model.screen(), Screen::Error);
+    let r = model.regions();
+    model.handle_mouse(&click(r.primary));
+    assert_eq!(model.screen(), Screen::Main);
 }
 
 #[test]

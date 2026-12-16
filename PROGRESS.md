@@ -44,6 +44,15 @@ Updated: 2026-12-16
   for human-readable sizes. Review fixes applied (install-replace path shows
   progress, PageUp/PageDown scroll equivalents, Ctrl/Alt keys never leak into
   text inputs).
+- [x] T5 slice 6 — mouse control on the model: `set_size`/`regions()` hit-test
+  layout (menu rows, source tabs, form input, option rows, plan lists,
+  primary/secondary buttons, confirm-modal buttons), full `handle_mouse`
+  (menu activation, tab switching, click-to-cursor, row select+toggle, plan
+  row select+keep toggle, buttons, confirm answers, help wheel scroll),
+  `TextInput::set_cursor`, shared `toggle_keep_row` and `cleanup_confirm`.
+  Two pre-written slice-6 tests had unreachable setups (they started a
+  second scenario from the Options screen / kept the Cleanup menu selection);
+  fixed minimally to reach the screens they describe. 72 tests green.
 
 ## Agreed decisions
 
@@ -82,15 +91,16 @@ Updated: 2026-12-16
 ## In progress
 
 - [ ] T5 (C6) — TUI primary interface over the T4 core surface. Model layer
-  and headless tests are committed (`92bc37f`); the working tree holds the
-  red slice-6 mouse tests. Full state, decisions, and the remaining slice
-  plan (mouse regions, view + event loop + bare `gameup` entry, pty tests,
-  manual checklist) are written up in [`HANDOFF.md`](HANDOFF.md) for the
-  next agent.
+  and headless tests are committed; slice 6 (mouse hit-testing on the model)
+  is done in the working tree. Remaining: slice 7 (ratatui view + event loop +
+  workers + bare `gameup` entry) and slice 8 (pty tests, manual checklist,
+  docs). The full state, decisions, and slice plan are written up in
+  [`HANDOFF.md`](HANDOFF.md).
 
 ## Next
 
-1. Finish T5: mouse layout, view + event loop, CLI entry, pty tests, checklist.
+1. Finish T5: slice 7 (view + event loop + CLI entry), slice 8 (pty tests,
+   checklist, docs); then delete `HANDOFF.md`.
 2. T6 follows T4 independently; optional features follow `PLAN.md` dependencies.
 
 ## Blocked / Open questions
