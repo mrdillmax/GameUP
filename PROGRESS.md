@@ -81,10 +81,12 @@ Updated: 2026-12-16
 
 ## In progress
 
-- [ ] T5 (C6) — TUI primary interface over the T4 core surface. Remaining:
-  mouse click regions with headless mapping tests, ratatui view, terminal
-  event loop + worker wiring, bare `gameup` entry, pty event-loop tests,
-  manual checklist against local archive and loopback torrent.
+- [ ] T5 (C6) — TUI primary interface over the T4 core surface. Model layer
+  and headless tests are committed (`92bc37f`); the working tree holds the
+  red slice-6 mouse tests. Full state, decisions, and the remaining slice
+  plan (mouse regions, view + event loop + bare `gameup` entry, pty tests,
+  manual checklist) are written up in [`HANDOFF.md`](HANDOFF.md) for the
+  next agent.
 
 ## Next
 
