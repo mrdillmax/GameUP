@@ -71,11 +71,12 @@ Implementation proceeds task by task in dependency order; tests come first.
 
 - Dependencies: T4.
 - Scope: `ratatui` + `crossterm` interactive terminal flow for plan/update/
-  install/verify, local and torrent sources, disk net/peak and low-space mode
+  install, local and torrent sources, disk net/peak and low-space mode
   warning, deletion warning/list with keep selection, cleanup prompt, progress,
   confirmation, result, keybinding help; keyboard-primary input plus mouse
   control (clicks, checkboxes, list navigation, scrolling) with keyboard
-  equivalents for every mouse action.
+  equivalents for every mouse action. The verify flow surfaces after the T8
+  core lands (C6 does not require verify in the TUI).
 - Verification: headless state/event-transition tests (no real terminal) for
   both keyboard and mouse mappings; documented manual checklist against local
   archive and loopback torrent.
@@ -115,7 +116,8 @@ Implementation proceeds task by task in dependency order; tests come first.
 
 - Dependencies: core diff/torrent already exists; no dependency on T4/T5/T6/T7.
 - Scope: check installed target, report missing/size/CRC mismatches, repair only
-  affected files through selective/fallback pipeline.
+  affected files through selective/fallback pipeline; expose the flow in the
+  TUI/GUI after the core lands (T5/T6 defer it to this task).
 - Verification: corrupt/delete/alter fixtures detected exactly and repaired only
   for affected files; clean report afterwards.
 - Independent of: T1 (except disk checks can integrate later), T2, T4, T5, T6,

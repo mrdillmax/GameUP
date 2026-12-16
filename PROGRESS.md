@@ -1,6 +1,6 @@
 # GameUP PROGRESS
 
-Updated: 2026-12-15
+Updated: 2026-12-16
 
 ## Done
 
@@ -35,6 +35,15 @@ Updated: 2026-12-15
 - [x] T4 (C10/C6-C7 foundation) — public UI-agnostic plan/progress/result events,
   JSON settings round-trip, temporary guards, persistent deferred cleanup registry,
   and the `cleanup` action.
+- [x] T5 slice — UI-independent TUI state/model layer (`src/tui/model.rs`) with
+  headless transition tests (`tests/tui_model.rs`): menu, source/target/prefix
+  forms, options (force reinstall, manifest, orphan deletion, low-space risk
+  confirmation, DHT/LSD/peers), plan review with deletion keep-selection,
+  confirmations (low-space, install replace, deletion, cleanup), completion
+  prompt, working/result/cleanup/help/error screens; shared `format` module
+  for human-readable sizes. Review fixes applied (install-replace path shows
+  progress, PageUp/PageDown scroll equivalents, Ctrl/Alt keys never leak into
+  text inputs).
 
 ## Agreed decisions
 
@@ -72,11 +81,14 @@ Updated: 2026-12-15
 
 ## In progress
 
-- [ ] T5 (C6) — TUI primary interface over the T4 core surface.
+- [ ] T5 (C6) — TUI primary interface over the T4 core surface. Remaining:
+  mouse click regions with headless mapping tests, ratatui view, terminal
+  event loop + worker wiring, bare `gameup` entry, pty event-loop tests,
+  manual checklist against local archive and loopback torrent.
 
 ## Next
 
-1. Start T5 — ratatui/crossterm state/model and local/torrent flows.
+1. Finish T5: mouse layout, view + event loop, CLI entry, pty tests, checklist.
 2. T6 follows T4 independently; optional features follow `PLAN.md` dependencies.
 
 ## Blocked / Open questions

@@ -1,0 +1,1297 @@
+//! UI-independent TUI state model.
+//!
+//! The model owns all screen state and transitions and performs no I/O: it
+//! never touches a terminal, so every flow is testable headlessly (SPEC C6).
+//! The front-end event loop feeds it crossterm events and core `UpdateEvent`s
+//! and executes the [`Command`]s the model returns.
+//!
+//! Errors crossing the model boundary are plain display strings: the model
+//! never raises errors itself, the front-end flattens core errors with
+//! `ToString` before handing them over, and the model only shows them.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crate::format::{human, human_signed};
+use crate::lifecycle::CleanupReport;
+use crate::reinstall::ReinstallReport;
+use crate::updater::{PlanSummary, UpdateEvent, UpdateReport};
+use std::collections::{BTreeSet, VecDeque};
+use std::path::PathBuf;
+
+/// Screens of the TUI flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    /// Main menu.
+    Main,
+    /// Source selection: local archive path or torrent file/magnet.
+    Source,
+    /// Target directory input.
+    Target,
+    /// Optional archive prefix input.
+    Prefix,
+    /// Update/install options (toggles and peer input).
+    Options,
+    /// A plan or update worker is running.
+    Working,
+    /// Plan review: changes, deletion keep-selection, disk impact.
+    Plan,
+    /// Final result of an update/install.
+    Result,
+    /// Completion prompt: clean temporary work data now or keep for later.
+    CompletionPrompt,
+    /// Deferred-cleanup screen.
+    Cleanup,
+    /// Keybinding help.
+    Help,
+    /// Error message.
+    Error,
+}
+
+/// Action chosen from the main menu; drives the install target-directory
+/// check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Update an existing directory from an archive/torrent.
+    Update,
+    /// Install into a new or empty directory.
+    Install,
+}
+
+/// Source kind selected on the source screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceMode {
+    /// Local `.zip`/`.7z`/`.rar` file.
+    Archive,
+    /// `.torrent` file or magnet URI.
+    Torrent,
+}
+
+/// Update/install options shown as toggle rows on the options screen.
+#[derive(Debug, Clone, Default)]
+pub struct OptionsState {
+    pub force_reinstall: bool,
+    pub manifest: bool,
+    pub delete_orphans: bool,
+    pub low_space: bool,
+    pub dht: bool,
+    pub lsd: bool,
+}
+
+/// Option rows on the options screen, in display order. The peers row is a
+/// text input; all others are checkboxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionRow {
+    ForceReinstall,
+    Manifest,
+    DeleteOrphans,
+    LowSpace,
+    Dht,
+    Lsd,
+    Peers,
+}
+
+/// Rows shown in archive mode (the first four).
+const OPTION_ROWS_ARCHIVE: [OptionRow; 4] = [
+    OptionRow::ForceReinstall,
+    OptionRow::Manifest,
+    OptionRow::DeleteOrphans,
+    OptionRow::LowSpace,
+];
+
+/// Rows shown in torrent mode (everything, including DHT/LSD/peers).
+const OPTION_ROWS_TORRENT: [OptionRow; 7] = [
+    OptionRow::ForceReinstall,
+    OptionRow::Manifest,
+    OptionRow::DeleteOrphans,
+    OptionRow::LowSpace,
+    OptionRow::Dht,
+    OptionRow::Lsd,
+    OptionRow::Peers,
+];
+
+impl OptionRow {
+    /// Human-readable label shown on the options screen.
+    pub fn label(self) -> &'static str {
+        match self {
+            OptionRow::ForceReinstall => "Force full reinstall",
+            OptionRow::Manifest => "Record manifest (.gameup-manifest)",
+            OptionRow::DeleteOrphans => "Delete files missing from the archive",
+            OptionRow::LowSpace => "Low-space mode (non-atomic)",
+            OptionRow::Dht => "Enable DHT",
+            OptionRow::Lsd => "Enable local peer discovery",
+            OptionRow::Peers => "Peers (host:port, space-separated)",
+        }
+    }
+
+    /// Checkbox rows toggle with Space; the peers row takes text input.
+    pub fn is_checkbox(self) -> bool {
+        !matches!(self, OptionRow::Peers)
+    }
+}
+
+/// Confirmation dialogs; while one is open it intercepts every key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Confirm {
+    /// Low-space mode is non-atomic; the user must acknowledge the risk.
+    LowSpaceRisk,
+    /// Install over a non-empty target directory.
+    InstallReplace,
+    /// Delete local files absent from the new archive.
+    Deletion { count: usize },
+    /// Remove deferred-cleanup items.
+    Cleanup { count: usize },
+}
+
+/// Result of checking the install target directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetState {
+    /// Directory does not exist (fresh install).
+    Missing,
+    /// Directory exists and is empty.
+    Empty,
+    /// Directory exists and is not empty.
+    NonEmpty,
+    /// Path exists but is not a directory.
+    NotADirectory,
+    /// The check failed.
+    Error(String),
+}
+
+/// Snapshot of the whole form, built by the model when it asks the front-end
+/// to plan or run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunRequest {
+    pub action: Action,
+    pub source_mode: SourceMode,
+    pub source: String,
+    pub target: PathBuf,
+    pub prefix: Option<String>,
+    pub force_reinstall: bool,
+    pub manifest: bool,
+    pub delete_orphans: bool,
+    /// Low-space mode already confirmed through the risk dialog.
+    pub low_space: bool,
+    /// Set once the user confirmed the deletion dialog on the plan screen.
+    pub confirm_delete: bool,
+    /// Local files the user chose to keep instead of deleting.
+    pub keep_files: BTreeSet<PathBuf>,
+    pub dht: bool,
+    pub lsd: bool,
+    pub peers: Vec<String>,
+}
+
+/// Work the model asks the front-end to perform. The model itself never does
+/// I/O.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    /// Leave the TUI.
+    Quit,
+    /// Load the deferred-cleanup registry for the cleanup screen.
+    LoadCleanup,
+    /// Plan the update/install described by the request.
+    Plan(RunRequest),
+    /// Check the install target directory before planning.
+    TargetCheck { target: PathBuf },
+    /// Run the update/install described by the request (after plan and
+    /// deletion confirmation).
+    Run(RunRequest),
+    /// Remove the deferred-cleanup items now.
+    CleanupNow,
+    /// Delete the temporary work data of the finished run now.
+    CleanWorkNow,
+    /// Keep the temporary work data of the finished run for later cleanup.
+    DeferWork,
+}
+
+/// Result of the plan phase, ready for review on the plan screen.
+#[derive(Debug, Clone)]
+pub enum PlanOutcome {
+    /// Selective ZIP plan.
+    Selective { plan: PlanSummary },
+    /// Full clean reinstall (7z/RAR or forced).
+    Reinstall {
+        plan: PlanSummary,
+        format: String,
+        reason: String,
+    },
+    /// Non-ZIP archive in a torrent: the exact list needs the archive itself,
+    /// so only a notice is shown.
+    TorrentNonZip { message: String },
+}
+
+impl PlanOutcome {
+    pub fn plan(&self) -> Option<&PlanSummary> {
+        match self {
+            PlanOutcome::Selective { plan } | PlanOutcome::Reinstall { plan, .. } => Some(plan),
+            PlanOutcome::TorrentNonZip { .. } => None,
+        }
+    }
+
+    pub fn change_count(&self) -> usize {
+        self.plan().map(|p| p.changed.len()).unwrap_or(0)
+    }
+
+    pub fn delete_count(&self) -> usize {
+        self.plan().map(|p| p.delete_files.len()).unwrap_or(0)
+    }
+
+    pub fn is_reinstall(&self) -> bool {
+        matches!(self, PlanOutcome::Reinstall { .. })
+    }
+}
+
+/// Result of the run phase, ready for the result screen.
+#[derive(Debug, Clone)]
+pub enum RunOutcome {
+    Selective(UpdateReport),
+    Reinstall(ReinstallReport),
+}
+
+/// Phase of a background worker shown on the working screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkPhase {
+    /// Planning (parsing, diffing, torrent metadata).
+    #[default]
+    Planning,
+    /// Applying changes.
+    Running,
+}
+
+/// State of the working screen: progress counters plus a bounded event log.
+#[derive(Debug, Clone, Default)]
+pub struct WorkingState {
+    pub phase: WorkPhase,
+    /// Recent log lines, oldest first (bounded).
+    pub log: VecDeque<String>,
+    /// One-line status (torrent metadata, reinstall download, ...).
+    pub status_line: Option<String>,
+    pub file_index: usize,
+    pub file_total: usize,
+    pub current_file: Option<String>,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+}
+
+impl WorkingState {
+    const LOG_LIMIT: usize = 200;
+
+    fn push_log(&mut self, line: impl Into<String>) {
+        self.log.push_back(line.into());
+        if self.log.len() > Self::LOG_LIMIT {
+            self.log.pop_front();
+        }
+    }
+
+    fn reset(&mut self, phase: WorkPhase) {
+        *self = Self {
+            phase,
+            ..Default::default()
+        };
+    }
+}
+
+/// Sections of the plan screen list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanSection {
+    /// Changed/new files (informational).
+    Changes,
+    /// Local files absent from the archive (keep-selection applies).
+    Deletions,
+}
+
+/// Review state of the plan screen.
+#[derive(Debug, Clone)]
+pub struct PlanView {
+    pub outcome: PlanOutcome,
+    pub scroll: usize,
+    pub section: PlanSection,
+    pub selection: usize,
+}
+
+/// Final result screen content.
+#[derive(Debug, Clone)]
+pub struct ResultView {
+    pub title: String,
+    pub lines: Vec<String>,
+}
+
+/// Main-menu entries, in order.
+pub const MENU_ITEMS: [&str; 5] = ["Update", "Install", "Cleanup", "Help", "Quit"];
+
+pub struct Model {
+    screen: Screen,
+    main_selection: usize,
+    action: Option<Action>,
+    source_mode: SourceMode,
+    source: TextInput,
+    target: TextInput,
+    prefix: TextInput,
+    options: OptionsState,
+    options_selection: usize,
+    peers_input: TextInput,
+    confirm: Option<Confirm>,
+    error: Option<String>,
+    status: Option<String>,
+    working: WorkingState,
+    plan: Option<PlanView>,
+    keep: BTreeSet<PathBuf>,
+    cleanup: Vec<PathBuf>,
+    result: Option<ResultView>,
+    /// Whether the current/last run produced temporary work data (torrent
+    /// downloads) that the completion prompt can clean now or defer.
+    work_data: bool,
+    completion_prompt: bool,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Model {
+    pub fn new() -> Self {
+        Self {
+            screen: Screen::Main,
+            main_selection: 0,
+            action: None,
+            source_mode: SourceMode::Archive,
+            source: TextInput::new(),
+            target: TextInput::new(),
+            prefix: TextInput::new(),
+            options: OptionsState {
+                delete_orphans: true,
+                ..Default::default()
+            },
+            options_selection: 0,
+            peers_input: TextInput::new(),
+            confirm: None,
+            error: None,
+            status: None,
+            working: WorkingState::default(),
+            plan: None,
+            keep: BTreeSet::new(),
+            cleanup: Vec::new(),
+            result: None,
+            work_data: false,
+            completion_prompt: false,
+        }
+    }
+
+    pub fn screen(&self) -> Screen {
+        self.screen
+    }
+
+    pub fn main_selection(&self) -> usize {
+        self.main_selection
+    }
+
+    pub fn action(&self) -> Option<Action> {
+        self.action
+    }
+
+    pub fn source_mode(&self) -> SourceMode {
+        self.source_mode
+    }
+
+    pub fn source_text(&self) -> String {
+        self.source.text()
+    }
+
+    pub fn target_text(&self) -> String {
+        self.target.text()
+    }
+
+    pub fn prefix_text(&self) -> String {
+        self.prefix.text()
+    }
+
+    /// Transient status hint (e.g. rejected empty input).
+    pub fn status(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+
+    pub fn options(&self) -> &OptionsState {
+        &self.options
+    }
+
+    pub fn options_selection(&self) -> usize {
+        self.options_selection
+    }
+
+    /// Open confirmation dialog, if any (intercepts all keys while open).
+    pub fn confirm(&self) -> Option<&Confirm> {
+        self.confirm.as_ref()
+    }
+
+    pub fn working(&self) -> &WorkingState {
+        &self.working
+    }
+
+    pub fn plan_view(&self) -> Option<&PlanView> {
+        self.plan.as_ref()
+    }
+
+    pub fn result(&self) -> Option<&ResultView> {
+        self.result.as_ref()
+    }
+
+    pub fn error_text(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Local files the user chose to keep on the plan screen.
+    pub fn keep_selection(&self) -> &BTreeSet<PathBuf> {
+        &self.keep
+    }
+
+    /// Enable/disable the post-run completion prompt (from settings).
+    pub fn set_completion_prompt(&mut self, enabled: bool) {
+        self.completion_prompt = enabled;
+    }
+
+    /// Deferred-cleanup items loaded from the registry.
+    pub fn cleanup_items(&self) -> &[PathBuf] {
+        &self.cleanup
+    }
+
+    /// Feed the deferred-cleanup registry contents.
+    pub fn apply_cleanup_list(&mut self, items: Vec<PathBuf>) {
+        self.cleanup = items;
+    }
+
+    /// Report the outcome of removing deferred-cleanup items.
+    pub fn apply_cleanup_done(&mut self, report: CleanupReport) {
+        self.cleanup.clear();
+        self.status = Some(format!(
+            "Cleaned {} bytes from {} deferred item(s).",
+            report.bytes_freed,
+            report.removed_items.len()
+        ));
+        self.screen = Screen::Main;
+    }
+
+    /// Handle one keyboard event; returns a command for the front-end when
+    /// the transition requires I/O or exiting.
+    pub fn handle_key(&mut self, key: KeyEvent) -> Option<Command> {
+        if self.confirm.is_some() {
+            return self.confirm_key(key);
+        }
+        match self.screen {
+            Screen::Main => self.main_key(key),
+            Screen::Source => self.source_key(key),
+            Screen::Target => self.target_key(key),
+            Screen::Prefix => self.prefix_key(key),
+            Screen::Options => self.options_key(key),
+            Screen::Working => self.working_key(key),
+            Screen::Plan => self.plan_key(key),
+            Screen::Cleanup => self.cleanup_key(key),
+            Screen::Result if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) => {
+                self.dismiss_result();
+                None
+            }
+            Screen::CompletionPrompt => self.completion_prompt_key(key),
+            Screen::Help if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) => {
+                self.screen = Screen::Main;
+                None
+            }
+            Screen::Error if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) => {
+                self.error = None;
+                self.finish_flow();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// The run cannot be cancelled mid-flight; acknowledge the key with a
+    /// hint instead of leaving the screen.
+    fn working_key(&mut self, key: KeyEvent) -> Option<Command> {
+        if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+            self.status = Some("Operation in progress; please wait...".into());
+        }
+        None
+    }
+
+    fn plan_key(&mut self, key: KeyEvent) -> Option<Command> {
+        match key.code {
+            KeyCode::Esc => {
+                self.screen = Screen::Options;
+                None
+            }
+            KeyCode::Tab => {
+                if let Some(view) = &mut self.plan {
+                    view.section = match view.section {
+                        PlanSection::Changes => PlanSection::Deletions,
+                        PlanSection::Deletions => PlanSection::Changes,
+                    };
+                    view.selection = 0;
+                }
+                None
+            }
+            KeyCode::Up => {
+                if let Some(view) = &mut self.plan {
+                    view.selection = view.selection.saturating_sub(1);
+                }
+                None
+            }
+            KeyCode::Down => {
+                let len = match &self.plan {
+                    Some(view) => match view.section {
+                        PlanSection::Changes => view.outcome.change_count(),
+                        PlanSection::Deletions => view.outcome.delete_count(),
+                    },
+                    None => 0,
+                };
+                if let Some(view) = &mut self.plan {
+                    view.selection = (view.selection + 1).min(len.saturating_sub(1));
+                }
+                None
+            }
+            KeyCode::Char(' ') => {
+                self.toggle_keep_selected();
+                None
+            }
+            KeyCode::PageDown => {
+                if let Some(view) = &mut self.plan {
+                    view.scroll += 1;
+                }
+                None
+            }
+            KeyCode::PageUp => {
+                if let Some(view) = &mut self.plan {
+                    view.scroll = view.scroll.saturating_sub(1);
+                }
+                None
+            }
+            KeyCode::Enter => self.start_run_or_confirm_deletion(),
+            _ => None,
+        }
+    }
+
+    /// Keep/delete toggle for the deletion row under the cursor.
+    fn toggle_keep_selected(&mut self) {
+        let Some(view) = &self.plan else { return };
+        if view.section != PlanSection::Deletions {
+            return;
+        }
+        let Some(path) = view
+            .outcome
+            .plan()
+            .and_then(|plan| plan.delete_files.get(view.selection))
+        else {
+            return;
+        };
+        if !self.keep.remove(path) {
+            self.keep.insert(path.clone());
+        }
+    }
+
+    fn start_run_or_confirm_deletion(&mut self) -> Option<Command> {
+        let pending = self.pending_deletions();
+        if pending > 0 {
+            self.confirm = Some(Confirm::Deletion { count: pending });
+            None
+        } else {
+            self.begin_run(false)
+        }
+    }
+
+    /// Deletions not covered by the keep selection.
+    fn pending_deletions(&self) -> usize {
+        self.plan
+            .as_ref()
+            .and_then(|view| view.outcome.plan())
+            .map(|plan| {
+                plan.delete_files
+                    .iter()
+                    .filter(|file| !self.keep.contains(*file))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    fn begin_run(&mut self, confirm_delete: bool) -> Option<Command> {
+        self.working.reset(WorkPhase::Running);
+        self.screen = Screen::Working;
+        Some(Command::Run(self.build_run_request(confirm_delete)))
+    }
+
+    fn completion_prompt_key(&mut self, key: KeyEvent) -> Option<Command> {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') => Some(Command::CleanWorkNow),
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => Some(Command::DeferWork),
+            _ => None,
+        }
+    }
+
+    fn cleanup_key(&mut self, key: KeyEvent) -> Option<Command> {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.screen = Screen::Main;
+                None
+            }
+            KeyCode::Enter if self.cleanup.is_empty() => {
+                self.status = Some("No deferred cleanup data.".into());
+                None
+            }
+            KeyCode::Enter => {
+                let count = self.cleanup.len();
+                self.confirm = Some(Confirm::Cleanup { count });
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn dismiss_result(&mut self) {
+        self.result = None;
+        if self.completion_prompt && self.work_data {
+            self.screen = Screen::CompletionPrompt;
+        } else {
+            self.finish_flow();
+        }
+    }
+
+    fn finish_flow(&mut self) {
+        self.plan = None;
+        self.keep.clear();
+        self.working.reset(WorkPhase::Planning);
+        self.work_data = false;
+        self.screen = Screen::Main;
+    }
+
+    /// Report the outcome of cleaning/deferring the run's work data.
+    pub fn apply_work_done(&mut self, status: String) {
+        self.status = Some(status);
+        self.finish_flow();
+    }
+
+    fn confirm_key(&mut self, key: KeyEvent) -> Option<Command> {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') => self.resolve_confirm(true),
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Enter => {
+                self.resolve_confirm(false)
+            }
+            _ => None,
+        }
+    }
+
+    /// Apply the user's answer to the open dialog. `yes` enables the
+    /// confirmed action; anything else cancels it.
+    fn resolve_confirm(&mut self, yes: bool) -> Option<Command> {
+        match self.confirm.take()? {
+            Confirm::LowSpaceRisk => {
+                if yes {
+                    self.options.low_space = true;
+                }
+                None
+            }
+            Confirm::InstallReplace => {
+                if yes {
+                    self.begin_plan()
+                } else {
+                    None
+                }
+            }
+            Confirm::Deletion { .. } => {
+                if yes {
+                    self.working.reset(WorkPhase::Running);
+                    self.screen = Screen::Working;
+                    Some(Command::Run(self.build_run_request(true)))
+                } else {
+                    None
+                }
+            }
+            Confirm::Cleanup { .. } => {
+                if yes {
+                    Some(Command::CleanupNow)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Feed the result of an install target-directory check.
+    pub fn apply_target_check(&mut self, state: TargetState) -> Option<Command> {
+        match state {
+            TargetState::Missing | TargetState::Empty => self.begin_plan(),
+            TargetState::NonEmpty => {
+                self.confirm = Some(Confirm::InstallReplace);
+                None
+            }
+            TargetState::NotADirectory => {
+                self.fail("Target path exists but is not a directory".into());
+                None
+            }
+            TargetState::Error(message) => {
+                self.fail(message);
+                None
+            }
+        }
+    }
+
+    fn begin_plan(&mut self) -> Option<Command> {
+        self.working.reset(WorkPhase::Planning);
+        self.screen = Screen::Working;
+        Some(Command::Plan(self.build_run_request(false)))
+    }
+
+    /// Apply one progress event from a plan/run worker to the working state.
+    pub fn apply_event(&mut self, event: &UpdateEvent) {
+        match event {
+            UpdateEvent::ParsingArchive => {
+                self.working.push_log("Reading archive tail / central directory...");
+            }
+            UpdateEvent::TorrentMetadata {
+                archive_size,
+                piece_length,
+                pieces_total,
+            } => {
+                let line = format!(
+                    "Torrent: archive {}, {} pieces x {} ({} total)",
+                    human(*archive_size),
+                    pieces_total,
+                    human(*piece_length),
+                    human(piece_length * (*pieces_total as u64))
+                );
+                self.working.status_line = Some(line.clone());
+                self.working.push_log(line);
+            }
+            UpdateEvent::Plan(plan) => {
+                self.working.push_log(format!(
+                    "Plan ready: {} new, {} modified, {} deleted, {} unchanged",
+                    plan.new_files(),
+                    plan.modified_files(),
+                    plan.delete_files.len(),
+                    plan.unchanged_count
+                ));
+            }
+            UpdateEvent::DeletionWarning { files } => {
+                self.working.push_log(format!(
+                    "Warning: {} local file(s) absent from the archive will be deleted unless kept",
+                    files.len()
+                ));
+            }
+            UpdateEvent::FileStarted {
+                index,
+                total,
+                path,
+                ..
+            } => {
+                self.working.file_index = index + 1;
+                self.working.file_total = *total;
+                self.working.current_file = Some(path.display().to_string());
+            }
+            UpdateEvent::FileFinished {
+                path,
+                uncompressed_size,
+                ..
+            } => {
+                self.working.bytes_done += uncompressed_size;
+                self.working
+                    .push_log(format!("ok {} ({})", path.display(), human(*uncompressed_size)));
+            }
+            UpdateEvent::FileDeleted { path } => {
+                self.working.push_log(format!("deleted {}", path.display()));
+            }
+            UpdateEvent::FileKept { path } => {
+                self.working.push_log(format!("kept {}", path.display()));
+            }
+            UpdateEvent::ReinstallDownload {
+                archive_size,
+                format,
+            } => {
+                let line = format!(
+                    "{format} archive: downloading the full archive ({}) for a clean reinstall",
+                    human(*archive_size)
+                );
+                self.working.status_line = Some(line.clone());
+                self.working.push_log(line);
+            }
+            UpdateEvent::ReinstallPlanned { format, reason, .. } => {
+                self.working.push_log(format!("Full reinstall ({format}): {reason}"));
+            }
+            UpdateEvent::ExtractStarted {
+                total_entries,
+                total_bytes,
+            } => {
+                self.working.bytes_total = *total_bytes;
+                self.working.push_log(format!(
+                    "Extracting full archive into staging ({total_entries} entries, {})...",
+                    human(*total_bytes)
+                ));
+            }
+            UpdateEvent::ReinstallComplete {
+                extracted_entries,
+                total_bytes,
+            } => {
+                self.working.bytes_done = *total_bytes;
+                self.working.push_log(format!(
+                    "Extracted {extracted_entries} entries ({}) and swapped them into place",
+                    human(*total_bytes)
+                ));
+            }
+            UpdateEvent::Complete(report) => {
+                self.working.push_log(format!(
+                    "Done: {} file(s) written ({}), {} deleted",
+                    report.files_written,
+                    human(report.bytes_written),
+                    report.files_deleted
+                ));
+            }
+        }
+    }
+
+    /// Feed the result of the plan phase.
+    pub fn apply_plan_result(&mut self, result: Result<PlanOutcome, String>) {
+        match result {
+            Ok(outcome) => {
+                self.plan = Some(PlanView {
+                    outcome,
+                    scroll: 0,
+                    section: PlanSection::Changes,
+                    selection: 0,
+                });
+                self.keep.clear();
+                self.screen = Screen::Plan;
+            }
+            Err(message) => self.fail(message),
+        }
+    }
+
+    /// Feed the result of the run phase.
+    pub fn apply_run_result(&mut self, result: Result<RunOutcome, String>) {
+        match result {
+            Ok(RunOutcome::Selective(report)) => {
+                self.result = Some(selective_result_view(&report));
+                self.screen = Screen::Result;
+            }
+            Ok(RunOutcome::Reinstall(report)) => {
+                self.result = Some(reinstall_result_view(&report));
+                self.screen = Screen::Result;
+            }
+            Err(message) => self.fail(message),
+        }
+    }
+
+    fn fail(&mut self, message: String) {
+        self.error = Some(message);
+        self.screen = Screen::Error;
+        self.confirm = None;
+    }
+
+    /// Handle one mouse event (hit regions come from the shared layout).
+    pub fn handle_mouse(&mut self, mouse: &MouseEvent) -> Option<Command> {
+        if self.confirm.is_some() {
+            return None;
+        }
+        match self.screen {
+            Screen::Plan => match mouse.kind {
+                MouseEventKind::ScrollDown => {
+                    if let Some(view) = &mut self.plan {
+                        view.scroll += 1;
+                    }
+                    None
+                }
+                MouseEventKind::ScrollUp => {
+                    if let Some(view) = &mut self.plan {
+                        view.scroll = view.scroll.saturating_sub(1);
+                    }
+                    None
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn source_key(&mut self, key: KeyEvent) -> Option<Command> {
+        match key.code {
+            KeyCode::Esc => {
+                self.screen = Screen::Main;
+                self.status = None;
+                None
+            }
+            KeyCode::Tab => {
+                self.source_mode = match self.source_mode {
+                    SourceMode::Archive => SourceMode::Torrent,
+                    SourceMode::Torrent => SourceMode::Archive,
+                };
+                None
+            }
+            KeyCode::Enter if self.source.is_empty() => {
+                self.status = Some("Source path is required".into());
+                None
+            }
+            KeyCode::Enter => {
+                self.screen = Screen::Target;
+                self.status = None;
+                None
+            }
+            _ => {
+                self.status = None;
+                apply_text_key(&mut self.source, key);
+                None
+            }
+        }
+    }
+
+    fn target_key(&mut self, key: KeyEvent) -> Option<Command> {
+        match key.code {
+            KeyCode::Esc => {
+                self.screen = Screen::Source;
+                self.status = None;
+                None
+            }
+            KeyCode::Enter if self.target.is_empty() => {
+                self.status = Some("Target directory is required".into());
+                None
+            }
+            KeyCode::Enter => {
+                self.screen = Screen::Prefix;
+                self.status = None;
+                None
+            }
+            _ => {
+                self.status = None;
+                apply_text_key(&mut self.target, key);
+                None
+            }
+        }
+    }
+
+    fn prefix_key(&mut self, key: KeyEvent) -> Option<Command> {
+        match key.code {
+            KeyCode::Esc => {
+                self.screen = Screen::Target;
+                self.status = None;
+                None
+            }
+            KeyCode::Enter => {
+                self.screen = Screen::Options;
+                self.status = None;
+                None
+            }
+            _ => {
+                self.status = None;
+                apply_text_key(&mut self.prefix, key);
+                None
+            }
+        }
+    }
+
+    /// Option rows visible for the current source mode, in display order.
+    pub fn option_rows(&self) -> &[OptionRow] {
+        if self.source_mode == SourceMode::Torrent {
+            &OPTION_ROWS_TORRENT
+        } else {
+            &OPTION_ROWS_ARCHIVE
+        }
+    }
+
+    /// Current peer-list input text (whitespace-separated `host:port`).
+    pub fn peers_text(&self) -> String {
+        self.peers_input.text()
+    }
+
+    fn options_key(&mut self, key: KeyEvent) -> Option<Command> {
+        let rows = self.option_rows();
+        let row = rows.get(self.options_selection).copied();
+        let on_peers_row = row == Some(OptionRow::Peers);
+        match key.code {
+            KeyCode::Esc => {
+                self.screen = Screen::Prefix;
+                None
+            }
+            KeyCode::Up => {
+                self.options_selection = self.options_selection.saturating_sub(1);
+                None
+            }
+            KeyCode::Down => {
+                self.options_selection = (self.options_selection + 1).min(rows.len() - 1);
+                None
+            }
+            KeyCode::Enter => self.start_plan_or_check(),
+            KeyCode::Char(' ') if !on_peers_row => {
+                if let Some(row) = row {
+                    self.toggle_option(row);
+                }
+                None
+            }
+            KeyCode::Char('k') if !on_peers_row => {
+                self.options_selection = self.options_selection.saturating_sub(1);
+                None
+            }
+            KeyCode::Char('j') if !on_peers_row => {
+                self.options_selection = (self.options_selection + 1).min(rows.len() - 1);
+                None
+            }
+            code if on_peers_row => {
+                // Peers row: every remaining key edits the peer list.
+                apply_text_key(&mut self.peers_input, KeyEvent::new(code, key.modifiers));
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn toggle_option(&mut self, row: OptionRow) {
+        match row {
+            OptionRow::ForceReinstall => {
+                self.options.force_reinstall = !self.options.force_reinstall
+            }
+            OptionRow::Manifest => self.options.manifest = !self.options.manifest,
+            OptionRow::DeleteOrphans => {
+                self.options.delete_orphans = !self.options.delete_orphans
+            }
+            OptionRow::LowSpace => {
+                if self.options.low_space {
+                    self.options.low_space = false;
+                } else {
+                    // Enabling requires acknowledging the non-atomic risk.
+                    self.confirm = Some(Confirm::LowSpaceRisk);
+                }
+            }
+            OptionRow::Dht if self.source_mode == SourceMode::Torrent => {
+                self.options.dht = !self.options.dht
+            }
+            OptionRow::Lsd if self.source_mode == SourceMode::Torrent => {
+                self.options.lsd = !self.options.lsd
+            }
+            OptionRow::Dht | OptionRow::Lsd | OptionRow::Peers => {}
+        }
+    }
+
+    fn start_plan_or_check(&mut self) -> Option<Command> {
+        self.work_data = self.source_mode == SourceMode::Torrent;
+        if self.action == Some(Action::Install) {
+            let req = self.build_run_request(false);
+            Some(Command::TargetCheck { target: req.target })
+        } else {
+            self.begin_plan()
+        }
+    }
+
+    fn build_run_request(&self, confirm_delete: bool) -> RunRequest {
+        let prefix = self.prefix.text();
+        RunRequest {
+            action: self.action.unwrap_or(Action::Update),
+            source_mode: self.source_mode,
+            source: self.source.text(),
+            target: PathBuf::from(self.target.text()),
+            prefix: if prefix.is_empty() { None } else { Some(prefix) },
+            force_reinstall: self.options.force_reinstall,
+            manifest: self.options.manifest,
+            delete_orphans: self.options.delete_orphans,
+            low_space: self.options.low_space,
+            confirm_delete,
+            keep_files: self.keep.clone(),
+            dht: self.options.dht,
+            lsd: self.options.lsd,
+            peers: self
+                .peers_input
+                .text()
+                .split_whitespace()
+                .map(str::to_string)
+                .collect(),
+        }
+    }
+
+    fn reset_form(&mut self) {
+        self.source_mode = SourceMode::Archive;
+        self.source = TextInput::new();
+        self.target = TextInput::new();
+        self.prefix = TextInput::new();
+        self.options = OptionsState {
+            delete_orphans: true,
+            ..Default::default()
+        };
+        self.options_selection = 0;
+        self.peers_input = TextInput::new();
+        self.confirm = None;
+        self.status = None;
+    }
+
+    fn main_key(&mut self, key: KeyEvent) -> Option<Command> {
+        match key.code {
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.main_selection = (self.main_selection + 1) % MENU_ITEMS.len();
+                None
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.main_selection = if self.main_selection == 0 {
+                    MENU_ITEMS.len() - 1
+                } else {
+                    self.main_selection - 1
+                };
+                None
+            }
+            KeyCode::Char('q') => Some(Command::Quit),
+            KeyCode::Enter => self.activate_main(),
+            _ => None,
+        }
+    }
+
+    fn activate_main(&mut self) -> Option<Command> {
+        match self.main_selection {
+            0 | 1 => {
+                self.action = Some(if self.main_selection == 0 {
+                    Action::Update
+                } else {
+                    Action::Install
+                });
+                self.reset_form();
+                self.screen = Screen::Source;
+                None
+            }
+            2 => {
+                self.screen = Screen::Cleanup;
+                Some(Command::LoadCleanup)
+            }
+            3 => {
+                self.screen = Screen::Help;
+                None
+            }
+            _ => Some(Command::Quit),
+        }
+    }
+}
+
+/// Single-line text input with a cursor, safe for multi-byte Unicode
+/// (characters are stored as `char`s).
+#[derive(Debug, Clone, Default)]
+struct TextInput {
+    chars: Vec<char>,
+    cursor: usize,
+}
+
+/// Apply a text-editing key to `input`; navigation keys (Esc/Enter/Tab) are
+/// handled by the caller before this runs. Ctrl/Alt-modified characters are
+/// ignored so shortcuts never leak into text.
+fn apply_text_key(input: &mut TextInput, key: KeyEvent) {
+    match key.code {
+        KeyCode::Char(ch)
+            if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            input.insert(ch)
+        }
+        KeyCode::Backspace => input.backspace(),
+        KeyCode::Delete => input.delete(),
+        KeyCode::Left => input.left(),
+        KeyCode::Right => input.right(),
+        KeyCode::Home => input.home(),
+        KeyCode::End => input.end(),
+        _ => {}
+    }
+}
+
+fn selective_result_view(report: &UpdateReport) -> ResultView {
+    let mut lines = vec![format!(
+        "Done: {} file(s) written ({}), {} deleted",
+        report.files_written,
+        human(report.bytes_written),
+        report.files_deleted
+    )];
+    if !report.files_kept.is_empty() {
+        lines.push(format!(
+            "Kept {} file(s) for the user",
+            report.files_kept.len()
+        ));
+    }
+    if let Some(t) = &report.torrent {
+        let payload = t.payload_downloaded.max(0) as u64;
+        let saved_pct = if t.archive_size > 0 {
+            (100.0 * (1.0 - payload as f64 / t.archive_size as f64)).max(0.0)
+        } else {
+            0.0
+        };
+        lines.push(format!(
+            "Torrent transfer: {}/{} pieces requested ({} on the wire), payload downloaded {}, \
+             uploaded {}; archive {} -> saved {:.1}%",
+            t.pieces_requested,
+            t.pieces_total,
+            human(t.requested_piece_bytes),
+            human(payload),
+            human(t.payload_uploaded.max(0) as u64),
+            human(t.archive_size),
+            saved_pct
+        ));
+    }
+    let acct = report.plan.disk_accounting;
+    lines.push(format!(
+        "Net disk change {} (temporary peak {})",
+        human_signed(acct.net_change_bytes),
+        human(acct.temporary_peak_bytes)
+    ));
+    ResultView {
+        title: "Update complete".into(),
+        lines,
+    }
+}
+
+fn reinstall_result_view(report: &ReinstallReport) -> ResultView {
+    let mut lines = vec![format!(
+        "Extracted {} entries ({}) and swapped them into place",
+        report.extracted_entries,
+        human(report.extracted_bytes)
+    )];
+    if !report.files_kept.is_empty() {
+        lines.push(format!(
+            "Kept {} file(s) for the user",
+            report.files_kept.len()
+        ));
+    }
+    ResultView {
+        title: "Reinstall complete".into(),
+        lines,
+    }
+}
+
+impl TextInput {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn insert(&mut self, ch: char) {
+        self.chars.insert(self.cursor, ch);
+        self.cursor += 1;
+    }
+
+    fn backspace(&mut self) {
+        if self.cursor > 0 {
+            self.cursor -= 1;
+            self.chars.remove(self.cursor);
+        }
+    }
+
+    fn delete(&mut self) {
+        if self.cursor < self.chars.len() {
+            self.chars.remove(self.cursor);
+        }
+    }
+
+    fn left(&mut self) {
+        self.cursor = self.cursor.saturating_sub(1);
+    }
+
+    fn right(&mut self) {
+        self.cursor = (self.cursor + 1).min(self.chars.len());
+    }
+
+    fn home(&mut self) {
+        self.cursor = 0;
+    }
+
+    fn end(&mut self) {
+        self.cursor = self.chars.len();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.chars.is_empty()
+    }
+
+    fn text(&self) -> String {
+        self.chars.iter().collect()
+    }
+}

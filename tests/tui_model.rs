@@ -1,0 +1,755 @@
+//! Headless state-transition tests for the TUI state model (SPEC C6 / T5).
+//!
+//! The model is fed crossterm events and core `UpdateEvent`s without a real
+//! terminal; these tests assert screen transitions, selections, and the
+//! commands the model asks the front-end to execute.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use gameup::lifecycle::CleanupReport;
+use std::path::Path;
+use gameup::diff::ChangeReason;
+use gameup::disk::DiskAccounting;
+use gameup::reinstall::{ArchiveFormat, ReinstallPlan, ReinstallReport};
+use gameup::tui::model::{
+    Action, Command, Confirm, Model, PlanOutcome, PlanSection, RunOutcome, Screen, SourceMode,
+    TargetState, WorkPhase,
+};
+use gameup::updater::{PlanSummary, PlannedChange, UpdateEvent, UpdateReport};
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn mouse(kind: MouseEventKind) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn type_text(model: &mut Model, text: &str) {
+    for ch in text.chars() {
+        model.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+}
+
+#[test]
+fn main_menu_moves_selection_and_quit_key_exits() {
+    let mut model = Model::new();
+    assert_eq!(model.screen(), Screen::Main);
+    assert_eq!(model.main_selection(), 0);
+
+    assert_eq!(model.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(model.main_selection(), 1);
+    model.handle_key(key(KeyCode::Down));
+    assert_eq!(model.main_selection(), 2);
+    model.handle_key(key(KeyCode::Up));
+    assert_eq!(model.main_selection(), 1);
+
+    // j/k are keyboard equivalents of Down/Up.
+    model.handle_key(key(KeyCode::Char('j')));
+    assert_eq!(model.main_selection(), 2);
+    model.handle_key(key(KeyCode::Char('k')));
+    assert_eq!(model.main_selection(), 1);
+
+    // On Main, 'q' quits.
+    model.handle_key(key(KeyCode::Up));
+    assert_eq!(model.main_selection(), 0);
+    assert_eq!(model.handle_key(key(KeyCode::Char('q'))), Some(Command::Quit));
+}
+
+#[test]
+fn menu_items_open_their_screens() {
+    let mut model = Model::new();
+
+    // Update (item 0) opens the source form with action Update.
+    model.handle_key(key(KeyCode::Enter));
+    assert_eq!(model.screen(), Screen::Source);
+    assert_eq!(model.action(), Some(Action::Update));
+    // Esc returns to Main keeping the menu selection.
+    model.handle_key(key(KeyCode::Esc));
+    assert_eq!(model.screen(), Screen::Main);
+    assert_eq!(model.main_selection(), 0);
+
+    // Install (item 1) opens the source form with action Install.
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Enter));
+    assert_eq!(model.screen(), Screen::Source);
+    assert_eq!(model.action(), Some(Action::Install));
+    model.handle_key(key(KeyCode::Esc));
+
+    // Cleanup (item 2) opens the cleanup screen and asks the front-end to
+    // load the deferred-cleanup registry.
+    model.handle_key(key(KeyCode::Down));
+    assert_eq!(model.handle_key(key(KeyCode::Enter)), Some(Command::LoadCleanup));
+    assert_eq!(model.screen(), Screen::Cleanup);
+    model.handle_key(key(KeyCode::Esc));
+    assert_eq!(model.screen(), Screen::Main);
+
+    // Help (item 3) opens the help screen.
+    model.handle_key(key(KeyCode::Down));
+    assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(model.screen(), Screen::Help);
+    model.handle_key(key(KeyCode::Esc));
+    assert_eq!(model.screen(), Screen::Main);
+
+    // Quit (item 4) emits the Quit command.
+    model.handle_key(key(KeyCode::Down));
+    assert_eq!(model.handle_key(key(KeyCode::Enter)), Some(Command::Quit));
+}
+
+#[test]
+fn source_screen_switches_mode_and_types_path() {
+    let mut model = Model::new();
+    model.handle_key(key(KeyCode::Enter)); // Update -> Source
+    assert_eq!(model.screen(), Screen::Source);
+    assert_eq!(model.source_mode(), SourceMode::Archive);
+
+    // Tab switches between local archive and torrent sources.
+    model.handle_key(key(KeyCode::Tab));
+    assert_eq!(model.source_mode(), SourceMode::Torrent);
+    model.handle_key(key(KeyCode::Tab));
+    assert_eq!(model.source_mode(), SourceMode::Archive);
+
+    // Typing fills the input; Backspace deletes the previous character.
+    type_text(&mut model, "game.zi");
+    assert_eq!(model.source_text(), "game.zi");
+    model.handle_key(key(KeyCode::Backspace));
+    assert_eq!(model.source_text(), "game.z");
+    type_text(&mut model, "p");
+    assert_eq!(model.source_text(), "game.zp");
+
+    // Left/Right/Home/End move the cursor inside the input.
+    model.handle_key(key(KeyCode::Left));
+    type_text(&mut model, "i");
+    assert_eq!(model.source_text(), "game.zip");
+    model.handle_key(key(KeyCode::Home));
+    model.handle_key(key(KeyCode::Right));
+    type_text(&mut model, "X");
+    assert_eq!(model.source_text(), "gXame.zip");
+    model.handle_key(key(KeyCode::End));
+    model.handle_key(key(KeyCode::Backspace));
+    assert_eq!(model.source_text(), "gXame.zi");
+
+    // Enter on a non-empty source advances to the target form.
+    model.handle_key(key(KeyCode::Enter));
+    assert_eq!(model.screen(), Screen::Target);
+    assert_eq!(model.target_text(), "");
+}
+
+#[test]
+fn empty_source_is_rejected_with_a_status_hint() {
+    let mut model = Model::new();
+    model.handle_key(key(KeyCode::Enter)); // -> Source
+    assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(model.screen(), Screen::Source, "empty path must not advance");
+    assert!(model.status().is_some());
+
+    // Typing clears the hint; Esc returns to Main.
+    type_text(&mut model, "x");
+    assert!(model.status().is_none());
+    model.handle_key(key(KeyCode::Esc));
+    assert_eq!(model.screen(), Screen::Main);
+}
+
+#[test]
+fn target_and_prefix_forms_advance_and_go_back() {
+    let mut model = Model::new();
+    model.handle_key(key(KeyCode::Enter)); // -> Source
+    type_text(&mut model, "/tmp/game.zip");
+    model.handle_key(key(KeyCode::Enter)); // -> Target
+    assert_eq!(model.screen(), Screen::Target);
+
+    // Empty target is rejected like the empty source.
+    assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(model.screen(), Screen::Target);
+    assert!(model.status().is_some());
+
+    type_text(&mut model, "/tmp/target");
+    model.handle_key(key(KeyCode::Enter)); // -> Prefix
+    assert_eq!(model.screen(), Screen::Prefix);
+
+    // Esc goes back one step, keeping typed text.
+    model.handle_key(key(KeyCode::Esc));
+    assert_eq!(model.screen(), Screen::Target);
+    assert_eq!(model.target_text(), "/tmp/target");
+    model.handle_key(key(KeyCode::Enter)); // -> Prefix again
+    assert_eq!(model.screen(), Screen::Prefix);
+
+    // Prefix is optional: Enter with an empty prefix reaches Options.
+    model.handle_key(key(KeyCode::Enter)); // -> Options
+    assert_eq!(model.screen(), Screen::Options);
+    model.handle_key(key(KeyCode::Esc)); // -> Prefix
+    assert_eq!(model.screen(), Screen::Prefix);
+
+    // A typed prefix is kept.
+    type_text(&mut model, "Game/");
+    assert_eq!(model.prefix_text(), "Game/");
+    model.handle_key(key(KeyCode::Enter)); // -> Options
+    assert_eq!(model.screen(), Screen::Options);
+    model.handle_key(key(KeyCode::Esc)); // -> Prefix
+    assert_eq!(model.prefix_text(), "Game/");
+
+    // Full Esc chain back to Main.
+    model.handle_key(key(KeyCode::Esc)); // -> Target
+    model.handle_key(key(KeyCode::Esc)); // -> Source
+    assert_eq!(model.screen(), Screen::Source);
+    model.handle_key(key(KeyCode::Esc)); // -> Main
+    assert_eq!(model.screen(), Screen::Main);
+}
+
+/// Walk the Update form up to the Options screen.
+fn to_options(model: &mut Model, source: &str, target: &str) {
+    model.handle_key(key(KeyCode::Enter)); // Main -> Source
+    type_text(model, source);
+    model.handle_key(key(KeyCode::Enter)); // -> Target
+    type_text(model, target);
+    model.handle_key(key(KeyCode::Enter)); // -> Prefix
+    model.handle_key(key(KeyCode::Enter)); // -> Options
+    assert_eq!(model.screen(), Screen::Options);
+}
+
+/// Walk the form up to the Options screen in torrent mode, optionally with a
+/// prefix.
+fn to_torrent_options(model: &mut Model, source: &str, target: &str, prefix: &str) {
+    model.handle_key(key(KeyCode::Enter)); // Main -> Source
+    model.handle_key(key(KeyCode::Tab)); // Torrent mode
+    type_text(model, source);
+    model.handle_key(key(KeyCode::Enter)); // -> Target
+    type_text(model, target);
+    model.handle_key(key(KeyCode::Enter)); // -> Prefix
+    type_text(model, prefix);
+    model.handle_key(key(KeyCode::Enter)); // -> Options
+    assert_eq!(model.screen(), Screen::Options);
+}
+
+fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
+    PlanSummary {
+        archive_size: 1000,
+        total_archive_entries: changed + 5,
+        changed: (0..changed)
+            .map(|i| PlannedChange {
+                path: format!("file{i}.txt").into(),
+                archive_name: format!("file{i}.txt"),
+                reason: ChangeReason::Missing,
+                compressed_size: 100,
+                uncompressed_size: 200,
+                old_size: 0,
+                crc32: 0,
+            })
+            .collect(),
+        unchanged_count: 5,
+        skipped_count: 0,
+        delete_files: (0..deletes).map(|i| format!("old{i}.bin").into()).collect(),
+        kept_files: vec![],
+        detected_prefix: None,
+        changed_compressed_bytes: (changed * 100) as u64,
+        changed_uncompressed_bytes: (changed * 200) as u64,
+        required_disk_bytes: (changed * 200) as u64,
+        disk_accounting: DiskAccounting {
+            net_change_bytes: (changed * 200) as i64,
+            temporary_peak_bytes: (changed * 200) as u64,
+            low_space_peak_bytes: 0,
+        },
+        work_disk_bytes: 0,
+        free_disk_bytes: Some(1_000_000),
+        disk_total_bytes: Some(10_000_000),
+    }
+}
+
+#[test]
+fn plan_phase_streams_events_and_reaches_plan_screen() {
+    let mut model = Model::new();
+    to_options(&mut model, "game.zip", "/tmp/target");
+
+    let cmd = model.handle_key(key(KeyCode::Enter));
+    assert!(matches!(cmd, Some(Command::Plan(_))));
+    assert_eq!(model.screen(), Screen::Working);
+    assert_eq!(model.working().phase, WorkPhase::Planning);
+
+    model.apply_event(&UpdateEvent::ParsingArchive);
+    assert!(
+        model.working().log.iter().any(|l| l.contains("central directory")),
+        "planning log should mention the archive parse phase"
+    );
+
+    model.apply_event(&UpdateEvent::TorrentMetadata {
+        archive_size: 1000,
+        piece_length: 256,
+        pieces_total: 4,
+    });
+    assert!(model.working().status_line.is_some());
+
+    model.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(2, 1),
+    }));
+    assert_eq!(model.screen(), Screen::Plan);
+    let view = model.plan_view().expect("plan view");
+    assert_eq!(view.outcome.change_count(), 2);
+    assert_eq!(view.outcome.delete_count(), 1);
+}
+
+#[test]
+fn run_phase_tracks_progress_and_shows_result() {
+    let mut model = Model::new();
+    to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter)); // -> Plan command + Working
+    model.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(2, 0),
+    }));
+    assert_eq!(model.screen(), Screen::Plan);
+
+    // No deletions: Enter starts the run directly.
+    let cmd = model.handle_key(key(KeyCode::Enter));
+    assert!(matches!(cmd, Some(Command::Run(_))));
+    assert_eq!(model.screen(), Screen::Working);
+    assert_eq!(model.working().phase, WorkPhase::Running);
+
+    model.apply_event(&UpdateEvent::FileStarted {
+        index: 0,
+        total: 2,
+        path: "file0.txt".into(),
+        compressed_size: 100,
+        uncompressed_size: 200,
+    });
+    assert_eq!(model.working().file_index, 1);
+    assert_eq!(model.working().file_total, 2);
+    assert_eq!(model.working().current_file.as_deref(), Some("file0.txt"));
+
+    model.apply_event(&UpdateEvent::FileFinished {
+        index: 0,
+        total: 2,
+        path: "file0.txt".into(),
+        uncompressed_size: 200,
+    });
+    assert_eq!(model.working().bytes_done, 200);
+    assert!(model.working().log.iter().any(|l| l.contains("file0.txt")));
+
+    let report = UpdateReport {
+        plan: plan_summary(2, 0),
+        files_written: 2,
+        files_deleted: 0,
+        files_kept: vec![],
+        bytes_written: 400,
+        torrent: None,
+    };
+    model.apply_run_result(Ok(RunOutcome::Selective(report)));
+    assert_eq!(model.screen(), Screen::Result);
+    let result = model.result().expect("result view");
+    assert!(
+        result.lines.iter().any(|l| l.contains("2 file(s) written")),
+        "result should summarize written files: {:?}",
+        result.lines
+    );
+
+    // Dismissing the result returns to Main and clears the flow state.
+    model.handle_key(key(KeyCode::Enter));
+    assert_eq!(model.screen(), Screen::Main);
+    assert!(model.plan_view().is_none());
+    assert!(model.result().is_none());
+}
+
+#[test]
+fn plan_failure_shows_the_error_screen() {
+    let mut model = Model::new();
+    to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter));
+    model.apply_plan_result(Err("archive not found".into()));
+    assert_eq!(model.screen(), Screen::Error);
+    assert_eq!(model.error_text(), Some("archive not found"));
+    model.handle_key(key(KeyCode::Enter));
+    assert_eq!(model.screen(), Screen::Main);
+    assert_eq!(model.error_text(), None);
+}
+
+/// Run a torrent update through plan+run to the result screen.
+fn to_torrent_result(model: &mut Model) {
+    to_torrent_options(model, "game.torrent", "/tmp/target", "");
+    let cmd = model.handle_key(key(KeyCode::Enter)); // -> Plan
+    assert!(matches!(cmd, Some(Command::Plan(_))));
+    model.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(1, 0),
+    }));
+    model.handle_key(key(KeyCode::Enter)); // -> Run
+    model.apply_run_result(Ok(RunOutcome::Selective(UpdateReport {
+        plan: plan_summary(1, 0),
+        files_written: 1,
+        files_deleted: 0,
+        files_kept: vec![],
+        bytes_written: 200,
+        torrent: None,
+    })));
+    assert_eq!(model.screen(), Screen::Result);
+}
+
+#[test]
+fn torrent_run_completion_prompt_offers_clean_now_or_defer() {
+    let mut model = Model::new();
+    model.set_completion_prompt(true);
+    to_torrent_result(&mut model);
+
+    // With the completion prompt enabled and torrent work data present,
+    // dismissing the result offers cleanup choices.
+    model.handle_key(key(KeyCode::Enter));
+    assert_eq!(model.screen(), Screen::CompletionPrompt);
+    assert_eq!(model.handle_key(key(KeyCode::Char('y'))), Some(Command::CleanWorkNow));
+
+    // A deferred choice registers the work data for later cleanup.
+    let mut model2 = Model::new();
+    model2.set_completion_prompt(true);
+    to_torrent_result(&mut model2);
+    model2.handle_key(key(KeyCode::Enter)); // result -> prompt
+    assert_eq!(model2.screen(), Screen::CompletionPrompt);
+    assert_eq!(model2.handle_key(key(KeyCode::Char('n'))), Some(Command::DeferWork));
+    // The front-end reports the outcome; the model returns to Main.
+    model2.apply_work_done("Temporary work data kept for later cleanup.".into());
+    assert_eq!(model2.screen(), Screen::Main);
+}
+
+#[test]
+fn plan_screen_navigates_sections_and_toggles_keep() {
+    let mut model = Model::new();
+    to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter)); // plan command
+    model.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(2, 2),
+    }));
+    assert_eq!(model.screen(), Screen::Plan);
+    assert_eq!(model.plan_view().unwrap().section, PlanSection::Changes);
+    assert_eq!(model.plan_view().unwrap().selection, 0);
+
+    // Down moves within the changes section and clamps at the end.
+    model.handle_key(key(KeyCode::Down));
+    assert_eq!(model.plan_view().unwrap().selection, 1);
+    model.handle_key(key(KeyCode::Down));
+    assert_eq!(model.plan_view().unwrap().selection, 1);
+
+    // Tab switches to the deletions section.
+    model.handle_key(key(KeyCode::Tab));
+    assert_eq!(model.plan_view().unwrap().section, PlanSection::Deletions);
+    assert_eq!(model.plan_view().unwrap().selection, 0);
+
+    // Space toggles keep on the selected deletion row.
+    model.handle_key(key(KeyCode::Char(' ')));
+    assert!(model.keep_selection().contains(Path::new("old0.bin")));
+    model.handle_key(key(KeyCode::Char(' ')));
+    assert!(model.keep_selection().is_empty());
+
+    // Down moves within the deletions section.
+    model.handle_key(key(KeyCode::Down));
+    assert_eq!(model.plan_view().unwrap().selection, 1);
+
+    // Mouse wheel scrolls the plan list.
+    model.handle_mouse(&mouse(MouseEventKind::ScrollDown));
+    assert!(model.plan_view().unwrap().scroll > 0);
+    model.handle_mouse(&mouse(MouseEventKind::ScrollUp));
+    assert_eq!(model.plan_view().unwrap().scroll, 0);
+
+    // PageUp/PageDown are the keyboard equivalents of the wheel.
+    model.handle_key(key(KeyCode::PageDown));
+    assert_eq!(model.plan_view().unwrap().scroll, 1);
+    model.handle_key(key(KeyCode::PageUp));
+    assert_eq!(model.plan_view().unwrap().scroll, 0);
+    model.handle_key(key(KeyCode::PageUp));
+    assert_eq!(model.plan_view().unwrap().scroll, 0, "PageUp clamps at 0");
+
+    // Esc returns to Options keeping the plan.
+    model.handle_key(key(KeyCode::Esc));
+    assert_eq!(model.screen(), Screen::Options);
+}
+
+#[test]
+fn deletion_confirmation_counts_only_unkept_files() {
+    let mut model = Model::new();
+    to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter));
+    model.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(1, 2),
+    }));
+
+    // Keep one of the two deletions.
+    model.handle_key(key(KeyCode::Tab)); // -> Deletions
+    model.handle_key(key(KeyCode::Char(' '))); // keep old0.bin
+    assert!(model.keep_selection().contains(Path::new("old0.bin")));
+
+    // Enter confirms only the remaining deletion.
+    model.handle_key(key(KeyCode::Enter));
+    assert_eq!(model.confirm(), Some(&Confirm::Deletion { count: 1 }));
+
+    // Confirming runs with confirm_delete and the keep set.
+    let cmd = model.handle_key(key(KeyCode::Char('y')));
+    let req = match cmd {
+        Some(Command::Run(req)) => req,
+        other => panic!("expected a Run command, got {other:?}"),
+    };
+    assert!(req.confirm_delete);
+    assert!(req.keep_files.contains(Path::new("old0.bin")));
+    assert_eq!(model.screen(), Screen::Working);
+}
+
+#[test]
+fn keeping_all_deletions_runs_without_confirmation() {
+    let mut model = Model::new();
+    to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter));
+    model.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(1, 2),
+    }));
+    model.handle_key(key(KeyCode::Tab));
+    model.handle_key(key(KeyCode::Char(' '))); // keep old0.bin
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Char(' '))); // keep old1.bin
+
+    // Nothing is left to delete: run directly, no confirmation needed.
+    let cmd = model.handle_key(key(KeyCode::Enter));
+    let req = match cmd {
+        Some(Command::Run(req)) => req,
+        other => panic!("expected a Run command, got {other:?}"),
+    };
+    assert!(!req.confirm_delete);
+    assert_eq!(req.keep_files.len(), 2);
+}
+
+#[test]
+fn cleanup_screen_lists_items_and_confirms_removal() {
+    let mut model = Model::new();
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Cleanup (item 2)
+    model.handle_key(key(KeyCode::Enter)); // -> Cleanup + LoadCleanup
+    assert_eq!(model.screen(), Screen::Cleanup);
+    assert!(model.cleanup_items().is_empty());
+
+    model.apply_cleanup_list(vec!["/tmp/gameup/work-1".into()]);
+    assert_eq!(model.cleanup_items().len(), 1);
+
+    // Enter asks for confirmation; 'y' removes the items now.
+    model.handle_key(key(KeyCode::Enter));
+    assert_eq!(model.confirm(), Some(&Confirm::Cleanup { count: 1 }));
+    assert_eq!(model.handle_key(key(KeyCode::Char('y'))), Some(Command::CleanupNow));
+
+    model.apply_cleanup_done(CleanupReport {
+        removed_items: vec!["/tmp/gameup/work-1".into()],
+        bytes_freed: 42,
+    });
+    assert_eq!(model.screen(), Screen::Main);
+    assert!(model.cleanup_items().is_empty());
+    assert!(model.status().unwrap().contains("42"));
+}
+
+#[test]
+fn reinstall_result_summarizes_extraction() {
+    let mut model = Model::new();
+    to_options(&mut model, "game.7z", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter));
+    model.apply_plan_result(Ok(PlanOutcome::Reinstall {
+        plan: plan_summary(3, 0),
+        format: "7z".into(),
+        reason: "selective extraction is not possible".into(),
+    }));
+    assert_eq!(model.screen(), Screen::Plan);
+    let view = model.plan_view().expect("plan view");
+    assert!(view.outcome.is_reinstall());
+
+    model.handle_key(key(KeyCode::Enter)); // -> Run
+    let report = ReinstallReport {
+        plan: ReinstallPlan {
+            format: ArchiveFormat::SevenZip,
+            plan: plan_summary(3, 0),
+            total_entries: 8,
+            total_uncompressed: 800,
+            archive_size: 400,
+            reason: "selective extraction is not possible".into(),
+        },
+        extracted_entries: 8,
+        extracted_bytes: 800,
+        files_kept: vec![],
+    };
+    model.apply_run_result(Ok(RunOutcome::Reinstall(report)));
+    assert_eq!(model.screen(), Screen::Result);
+    let result = model.result().expect("result view");
+    assert!(
+        result.lines.iter().any(|l| l.contains("8 entries")),
+        "result should summarize extracted entries: {:?}",
+        result.lines
+    );
+}
+
+#[test]
+fn options_defaults_and_toggles() {
+    let mut model = Model::new();
+    to_options(&mut model, "game.zip", "/tmp/target");
+
+    let opts = model.options();
+    assert!(!opts.force_reinstall);
+    assert!(!opts.manifest);
+    assert!(opts.delete_orphans, "orphan deletion is on by default");
+    assert!(!opts.low_space);
+    assert_eq!(model.options_selection(), 0);
+
+    // Space toggles the selected checkbox row.
+    model.handle_key(key(KeyCode::Down)); // manifest
+    model.handle_key(key(KeyCode::Char(' ')));
+    assert!(model.options().manifest);
+
+    model.handle_key(key(KeyCode::Down)); // delete orphans
+    model.handle_key(key(KeyCode::Char(' ')));
+    assert!(!model.options().delete_orphans);
+
+    // Selection clamps at the last row (no low-space confirm yet).
+    model.handle_key(key(KeyCode::Down)); // low-space row index 3
+    assert_eq!(model.options_selection(), 3);
+    model.handle_key(key(KeyCode::Down));
+    assert_eq!(model.options_selection(), 3);
+}
+
+#[test]
+fn low_space_toggle_requires_risk_confirmation() {
+    let mut model = Model::new();
+    to_options(&mut model, "game.zip", "/tmp/target");
+
+    // Move to the low-space row and toggle it on: a risk dialog appears and
+    // the option stays off until confirmed.
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down));
+    assert_eq!(model.options_selection(), 3);
+    model.handle_key(key(KeyCode::Char(' ')));
+    assert_eq!(model.confirm(), Some(&Confirm::LowSpaceRisk));
+    assert!(!model.options().low_space);
+
+    // 'n' cancels: option stays off, dialog closes.
+    model.handle_key(key(KeyCode::Char('n')));
+    assert_eq!(model.confirm(), None);
+    assert!(!model.options().low_space);
+
+    // Toggling again and confirming with 'y' enables the mode.
+    model.handle_key(key(KeyCode::Char(' ')));
+    assert_eq!(model.confirm(), Some(&Confirm::LowSpaceRisk));
+    model.handle_key(key(KeyCode::Char('y')));
+    assert_eq!(model.confirm(), None);
+    assert!(model.options().low_space);
+
+    // Toggling off needs no confirmation.
+    model.handle_key(key(KeyCode::Char(' ')));
+    assert_eq!(model.confirm(), None);
+    assert!(!model.options().low_space);
+}
+
+#[test]
+fn options_enter_emits_plan_request_with_form_snapshot() {
+    let mut model = Model::new();
+    to_options(&mut model, "game.zip", "/tmp/target");
+
+    // Turn manifest and low-space (confirmed) on.
+    model.handle_key(key(KeyCode::Down)); // manifest (row 1)
+    model.handle_key(key(KeyCode::Char(' ')));
+    model.handle_key(key(KeyCode::Down)); // orphans (row 2)
+    model.handle_key(key(KeyCode::Down)); // low-space (row 3)
+    model.handle_key(key(KeyCode::Char(' ')));
+    model.handle_key(key(KeyCode::Char('y')));
+
+    let cmd = model.handle_key(key(KeyCode::Enter));
+    let req = match cmd {
+        Some(Command::Plan(req)) => req,
+        other => panic!("expected a Plan command, got {other:?}"),
+    };
+    assert_eq!(req.action, Action::Update);
+    assert_eq!(req.source_mode, SourceMode::Archive);
+    assert_eq!(req.source, "game.zip");
+    assert_eq!(req.target, std::path::Path::new("/tmp/target"));
+    assert_eq!(req.prefix, None);
+    assert!(req.manifest);
+    assert!(req.delete_orphans);
+    assert!(req.low_space);
+    assert!(!req.force_reinstall);
+    assert!(!req.confirm_delete);
+    assert!(req.keep_files.is_empty());
+}
+
+#[test]
+fn torrent_options_expose_peers_dht_and_lsd() {
+    let mut model = Model::new();
+    to_torrent_options(&mut model, "game.torrent", "/tmp/target", "Game/");
+
+    // Torrent mode has DHT, LSD, and peers rows after the four common ones.
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // DHT (row 4)
+    model.handle_key(key(KeyCode::Char(' ')));
+    model.handle_key(key(KeyCode::Down)); // LSD (row 5)
+    model.handle_key(key(KeyCode::Char(' ')));
+    model.handle_key(key(KeyCode::Down)); // peers (row 6)
+    assert_eq!(model.options_selection(), 6);
+
+    // Printable keys type into the peers input.
+    type_text(&mut model, "127.0.0.1:6881 10.0.0.2:51413");
+    assert_eq!(model.peers_text(), "127.0.0.1:6881 10.0.0.2:51413");
+
+    // Ctrl/Alt-modified characters never leak into text inputs.
+    model.handle_key(KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    ));
+    assert_eq!(model.peers_text(), "127.0.0.1:6881 10.0.0.2:51413");
+
+    let cmd = model.handle_key(key(KeyCode::Enter));
+    let req = match cmd {
+        Some(Command::Plan(req)) => req,
+        other => panic!("expected a Plan command, got {other:?}"),
+    };
+    assert_eq!(req.source_mode, SourceMode::Torrent);
+    assert_eq!(req.source, "game.torrent");
+    assert_eq!(req.prefix.as_deref(), Some("Game/"));
+    assert!(req.dht);
+    assert!(req.lsd);
+    assert_eq!(req.peers, vec!["127.0.0.1:6881", "10.0.0.2:51413"]);
+}
+
+#[test]
+fn install_options_start_a_target_check_before_planning() {
+    let mut model = Model::new();
+    model.handle_key(key(KeyCode::Down)); // Install
+    model.handle_key(key(KeyCode::Enter)); // -> Source
+    type_text(&mut model, "game.zip");
+    model.handle_key(key(KeyCode::Enter)); // -> Target
+    type_text(&mut model, "/tmp/new-game");
+    model.handle_key(key(KeyCode::Enter)); // -> Prefix
+    model.handle_key(key(KeyCode::Enter)); // -> Options
+
+    // Install checks the target directory before planning.
+    let cmd = model.handle_key(key(KeyCode::Enter));
+    assert_eq!(cmd, Some(Command::TargetCheck { target: "/tmp/new-game".into() }));
+
+    // A non-empty target asks for replacement confirmation; confirming
+    // proceeds to planning on the Working screen (progress must be shown).
+    model.apply_target_check(TargetState::NonEmpty);
+    assert_eq!(model.confirm(), Some(&Confirm::InstallReplace));
+    let cmd = model.handle_key(key(KeyCode::Char('y')));
+    let req = match cmd {
+        Some(Command::Plan(req)) => req,
+        other => panic!(
+            "expected a Plan command after replacement confirmation, got {other:?}"
+        ),
+    };
+    assert_eq!(req.action, Action::Install);
+    assert_eq!(req.target, std::path::Path::new("/tmp/new-game"));
+    assert_eq!(model.screen(), Screen::Working);
+    assert_eq!(model.working().phase, WorkPhase::Planning);
+
+    // An empty/missing target plans directly from the check itself.
+    let mut model2 = Model::new();
+    model2.handle_key(key(KeyCode::Down));
+    model2.handle_key(key(KeyCode::Enter));
+    type_text(&mut model2, "g");
+    model2.handle_key(key(KeyCode::Enter));
+    type_text(&mut model2, "t");
+    model2.handle_key(key(KeyCode::Enter));
+    model2.handle_key(key(KeyCode::Enter));
+    let cmd = model2.handle_key(key(KeyCode::Enter)); // Options -> TargetCheck
+    assert!(matches!(cmd, Some(Command::TargetCheck { .. })));
+    let cmd = model2.apply_target_check(TargetState::Empty);
+    assert!(matches!(cmd, Some(Command::Plan(_))));
+}

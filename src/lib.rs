@@ -14,6 +14,7 @@
 
 pub mod diff;
 pub mod disk;
+pub mod format;
 pub mod lifecycle;
 pub mod lt;
 pub mod manifest;
@@ -21,5 +22,6 @@ pub mod pieces;
 pub mod reinstall;
 pub mod settings;
 pub mod torrent;
+pub mod tui;
 pub mod updater;
 pub mod ziparch;

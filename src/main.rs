@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use gameup::diff::ChangeReason;
 use gameup::disk;
+use gameup::format::{human, human_signed};
 use gameup::lifecycle::{DeferredCleanup, TemporaryGuard};
 use gameup::reinstall::{self, ArchiveFormat, ReinstallOptions};
 use gameup::settings::AppSettings;
@@ -666,31 +667,6 @@ fn cmd_seed(args: SeedArgs) -> Result<()> {
             last_peers = Some(st.num_peers);
         }
         std::thread::sleep(Duration::from_millis(500));
-    }
-}
-
-fn human(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.2} {}", UNITS[unit])
-    }
-}
-
-fn human_signed(bytes: i64) -> String {
-    if bytes > 0 {
-        format!("+{}", human(bytes as u64))
-    } else if bytes < 0 {
-        format!("-{}", human(bytes.unsigned_abs()))
-    } else {
-        "0 B".to_string()
     }
 }
 
