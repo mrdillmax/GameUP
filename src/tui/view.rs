@@ -7,13 +7,13 @@
 use crate::diff::ChangeReason;
 use crate::format::{human, human_signed};
 use crate::tui::model::{
-    peers_text_column, Action, Confirm, Model, OptionRow, OptionsState, PlanOutcome, PlanSection,
-    Screen, Regions, SourceMode, WorkPhase, WorkingState, HELP_LINES, MENU_ITEMS,
+    Action, Confirm, HELP_LINES, MENU_ITEMS, Model, OptionRow, OptionsState, PlanOutcome,
+    PlanSection, Regions, Screen, SourceMode, WorkPhase, WorkingState, peers_text_column,
 };
+use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
-use ratatui::Frame;
 
 const TITLE_STYLE: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
 const SELECT_STYLE: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
@@ -72,7 +72,7 @@ fn title(model: &Model) -> String {
                 "GameUP - Options".to_string()
             } else {
                 format!("GameUP - Options ({action})")
-            }
+            };
         }
         Screen::Working => "Working",
         Screen::Plan => "Plan",
@@ -152,7 +152,12 @@ fn draw_input_form(model: &Model, frame: &mut Frame<'_>, regions: &Regions, widt
     } else {
         "Prefix (optional): keep only entries under this prefix"
     };
-    render_row(frame, Rect::new(2, 2, width.saturating_sub(4), 1), label, PLAIN);
+    render_row(
+        frame,
+        Rect::new(2, 2, width.saturating_sub(4), 1),
+        label,
+        PLAIN,
+    );
     let text = if model.screen() == Screen::Target {
         model.target_text()
     } else {
@@ -215,16 +220,31 @@ fn draw_working(model: &Model, frame: &mut Frame<'_>, width: u16, height: u16) {
         Some(line) => format!("{phase} - {line}"),
         None => phase.to_string(),
     };
-    render_row(frame, Rect::new(2, 1, width.saturating_sub(4), 1), &status, PLAIN);
+    render_row(
+        frame,
+        Rect::new(2, 1, width.saturating_sub(4), 1),
+        &status,
+        PLAIN,
+    );
 
     // Progress label + bar.
     let label = working_progress_label(working);
-    render_row(frame, Rect::new(2, 2, width.saturating_sub(4), 1), &label, PLAIN);
+    render_row(
+        frame,
+        Rect::new(2, 2, width.saturating_sub(4), 1),
+        &label,
+        PLAIN,
+    );
     let bar_width = width.saturating_sub(4).min(60) as usize;
     let ratio = working_ratio(working);
     let filled = ((ratio * bar_width as f64) as usize).min(bar_width);
     let bar = format!("{}{}", "#".repeat(filled), ".".repeat(bar_width - filled));
-    render_row(frame, Rect::new(2, 3, width.saturating_sub(4), 1), &bar, PLAIN);
+    render_row(
+        frame,
+        Rect::new(2, 3, width.saturating_sub(4), 1),
+        &bar,
+        PLAIN,
+    );
 
     if let Some(current) = &working.current_file {
         render_row(
@@ -253,7 +273,10 @@ fn draw_working(model: &Model, frame: &mut Frame<'_>, width: u16, height: u16) {
 fn working_progress_label(working: &WorkingState) -> String {
     let mut parts = Vec::new();
     if working.file_total > 0 {
-        parts.push(format!("file {}/{}", working.file_index, working.file_total));
+        parts.push(format!(
+            "file {}/{}",
+            working.file_index, working.file_total
+        ));
     }
     if working.bytes_total > 0 {
         parts.push(format!(
@@ -281,14 +304,10 @@ fn working_ratio(working: &WorkingState) -> f64 {
     }
 }
 
-fn draw_plan(
-    model: &Model,
-    frame: &mut Frame<'_>,
-    regions: &Regions,
-    width: u16,
-    height: u16,
-) {
-    let Some(view) = model.plan_view() else { return };
+fn draw_plan(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u16, height: u16) {
+    let Some(view) = model.plan_view() else {
+        return;
+    };
     let body_width = width.saturating_sub(4);
 
     match &view.outcome {
@@ -565,9 +584,7 @@ fn hint(screen: Screen) -> &'static str {
         Screen::Target | Screen::Prefix => "Enter: continue   Esc: back",
         Screen::Options => "Space: toggle   Enter: start   Esc: back   mouse: click rows",
         Screen::Working => "Operation in progress - please wait (Ctrl+C is ignored)",
-        Screen::Plan => {
-            "Tab: section   Space: keep   Enter: start   Esc: back   wheel: scroll"
-        }
+        Screen::Plan => "Tab: section   Space: keep   Enter: start   Esc: back   wheel: scroll",
         Screen::Result => "Enter/Esc/q: close",
         Screen::CompletionPrompt => "y: clean now   n: keep for later",
         Screen::Cleanup => "Enter: clean now   Esc: back",
@@ -612,7 +629,9 @@ fn draw_confirm(confirm: &Confirm, frame: &mut Frame<'_>, regions: &Regions) {
     };
 
     frame.render_widget(
-        Block::bordered().title(format!(" {title} ")).style(MODAL_STYLE),
+        Block::bordered()
+            .title(format!(" {title} "))
+            .style(MODAL_STYLE),
         modal,
     );
     frame.render_widget(

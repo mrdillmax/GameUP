@@ -23,13 +23,13 @@ use crossterm::event::{
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
@@ -103,11 +103,7 @@ impl Drop for TerminalGuard {
 /// Safe after a partially completed setup: the terminal commands that were
 /// never sent are harmless no-ops.
 fn restore_terminal() {
-    let _ = execute!(
-        std::io::stdout(),
-        LeaveAlternateScreen,
-        DisableMouseCapture
-    );
+    let _ = execute!(std::io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
     let _ = disable_raw_mode();
 }
 
@@ -428,7 +424,8 @@ pub fn torrent_spec(source: &str) -> Result<TorrentSourceSpec, String> {
         Ok(TorrentSourceSpec::Magnet(source.to_string()))
     } else if source.starts_with("http://") || source.starts_with("https://") {
         Err(
-            "http(s) URLs are not fetched directly; use a .torrent file or a magnet URI".to_string(),
+            "http(s) URLs are not fetched directly; use a .torrent file or a magnet URI"
+                .to_string(),
         )
     } else {
         std::fs::read(source)
@@ -551,8 +548,7 @@ fn plan_work(
                 req,
                 save_dir.ok_or("the torrent plan needs a work directory")?,
             )?;
-            let mut reader =
-                TorrentReader::open(spec, config).map_err(|err| err.to_string())?;
+            let mut reader = TorrentReader::open(spec, config).map_err(|err| err.to_string())?;
             let format = torrent_format(&mut reader).map_err(|err| err.to_string())?;
             if format == Some(ArchiveFormat::Zip) && !req.force_reinstall {
                 let result =
@@ -658,7 +654,10 @@ mod tests {
     #[test]
     fn guard_worker_passes_through_ok_and_err() {
         assert_eq!(guard_worker(|| Ok::<_, String>(7)), Ok(7));
-        assert_eq!(guard_worker(|| Err::<(), String>("boom".into())), Err("boom".into()));
+        assert_eq!(
+            guard_worker(|| Err::<(), String>("boom".into())),
+            Err("boom".into())
+        );
     }
 
     #[test]

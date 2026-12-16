@@ -1,0 +1,7 @@
+#!/bin/sh
+# GameUP pre-commit gate: the repo's own check commands (AGENTS.md).
+# Enable once per clone: git config core.hooksPath .githooks
+set -e
+
+cargo clippy --all-targets -- -D warnings
+cargo test

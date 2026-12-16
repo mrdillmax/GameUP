@@ -19,7 +19,9 @@ pub enum TorrentError {
     Torrent(String),
     #[error("timed out after {0:?} waiting for {1}")]
     Timeout(Duration, String),
-    #[error("torrent must contain exactly one file (found {0}); put the archive in a single-file torrent")]
+    #[error(
+        "torrent must contain exactly one file (found {0}); put the archive in a single-file torrent"
+    )]
     MultiFile(usize),
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
@@ -134,12 +136,12 @@ impl TorrentReader {
                     st.error_msg, st.error_code
                 )));
             }
-            if session.is_checked() && st.has_metadata {
-                if let Some(num_files) = session.num_files() {
-                    if num_files > 0 {
-                        break st;
-                    }
-                }
+            if session.is_checked()
+                && st.has_metadata
+                && let Some(num_files) = session.num_files()
+                && num_files > 0
+            {
+                break st;
             }
             if Instant::now() >= deadline {
                 return Err(TorrentError::Timeout(
@@ -249,7 +251,11 @@ impl TorrentReader {
             // Rebuild the full priority vector: only still-missing requested
             // pieces are selected; everything else is explicitly unselected.
             for i in 0..self.num_pieces {
-                self.priorities[i] = if self.requested[i] && !self.have[i] { 4 } else { 0 };
+                self.priorities[i] = if self.requested[i] && !self.have[i] {
+                    4
+                } else {
+                    0
+                };
             }
             self.session
                 .set_piece_priorities(&self.priorities)

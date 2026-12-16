@@ -13,17 +13,9 @@ pub enum SettingsError {
     Json(#[from] serde_json::Error),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AppSettings {
     pub completion_prompt: bool,
-}
-
-impl Default for AppSettings {
-    fn default() -> Self {
-        Self {
-            completion_prompt: false,
-        }
-    }
 }
 
 impl AppSettings {

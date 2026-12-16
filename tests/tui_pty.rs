@@ -299,8 +299,8 @@ fn update_flow_plans_and_runs_a_real_archive() {
 #[test]
 fn torrent_flow_downloads_from_a_loopback_seeder() {
     use gameup::torrent::{self, Seeder};
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     let root = std::env::temp_dir().join(format!("gameup-pty-torrent-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

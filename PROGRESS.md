@@ -109,6 +109,21 @@ Updated: 2026-12-16
   applied right after add (before resume), with the integration test
   `leech_session_on_existing_save_data_does_not_hang` guarding it. 103
   tests green; T5 (C6) complete.
+- [x] Retro-fix slice (post-T5): the repo's own checks became a hard gate.
+  Clippy baseline cleaned (24 warnings → zero; `cargo clippy --all-targets
+  -- -D warnings` passes; auto-fixes reviewed by hand, plus manual fixes:
+  `?` instead of let-else in `resolve_archive_prefix`, a `ProgressCallback`
+  type alias, struct-update syntax in the manifest test, a named empty range
+  in the pieces test). Added `.githooks/pre-commit` (clippy gate + `cargo
+  test`), enabled per clone via `git config core.hooksPath .githooks`
+  (documented in AGENTS.md). AGENTS.md gained the debugging rule: an
+  end-to-end/pty timeout is first reproduced as a headless library-level
+  test (the lesson from the save_dir hang hunt). `docs/tui-checklist.md`
+  slimmed to the verification procedures with the in-app Help screen as the
+  single source for keys/mouse/confirmations, removing the HELP_LINES
+  duplication that drifted. New `CODING_STANDARDS.md` (read by the
+  code-review Standards axis): silently skipped tests are coverage holes
+  unless documented as intentional; fixtures come from library crates.
 
 ## Agreed decisions
 

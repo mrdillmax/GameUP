@@ -180,8 +180,10 @@ pub enum UpdateEvent {
 
 /// Thread-safe progress callback: events can be forwarded to a CLI printer, a
 /// TUI/GUI channel, a test collector, etc. `core` stays UI-agnostic.
+type ProgressCallback = dyn FnMut(&UpdateEvent) + Send;
+
 #[derive(Clone)]
-pub struct Progress(Arc<Mutex<dyn FnMut(&UpdateEvent) + Send>>);
+pub struct Progress(Arc<Mutex<ProgressCallback>>);
 
 impl Progress {
     pub fn new<F: FnMut(&UpdateEvent) + Send + 'static>(f: F) -> Self {
@@ -337,13 +339,13 @@ fn prepare<R: Read + Seek>(
     let mut plan = plan_from_manifest(archive_len, archive.entries.len(), &manifest);
     plan.kept_files = kept_files;
     plan.detected_prefix = detected_prefix;
-    if let Some(wd) = work_dir {
-        if disk::same_filesystem(wd, game_dir) {
-            let work_bytes = plan.changed_compressed_bytes;
-            let ops = space_ops_from_manifest(&manifest, &plan.changed);
-            plan.work_disk_bytes = work_bytes;
-            plan.disk_accounting = disk::account_space(&ops, work_bytes);
-        }
+    if let Some(wd) = work_dir
+        && disk::same_filesystem(wd, game_dir)
+    {
+        let work_bytes = plan.changed_compressed_bytes;
+        let ops = space_ops_from_manifest(&manifest, &plan.changed);
+        plan.work_disk_bytes = work_bytes;
+        plan.disk_accounting = disk::account_space(&ops, work_bytes);
     }
     plan.required_disk_bytes =
         disk::required_free_bytes(plan.disk_accounting, options.disk.low_space_mode);
@@ -443,12 +445,11 @@ fn selective_update_from_reader_with_work<R: Read + Seek>(
             })?;
         }
         let target = game_dir.join(&change.local_path);
-        if options.disk.low_space_mode {
-            if let Ok(meta) = fs::symlink_metadata(&target) {
-                if meta.is_file() || meta.file_type().is_symlink() {
-                    fs::remove_file(&target)?;
-                }
-            }
+        if options.disk.low_space_mode
+            && let Ok(meta) = fs::symlink_metadata(&target)
+            && (meta.is_file() || meta.file_type().is_symlink())
+        {
+            fs::remove_file(&target)?;
         }
         write_entry_atomic(reader, &entry, &target, &change.local_path)?;
         files_written += 1;
@@ -854,7 +855,7 @@ mod tests {
         let modified = payloads[0]
             .changed
             .iter()
-            .find(|change| change.path == PathBuf::from("modified.txt"))
+            .find(|change| change.path == *"modified.txt")
             .unwrap();
         assert_eq!(
             modified.reason,
@@ -865,7 +866,7 @@ mod tests {
         let new = payloads[0]
             .changed
             .iter()
-            .find(|change| change.path == PathBuf::from("new.txt"))
+            .find(|change| change.path == *"new.txt")
             .unwrap();
         assert_eq!(new.reason, ChangeReason::Missing);
         assert_eq!(new.old_size, 0);
@@ -1159,8 +1160,10 @@ mod tests {
 
         // Enabled manifest mode records installed files.
         cursor1.set_position(0);
-        let mut opts = SelectiveOptions::default();
-        opts.use_manifest = true;
+        let mut opts = SelectiveOptions {
+            use_manifest: true,
+            ..Default::default()
+        };
         selective_update_from_reader(
             &mut cursor1,
             archive1.len() as u64,

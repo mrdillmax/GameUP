@@ -70,7 +70,10 @@ fn target_check_classifies_the_install_directory() {
     assert_eq!(check_target(&dir), TargetState::NonEmpty);
 
     // A file is not a directory.
-    assert_eq!(check_target(&dir.join("file.txt")), TargetState::NotADirectory);
+    assert_eq!(
+        check_target(&dir.join("file.txt")),
+        TargetState::NotADirectory
+    );
 
     // A path through a file component cannot be inspected.
     match check_target(&dir.join("file.txt").join("nested")) {

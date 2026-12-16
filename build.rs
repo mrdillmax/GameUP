@@ -75,10 +75,7 @@ fn main() {
     run(&mut cxx);
 
     let _ = std::fs::remove_file(&archive);
-    run(Command::new("ar")
-        .arg("crs")
-        .arg(&archive)
-        .arg(&obj));
+    run(Command::new("ar").arg("crs").arg(&archive).arg(&obj));
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=lt_shim");

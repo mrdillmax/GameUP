@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use std::fs::File;
 
 fn main() -> anyhow::Result<()> {
-    let path = std::env::args().nth(1).expect("usage: inspect_zip <path.zip>");
+    let path = std::env::args()
+        .nth(1)
+        .expect("usage: inspect_zip <path.zip>");
     let t = std::time::Instant::now();
     let archive = ZipArchive::open(std::path::Path::new(&path))?;
     println!(
@@ -36,7 +38,9 @@ fn main() -> anyhow::Result<()> {
     let mut candidates: Vec<_> = archive
         .entries
         .iter()
-        .filter(|e| !e.is_dir() && e.uncompressed_size > 0 && e.uncompressed_size <= 4 * 1024 * 1024)
+        .filter(|e| {
+            !e.is_dir() && e.uncompressed_size > 0 && e.uncompressed_size <= 4 * 1024 * 1024
+        })
         .collect();
     candidates.sort_by_key(|e| e.compressed_size);
     if let Some(e) = candidates.first() {

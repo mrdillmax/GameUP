@@ -88,13 +88,18 @@ mod tests {
         assert_eq!(map_range_to_pieces(cd, piece_len, total_pieces), vec![2]);
         // oversized central directory spanning backwards into pieces 1 and 2
         let big_cd = (file_len - 5 * 1024 * 1024)..file_len;
-        assert_eq!(map_range_to_pieces(big_cd, piece_len, total_pieces), vec![1, 2]);
+        assert_eq!(
+            map_range_to_pieces(big_cd, piece_len, total_pieces),
+            vec![1, 2]
+        );
     }
 
     #[test]
     fn ignores_empty_ranges_and_clamps_past_end() {
         assert_eq!(map_ranges_to_pieces(&[], 100, 10), Vec::<usize>::new());
-        assert_eq!(map_ranges_to_pieces(&[50..50], 100, 10), Vec::<usize>::new());
+        // A slice with a single empty range contributes no pieces.
+        let empty = 50u64..50;
+        assert_eq!(map_ranges_to_pieces(&[empty], 100, 10), Vec::<usize>::new());
         assert_eq!(map_range_to_pieces(0..10, 0, 10), Vec::<usize>::new());
         assert_eq!(map_range_to_pieces(0..10, 100, 0), Vec::<usize>::new());
         // only 3 pieces exist even though range extends to 1000

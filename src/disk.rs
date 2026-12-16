@@ -244,7 +244,13 @@ mod tests {
     fn replacing_large_file_has_small_net_change_and_large_temp_peak() {
         let old = 5 * GIB;
         let new = 5 * GIB + 100 * MIB;
-        let acct = account_space(&[SpaceOp::Write { old_size: old, new_size: new }], 0);
+        let acct = account_space(
+            &[SpaceOp::Write {
+                old_size: old,
+                new_size: new,
+            }],
+            0,
+        );
         assert_eq!(acct.net_change_bytes, (100 * MIB) as i64);
         assert_eq!(acct.temporary_peak_bytes, new);
         assert_eq!(acct.low_space_peak_bytes, 100 * MIB);
@@ -253,8 +259,14 @@ mod tests {
     #[test]
     fn accounts_for_writes_and_later_deletions() {
         let ops = [
-            SpaceOp::Write { old_size: 1000, new_size: 400 },
-            SpaceOp::Write { old_size: 0, new_size: 500 },
+            SpaceOp::Write {
+                old_size: 1000,
+                new_size: 400,
+            },
+            SpaceOp::Write {
+                old_size: 0,
+                new_size: 500,
+            },
             SpaceOp::Delete { old_size: 300 },
         ];
         let acct = account_space(&ops, 0);
@@ -269,8 +281,14 @@ mod tests {
     #[test]
     fn temporary_peak_includes_growth_before_orphan_deletion() {
         let ops = [
-            SpaceOp::Write { old_size: 0, new_size: 500 },
-            SpaceOp::Write { old_size: 0, new_size: 500 },
+            SpaceOp::Write {
+                old_size: 0,
+                new_size: 500,
+            },
+            SpaceOp::Write {
+                old_size: 0,
+                new_size: 500,
+            },
             SpaceOp::Delete { old_size: 300 },
         ];
         let acct = account_space(&ops, 0);
@@ -291,10 +309,10 @@ mod tests {
         assert_eq!(required_free_bytes(acct, false), 5 * GIB);
         assert_eq!(required_free_bytes(acct, true), 100 * MIB);
         assert_eq!(
-            check_free_space(1 * GIB, acct, false),
+            check_free_space(GIB, acct, false),
             Err(DiskBudgetError::Insufficient {
                 needed: 5 * GIB,
-                available: 1 * GIB,
+                available: GIB,
             })
         );
         assert_eq!(check_free_space(5 * GIB, acct, false), Ok(()));

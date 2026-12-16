@@ -9,11 +9,11 @@
 //! never raises errors itself, the front-end flattens core errors with
 //! `ToString` before handing them over, and the model only shows them.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crate::format::{human, human_signed};
 use crate::lifecycle::CleanupReport;
 use crate::reinstall::ReinstallReport;
 use crate::updater::{PlanSummary, UpdateEvent, UpdateReport};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -492,11 +492,7 @@ impl Model {
                 let rows = self.option_rows();
                 let on_peers = rows.last() == Some(&OptionRow::Peers)
                     && self.options_selection == rows.len() - 1;
-                if on_peers {
-                    self.peers_input.cursor
-                } else {
-                    0
-                }
+                if on_peers { self.peers_input.cursor } else { 0 }
             }
             _ => 0,
         }
@@ -610,7 +606,9 @@ impl Model {
             Screen::Working => self.working_key(key),
             Screen::Plan => self.plan_key(key),
             Screen::Cleanup => self.cleanup_key(key),
-            Screen::Result if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) => {
+            Screen::Result
+                if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) =>
+            {
                 self.dismiss_result();
                 None
             }
@@ -630,7 +628,9 @@ impl Model {
                 }
                 _ => None,
             },
-            Screen::Error if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) => {
+            Screen::Error
+                if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) =>
+            {
                 self.error = None;
                 self.finish_flow();
                 None
@@ -902,7 +902,8 @@ impl Model {
     pub fn apply_event(&mut self, event: &UpdateEvent) {
         match event {
             UpdateEvent::ParsingArchive => {
-                self.working.push_log("Reading archive tail / central directory...");
+                self.working
+                    .push_log("Reading archive tail / central directory...");
             }
             UpdateEvent::TorrentMetadata {
                 archive_size,
@@ -935,10 +936,7 @@ impl Model {
                 ));
             }
             UpdateEvent::FileStarted {
-                index,
-                total,
-                path,
-                ..
+                index, total, path, ..
             } => {
                 self.working.file_index = index + 1;
                 self.working.file_total = *total;
@@ -950,8 +948,11 @@ impl Model {
                 ..
             } => {
                 self.working.bytes_done += uncompressed_size;
-                self.working
-                    .push_log(format!("ok {} ({})", path.display(), human(*uncompressed_size)));
+                self.working.push_log(format!(
+                    "ok {} ({})",
+                    path.display(),
+                    human(*uncompressed_size)
+                ));
             }
             UpdateEvent::FileDeleted { path } => {
                 self.working.push_log(format!("deleted {}", path.display()));
@@ -971,7 +972,8 @@ impl Model {
                 self.working.push_log(line);
             }
             UpdateEvent::ReinstallPlanned { format, reason, .. } => {
-                self.working.push_log(format!("Full reinstall ({format}): {reason}"));
+                self.working
+                    .push_log(format!("Full reinstall ({format}): {reason}"));
             }
             UpdateEvent::ExtractStarted {
                 total_entries,
@@ -1152,8 +1154,11 @@ impl Model {
                     if regions.plan_changes.contains(at) {
                         // The first row of the region is the section header.
                         if mouse.row > regions.plan_changes.y {
-                            let row =
-                                self.plan_click_row(regions.plan_changes, mouse.row, PlanSection::Changes);
+                            let row = self.plan_click_row(
+                                regions.plan_changes,
+                                mouse.row,
+                                PlanSection::Changes,
+                            );
                             if let Some(view) = &mut self.plan {
                                 view.section = PlanSection::Changes;
                                 view.selection = row;
@@ -1162,8 +1167,11 @@ impl Model {
                         None
                     } else if regions.plan_deletes.contains(at) {
                         if mouse.row > regions.plan_deletes.y {
-                            let row =
-                                self.plan_click_row(regions.plan_deletes, mouse.row, PlanSection::Deletions);
+                            let row = self.plan_click_row(
+                                regions.plan_deletes,
+                                mouse.row,
+                                PlanSection::Deletions,
+                            );
                             if let Some(view) = &mut self.plan {
                                 view.section = PlanSection::Deletions;
                                 view.selection = row;
@@ -1392,9 +1400,7 @@ impl Model {
                 self.options.force_reinstall = !self.options.force_reinstall
             }
             OptionRow::Manifest => self.options.manifest = !self.options.manifest,
-            OptionRow::DeleteOrphans => {
-                self.options.delete_orphans = !self.options.delete_orphans
-            }
+            OptionRow::DeleteOrphans => self.options.delete_orphans = !self.options.delete_orphans,
             OptionRow::LowSpace => {
                 if self.options.low_space {
                     self.options.low_space = false;
@@ -1430,7 +1436,11 @@ impl Model {
             source_mode: self.source_mode,
             source: self.source.text(),
             target: PathBuf::from(self.target.text()),
-            prefix: if prefix.is_empty() { None } else { Some(prefix) },
+            prefix: if prefix.is_empty() {
+                None
+            } else {
+                Some(prefix)
+            },
             force_reinstall: self.options.force_reinstall,
             manifest: self.options.manifest,
             delete_orphans: self.options.delete_orphans,
@@ -1522,7 +1532,9 @@ struct TextInput {
 fn apply_text_key(input: &mut TextInput, key: KeyEvent) {
     match key.code {
         KeyCode::Char(ch)
-            if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
         {
             input.insert(ch)
         }

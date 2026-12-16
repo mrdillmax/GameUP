@@ -7,48 +7,12 @@ flags. Planning is a step inside the Update and Install flows, not a menu
 item. The automated equivalents live in
 `tests/tui_model.rs`, `tests/tui_view.rs`, and `tests/tui_pty.rs`.
 
-## Keys
+## Keys, mouse, and confirmations
 
-| Key | Action |
-| --- | --- |
-| `Enter` | Activate the selection, continue, or start. In dialogs it answers "no" (the safe choice). |
-| `Esc` | Back one step; closes dialogs. Ignored during a run. |
-| `q` | Quit from the menu; back from Help and Cleanup; closes Result and Error. |
-| `Up`/`Down` or `j`/`k` | Move the selection. `j`/`k` work on the menu and options screens; on the Peers row they are text input. |
-| `Tab` | Source screen: switch Archive/Torrent mode. Plan screen: switch the Changes/Deletions section. |
-| `Space` | Toggle a checkbox; keep or unkeep a deletion row. |
-| `PageUp`/`PageDown` | Scroll the plan and help lists. |
-| `Left`/`Right`/`Home`/`End` | Move the text cursor in inputs. |
-| `Backspace`/`Delete` | Edit the text at the cursor. |
-| `Ctrl+C` | Quit when nothing is running; ignored during a run (a run cannot be cancelled mid-flight). |
-
-## Mouse
-
-| Control | Action |
-| --- | --- |
-| Click | Menu rows, source tabs, checkboxes, list rows, and buttons. |
-| Click in an input | Place the text cursor. |
-| Wheel | Scroll the plan and help lists. |
-| **Yes** / **No** | Answer confirmation dialogs. |
-
-Buttons follow the keyboard: **Continue**, **Start**, and **OK** behave like
-`Enter`; **Back** behaves like `Esc`. On the post-run prompt, **Clean now**
-answers `y` and **Keep** defers the work data like `n` (there `Enter` is the
-safe "no", like in the confirmation dialogs); on the Cleanup screen,
-**Clean now** behaves like `Enter`.
-
-## Confirmations
-
-GameUP asks before anything that can lose data or run non-atomically:
-
-- Low-space mode, which removes old files before writing new ones (the
-  dialog warns that it is non-atomic).
-- Installing over a non-empty target directory.
-- Deleting local files that are absent from the archive.
-- Removing deferred cleanup data.
-
-Answer with `y`/`Y` for yes and `n`/`N`, `Esc`, or `Enter` for no. `Enter`
-is deliberately the safe "no".
+The in-app **Help** screen (main menu → **Help**) is the single authoritative
+list of keys, mouse controls, button-to-key equivalents, and confirmations
+(source of truth: `HELP_LINES` in `src/tui/model.rs`). The manual checks
+below only need `Enter`, `Tab`, `Down`, `y`, and typing paths.
 
 ## Check against a local archive
 

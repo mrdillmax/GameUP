@@ -204,9 +204,7 @@ pub fn resolve_archive_prefix(explicit: Option<&str>, names: &[&str]) -> Option<
         if normalized.is_empty() || normalized.ends_with('/') {
             continue;
         }
-        let Some((first, rest)) = normalized.split_once('/') else {
-            return None;
-        };
+        let (first, rest) = normalized.split_once('/')?;
         if first.is_empty() || first == "." || first == ".." || rest.is_empty() {
             return None;
         }
@@ -236,10 +234,7 @@ fn normalize_prefix(prefix: Option<&str>) -> Option<String> {
 
 /// Map an archive entry name to a safe relative local path.
 /// Returns `Ok(None)` when the entry is filtered out by `include_prefix`.
-fn map_entry_path(
-    name: &str,
-    prefix: Option<&str>,
-) -> Result<Option<PathBuf>, DiffError> {
+fn map_entry_path(name: &str, prefix: Option<&str>) -> Result<Option<PathBuf>, DiffError> {
     let normalized = name.replace('\\', "/");
     let rest = match prefix {
         Some(prefix) => match normalized.strip_prefix(prefix) {
@@ -263,9 +258,7 @@ fn map_entry_path(
             _ => out.push(comp),
         }
     }
-    if out.as_os_str().is_empty()
-        || out.components().any(|c| !matches!(c, Component::Normal(_)))
-    {
+    if out.as_os_str().is_empty() || out.components().any(|c| !matches!(c, Component::Normal(_))) {
         return Err(DiffError::UnsafeEntryPath(name.to_string()));
     }
     Ok(Some(out))
@@ -401,11 +394,7 @@ fn build_delete_list(
     Ok(DeleteList { files, sizes })
 }
 
-fn walk_files(
-    root: &Path,
-    dir: &Path,
-    out: &mut BTreeMap<PathBuf, u64>,
-) -> Result<(), DiffError> {
+fn walk_files(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, u64>) -> Result<(), DiffError> {
     let io_err = |path: &Path, source| DiffError::Io {
         path: path.to_path_buf(),
         source,
@@ -442,10 +431,8 @@ mod tests {
     use std::io::Write;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "gameup-diff-test-{}-{tag}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("gameup-diff-test-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -536,8 +523,7 @@ mod tests {
         assert_eq!(manifest.unchanged_count, 1);
         assert!(manifest.delete_list.files.is_empty());
         assert_eq!(
-            manifest.changed[0].entry.filename,
-            "Game/modified.txt",
+            manifest.changed[0].entry.filename, "Game/modified.txt",
             "ChangedEntry keeps the original archive entry"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -589,7 +575,10 @@ mod tests {
         assert_eq!(manifest.changed[2].reason, ChangeReason::Missing);
         assert_eq!(
             manifest.delete_list.files,
-            vec![PathBuf::from("orphan1.txt"), PathBuf::from("sub/orphan2.txt")]
+            vec![
+                PathBuf::from("orphan1.txt"),
+                PathBuf::from("sub/orphan2.txt")
+            ]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

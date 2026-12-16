@@ -327,7 +327,13 @@ impl LtSession {
 
     pub fn set_piece_priorities(&mut self, priorities: &[u8]) -> Result<(), LtError> {
         let (rc, msg) = with_errbuf(|err, len| unsafe {
-            lt_session_set_piece_priorities(self.ptr, priorities.as_ptr(), priorities.len(), err, len)
+            lt_session_set_piece_priorities(
+                self.ptr,
+                priorities.as_ptr(),
+                priorities.len(),
+                err,
+                len,
+            )
         });
         if rc != 0 {
             return Err(LtError::msg(if msg.is_empty() {

@@ -487,7 +487,7 @@ fn torrent_selective_update_transfers_fewer_bytes_than_archive() {
         &progress,
     )
     .unwrap();
-    let _ = seeder.tick();
+    seeder.tick();
 
     // Final directory matches the archive contents (CRC verified per file).
     assert_eq!(
@@ -1075,7 +1075,10 @@ fn leech_session_on_existing_save_data_does_not_hang() {
     )
     .unwrap();
     updater::plan_from_open_torrent(reader, &target, &options, &progress).unwrap();
-    assert!(save_dir.join("game.zip").exists(), "plan left data in save_dir");
+    assert!(
+        save_dir.join("game.zip").exists(),
+        "plan left data in save_dir"
+    );
 
     // Second session on the same save_dir: must not hang waiting for a hash
     // check that a paused torrent never runs.

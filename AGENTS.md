@@ -69,6 +69,9 @@ headers (`BOOST_ROOT`, system, or `~/.local`), and optionally `7z`
 (`GAMEUP_7Z` overrides the executable path).
 
 - Run `cargo test` for unit and integration tests.
+- Pre-commit gate: enable per clone with `git config core.hooksPath
+  .githooks`; the hook runs `cargo clippy --all-targets -- -D warnings`
+  and `cargo test`. Clippy is a hard gate: keep `--all-targets` warning-free.
 - Integration tests use temp directories and a local loopback seeder; they
   require no external network. The 7z reinstall test skips green when `7z` is
   absent.
@@ -93,6 +96,10 @@ in Ukrainian when the user writes Ukrainian.
 - Tests first: make the relevant test go red (`tdd`), implement the smallest
   change, then refactor. Prefer an existing helper, then the standard library,
   then new code. Leave unrelated dead code untouched.
+- When an end-to-end or pty test times out, reproduce the same sequence as a
+  headless library-level test first: the pty layer adds terminal and render
+  noise that masks core failures. Debug in a scratch test file under
+  `tests/` (remove it before committing), then restore the end-to-end wrapper.
 - Before committing, run the tests and `code-review`; fix findings first.
 - Update `PROGRESS.md` after every completed slice and commit the code and docs.
 - Never run `git push`.

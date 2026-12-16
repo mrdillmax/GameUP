@@ -61,7 +61,9 @@ pub enum ReinstallError {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Unsupported(String),
-    #[error("required archive tool '{0}' was not found (install 7-Zip, or set GAMEUP_7Z to its path)")]
+    #[error(
+        "required archive tool '{0}' was not found (install 7-Zip, or set GAMEUP_7Z to its path)"
+    )]
     ToolMissing(String),
     #[error("failed to run archive tool '{tool}': {source}")]
     ToolSpawn {
@@ -104,7 +106,7 @@ impl Default for ToolConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ReinstallOptions {
     pub include_prefix: Option<String>,
     pub tools: ToolConfig,
@@ -115,18 +117,6 @@ pub struct ReinstallOptions {
     pub use_manifest: bool,
     /// Disk-space budget and low-space mode options.
     pub disk: DiskBudgetOptions,
-}
-
-impl Default for ReinstallOptions {
-    fn default() -> Self {
-        Self {
-            include_prefix: None,
-            tools: ToolConfig::default(),
-            deletion: DeletionOptions::default(),
-            use_manifest: false,
-            disk: DiskBudgetOptions::default(),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -234,7 +224,10 @@ fn arg(s: impl AsRef<std::ffi::OsStr>) -> OsString {
 }
 
 /// List archive entries using `7z l -slt -ba`.
-pub fn list_archive(archive: &Path, tools: &ToolConfig) -> Result<Vec<ListedEntry>, ReinstallError> {
+pub fn list_archive(
+    archive: &Path,
+    tools: &ToolConfig,
+) -> Result<Vec<ListedEntry>, ReinstallError> {
     let out = run_tool(
         &tools.seven_zip,
         &[
@@ -260,7 +253,7 @@ fn parse_7z_slt(text: &str) -> Result<Vec<ListedEntry>, ReinstallError> {
     let mut entries = Vec::new();
     let mut fields: HashMap<String, String> = HashMap::new();
     let flush = |fields: &mut HashMap<String, String>,
-                     entries: &mut Vec<ListedEntry>|
+                 entries: &mut Vec<ListedEntry>|
      -> Result<(), ReinstallError> {
         if let Some(path) = fields.remove("Path") {
             let path = path.trim().replace('\\', "/");
@@ -277,7 +270,10 @@ fn parse_7z_slt(text: &str) -> Result<Vec<ListedEntry>, ReinstallError> {
                 let attrs = fields.get("Attributes").map(|s| s.trim()).unwrap_or("");
                 let attr_flags = attrs.split_whitespace().next().unwrap_or("");
                 let is_dir = attr_flags.contains('D')
-                    || fields.get("Folder").map(|v| v.trim() == "+").unwrap_or(false)
+                    || fields
+                        .get("Folder")
+                        .map(|v| v.trim() == "+")
+                        .unwrap_or(false)
                     || path.ends_with('/');
                 entries.push(ListedEntry {
                     path,
@@ -360,7 +356,10 @@ fn plan_reinstall_with_format(
         .filter(|e| !e.is_dir)
         .map(listed_to_zip_entry)
         .collect();
-    let names: Vec<&str> = zip_entries.iter().map(|entry| entry.filename.as_str()).collect();
+    let names: Vec<&str> = zip_entries
+        .iter()
+        .map(|entry| entry.filename.as_str())
+        .collect();
     let resolved_prefix = diff::resolve_archive_prefix(options.include_prefix.as_deref(), &names);
     let detected_prefix = if options.include_prefix.is_none() {
         resolved_prefix.clone()
@@ -444,10 +443,10 @@ fn dir_total_bytes(dir: &Path) -> u64 {
         };
         if ft.is_dir() {
             total = total.saturating_add(dir_total_bytes(&path));
-        } else if ft.is_file() {
-            if let Ok(meta) = entry.metadata() {
-                total = total.saturating_add(meta.len());
-            }
+        } else if ft.is_file()
+            && let Ok(meta) = entry.metadata()
+        {
+            total = total.saturating_add(meta.len());
         }
     }
     total
@@ -484,24 +483,24 @@ fn move_kept_files(
     for rel in kept {
         if !diff::is_safe_relative_path(rel) {
             for moved_rel in moved.iter().rev() {
-                let _ = fs::rename(&dst_root.join(moved_rel), &src_root.join(moved_rel));
+                let _ = fs::rename(dst_root.join(moved_rel), src_root.join(moved_rel));
             }
             return Err(ReinstallError::UnsafePath(rel.clone()));
         }
         let src = src_root.join(rel);
         if fs::symlink_metadata(&src).is_ok() {
             let dst = dst_root.join(rel);
-            if let Some(parent) = dst.parent() {
-                if let Err(source) = fs::create_dir_all(parent) {
-                    for moved_rel in moved.iter().rev() {
-                        let _ = fs::rename(&dst_root.join(moved_rel), &src_root.join(moved_rel));
-                    }
-                    return Err(ReinstallError::Io(source));
+            if let Some(parent) = dst.parent()
+                && let Err(source) = fs::create_dir_all(parent)
+            {
+                for moved_rel in moved.iter().rev() {
+                    let _ = fs::rename(dst_root.join(moved_rel), src_root.join(moved_rel));
                 }
+                return Err(ReinstallError::Io(source));
             }
             if let Err(source) = fs::rename(&src, &dst) {
                 for moved_rel in moved.iter().rev() {
-                    let _ = fs::rename(&dst_root.join(moved_rel), &src_root.join(moved_rel));
+                    let _ = fs::rename(dst_root.join(moved_rel), src_root.join(moved_rel));
                 }
                 return Err(ReinstallError::Io(source));
             }
@@ -768,7 +767,8 @@ CRC = 3610A686
 
     #[test]
     fn reinstall_budget_blocks_below_peak_and_requires_low_space_confirmation() {
-        let dir = std::env::temp_dir().join(format!("gameup-reinstall-budget-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("gameup-reinstall-budget-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let archive = dir.join("game.7z");
@@ -807,7 +807,10 @@ CRC = 3610A686
             confirm_low_space_risk: true,
             available_space_override: Some(1024),
         };
-        assert_eq!(disk::enforce_budget(Some(1024), acct, &confirmed_low), Ok(()));
+        assert_eq!(
+            disk::enforce_budget(Some(1024), acct, &confirmed_low),
+            Ok(())
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

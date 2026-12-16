@@ -11,9 +11,9 @@ use gameup::disk::DiskAccounting;
 use gameup::tui::model::{Confirm, Model, PlanOutcome, RunOutcome, Screen};
 use gameup::tui::view;
 use gameup::updater::{PlanSummary, PlannedChange, UpdateEvent, UpdateReport};
+use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Position;
-use ratatui::Terminal;
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
@@ -113,7 +113,10 @@ fn main_screen_shows_menu_selection_and_hints() {
     model.set_size(80, 24);
     let (lines, _) = render(&model, 80, 24);
     assert!(lines[0].contains("GameUP"), "title row: {}", lines[0]);
-    for (i, item) in ["Update", "Install", "Cleanup", "Help", "Quit"].iter().enumerate() {
+    for (i, item) in ["Update", "Install", "Cleanup", "Help", "Quit"]
+        .iter()
+        .enumerate()
+    {
         assert!(
             lines[3 + i].contains(item),
             "menu row {}: {}",
@@ -337,7 +340,10 @@ fn confirm_modal_shows_warning_and_clickable_buttons() {
     let (lines, _) = render(&model, 80, 24);
     let joined = lines.join("\n");
     assert!(joined.contains("non-atomic"), "risk warning: {joined}");
-    assert!(joined.contains("Yes") && joined.contains("No"), "modal buttons");
+    assert!(
+        joined.contains("Yes") && joined.contains("No"),
+        "modal buttons"
+    );
     // The buttons sit exactly on the confirm regions the model hit-tests.
     let regions = model.regions();
     assert!(
@@ -418,7 +424,10 @@ fn completion_prompt_shows_clean_and_keep_choices() {
     let (lines, _) = render(&model, 80, 24);
     let joined = lines.join("\n").to_lowercase();
     assert!(joined.contains("clean"), "clean-now choice: {joined}");
-    assert!(joined.contains("keep") || joined.contains("later"), "defer choice");
+    assert!(
+        joined.contains("keep") || joined.contains("later"),
+        "defer choice"
+    );
     assert!(lines[22].contains("Clean now"), "{}", lines[22]);
     assert!(lines[22].contains("Keep"), "{}", lines[22]);
 }
@@ -430,7 +439,10 @@ fn cleanup_screen_lists_deferred_items() {
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down)); // Cleanup (item 2)
     model.handle_key(key(KeyCode::Enter));
-    model.apply_cleanup_list(vec!["/tmp/gameup/work-1".into(), "/tmp/gameup/work-2".into()]);
+    model.apply_cleanup_list(vec![
+        "/tmp/gameup/work-1".into(),
+        "/tmp/gameup/work-2".into(),
+    ]);
     let (lines, _) = render(&model, 80, 24);
     let joined = lines.join("\n");
     assert!(joined.contains("/tmp/gameup/work-1"), "{joined}");

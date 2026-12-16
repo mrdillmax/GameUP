@@ -5,17 +5,17 @@
 //! commands the model asks the front-end to execute.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use gameup::lifecycle::CleanupReport;
-use ratatui::layout::Rect;
-use std::path::Path;
 use gameup::diff::ChangeReason;
 use gameup::disk::DiskAccounting;
+use gameup::lifecycle::CleanupReport;
 use gameup::reinstall::{ArchiveFormat, ReinstallPlan, ReinstallReport};
 use gameup::tui::model::{
-    peers_text_column, Action, Command, Confirm, Model, PlanOutcome, PlanSection, RunOutcome,
-    Screen, SourceMode, TargetState, WorkPhase,
+    Action, Command, Confirm, Model, PlanOutcome, PlanSection, RunOutcome, Screen, SourceMode,
+    TargetState, WorkPhase, peers_text_column,
 };
 use gameup::updater::{PlanSummary, PlannedChange, UpdateEvent, UpdateReport};
+use ratatui::layout::Rect;
+use std::path::Path;
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
@@ -78,7 +78,10 @@ fn main_menu_moves_selection_and_quit_key_exits() {
     // On Main, 'q' quits.
     model.handle_key(key(KeyCode::Up));
     assert_eq!(model.main_selection(), 0);
-    assert_eq!(model.handle_key(key(KeyCode::Char('q'))), Some(Command::Quit));
+    assert_eq!(
+        model.handle_key(key(KeyCode::Char('q'))),
+        Some(Command::Quit)
+    );
 }
 
 #[test]
@@ -104,7 +107,10 @@ fn menu_items_open_their_screens() {
     // Cleanup (item 2) opens the cleanup screen and asks the front-end to
     // load the deferred-cleanup registry.
     model.handle_key(key(KeyCode::Down));
-    assert_eq!(model.handle_key(key(KeyCode::Enter)), Some(Command::LoadCleanup));
+    assert_eq!(
+        model.handle_key(key(KeyCode::Enter)),
+        Some(Command::LoadCleanup)
+    );
     assert_eq!(model.screen(), Screen::Cleanup);
     model.handle_key(key(KeyCode::Esc));
     assert_eq!(model.screen(), Screen::Main);
@@ -165,7 +171,11 @@ fn empty_source_is_rejected_with_a_status_hint() {
     let mut model = Model::new();
     model.handle_key(key(KeyCode::Enter)); // -> Source
     assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
-    assert_eq!(model.screen(), Screen::Source, "empty path must not advance");
+    assert_eq!(
+        model.screen(),
+        Screen::Source,
+        "empty path must not advance"
+    );
     assert!(model.status().is_some());
 
     // Typing clears the hint; Esc returns to Main.
@@ -367,7 +377,11 @@ fn plan_phase_streams_events_and_reaches_plan_screen() {
 
     model.apply_event(&UpdateEvent::ParsingArchive);
     assert!(
-        model.working().log.iter().any(|l| l.contains("central directory")),
+        model
+            .working()
+            .log
+            .iter()
+            .any(|l| l.contains("central directory")),
         "planning log should mention the archive parse phase"
     );
 
@@ -490,7 +504,10 @@ fn torrent_run_completion_prompt_offers_clean_now_or_defer() {
     // dismissing the result offers cleanup choices.
     model.handle_key(key(KeyCode::Enter));
     assert_eq!(model.screen(), Screen::CompletionPrompt);
-    assert_eq!(model.handle_key(key(KeyCode::Char('y'))), Some(Command::CleanWorkNow));
+    assert_eq!(
+        model.handle_key(key(KeyCode::Char('y'))),
+        Some(Command::CleanWorkNow)
+    );
 
     // A deferred choice registers the work data for later cleanup.
     let mut model2 = Model::new();
@@ -498,7 +515,10 @@ fn torrent_run_completion_prompt_offers_clean_now_or_defer() {
     to_torrent_result(&mut model2);
     model2.handle_key(key(KeyCode::Enter)); // result -> prompt
     assert_eq!(model2.screen(), Screen::CompletionPrompt);
-    assert_eq!(model2.handle_key(key(KeyCode::Char('n'))), Some(Command::DeferWork));
+    assert_eq!(
+        model2.handle_key(key(KeyCode::Char('n'))),
+        Some(Command::DeferWork)
+    );
     // The front-end reports the outcome; the model returns to Main.
     model2.apply_work_done("Temporary work data kept for later cleanup.".into());
     assert_eq!(model2.screen(), Screen::Main);
@@ -509,7 +529,10 @@ fn torrent_run_completion_prompt_offers_clean_now_or_defer() {
     to_torrent_result(&mut model3);
     model3.handle_key(key(KeyCode::Enter)); // result -> prompt
     assert_eq!(model3.screen(), Screen::CompletionPrompt);
-    assert_eq!(model3.handle_key(key(KeyCode::Enter)), Some(Command::DeferWork));
+    assert_eq!(
+        model3.handle_key(key(KeyCode::Enter)),
+        Some(Command::DeferWork)
+    );
 }
 
 #[test]
@@ -631,7 +654,10 @@ fn cleanup_screen_lists_items_and_confirms_removal() {
     // Enter asks for confirmation; 'y' removes the items now.
     model.handle_key(key(KeyCode::Enter));
     assert_eq!(model.confirm(), Some(&Confirm::Cleanup { count: 1 }));
-    assert_eq!(model.handle_key(key(KeyCode::Char('y'))), Some(Command::CleanupNow));
+    assert_eq!(
+        model.handle_key(key(KeyCode::Char('y'))),
+        Some(Command::CleanupNow)
+    );
 
     model.apply_cleanup_done(CleanupReport {
         removed_items: vec!["/tmp/gameup/work-1".into()],
@@ -961,10 +987,7 @@ fn torrent_options_expose_peers_dht_and_lsd() {
     assert_eq!(model.peers_text(), "127.0.0.1:6881 10.0.0.2:51413");
 
     // Ctrl/Alt-modified characters never leak into text inputs.
-    model.handle_key(KeyEvent::new(
-        KeyCode::Char('c'),
-        KeyModifiers::CONTROL,
-    ));
+    model.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
     assert_eq!(model.peers_text(), "127.0.0.1:6881 10.0.0.2:51413");
 
     let cmd = model.handle_key(key(KeyCode::Enter));
@@ -993,7 +1016,12 @@ fn install_options_start_a_target_check_before_planning() {
 
     // Install checks the target directory before planning.
     let cmd = model.handle_key(key(KeyCode::Enter));
-    assert_eq!(cmd, Some(Command::TargetCheck { target: "/tmp/new-game".into() }));
+    assert_eq!(
+        cmd,
+        Some(Command::TargetCheck {
+            target: "/tmp/new-game".into()
+        })
+    );
 
     // A non-empty target asks for replacement confirmation; confirming
     // proceeds to planning on the Working screen (progress must be shown).
@@ -1002,9 +1030,7 @@ fn install_options_start_a_target_check_before_planning() {
     let cmd = model.handle_key(key(KeyCode::Char('y')));
     let req = match cmd {
         Some(Command::Plan(req)) => req,
-        other => panic!(
-            "expected a Plan command after replacement confirmation, got {other:?}"
-        ),
+        other => panic!("expected a Plan command after replacement confirmation, got {other:?}"),
     };
     assert_eq!(req.action, Action::Install);
     assert_eq!(req.target, std::path::Path::new("/tmp/new-game"));

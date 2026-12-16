@@ -249,8 +249,8 @@ impl ZipArchive {
             // Estimate until the local header is resolved: the local header is
             // 30 bytes + filename + extra field; local name/extra lengths are
             // usually identical to the central directory ones.
-            let estimated_data_offset = local_header_offset
-                .saturating_add(LFH_LEN + name_len + extra_len);
+            let estimated_data_offset =
+                local_header_offset.saturating_add(LFH_LEN + name_len + extra_len);
 
             entries.push(ZipEntry {
                 filename,
@@ -320,7 +320,10 @@ pub fn resolve_local_header<R: Read + Seek>(
 }
 
 /// Read exactly the compressed bytes of `entry`.
-pub fn read_raw_entry<R: Read + Seek>(reader: &mut R, entry: &ZipEntry) -> Result<Vec<u8>, ZipError> {
+pub fn read_raw_entry<R: Read + Seek>(
+    reader: &mut R,
+    entry: &ZipEntry,
+) -> Result<Vec<u8>, ZipError> {
     let range = entry.data_range();
     let mut buf = vec![0u8; entry.compressed_size as usize];
     reader.seek(SeekFrom::Start(range.start))?;
@@ -329,7 +332,10 @@ pub fn read_raw_entry<R: Read + Seek>(reader: &mut R, entry: &ZipEntry) -> Resul
 }
 
 /// Read, decompress, and CRC32-verify one entry straight from its byte range.
-pub fn extract_entry<R: Read + Seek>(reader: &mut R, entry: &ZipEntry) -> Result<Vec<u8>, ZipError> {
+pub fn extract_entry<R: Read + Seek>(
+    reader: &mut R,
+    entry: &ZipEntry,
+) -> Result<Vec<u8>, ZipError> {
     let raw = read_raw_entry(reader, entry)?;
     let data = decompress(entry.compression_method, &raw, entry.uncompressed_size)?;
     if data.len() as u64 != entry.uncompressed_size {
@@ -387,9 +393,9 @@ pub fn extract_entry_to<R: Read + Seek, W: Write>(
     let mut hasher = crc32fast::Hasher::new();
     let mut total = 0u64;
     loop {
-        let n = dec
-            .read(&mut buf)
-            .map_err(|e| ZipError::Corrupt(format!("decompression error in '{}': {e}", entry.filename)))?;
+        let n = dec.read(&mut buf).map_err(|e| {
+            ZipError::Corrupt(format!("decompression error in '{}': {e}", entry.filename))
+        })?;
         if n == 0 {
             break;
         }
@@ -520,9 +526,7 @@ fn apply_zip64_extra(
             let mut p = 0usize;
             let mut take_u64 = |dst: &mut u64| -> Result<(), ZipError> {
                 if p + 8 > body.len() {
-                    return Err(ZipError::Corrupt(
-                        "ZIP64 extra field truncated".into(),
-                    ));
+                    return Err(ZipError::Corrupt("ZIP64 extra field truncated".into()));
                 }
                 *dst = le_u64(body, p);
                 p += 8;
@@ -572,10 +576,8 @@ mod tests {
     use std::path::PathBuf;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "gameup-ziparch-test-{}-{tag}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("gameup-ziparch-test-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -627,8 +629,15 @@ mod tests {
         );
 
         let archive = ZipArchive::open(&zip_path).unwrap();
-        let names: Vec<_> = archive.entries.iter().map(|e| e.filename.as_str()).collect();
-        assert_eq!(names, ["assets/first.bin", "data/middle.txt", "assets/last.bin"]);
+        let names: Vec<_> = archive
+            .entries
+            .iter()
+            .map(|e| e.filename.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["assets/first.bin", "data/middle.txt", "assets/last.bin"]
+        );
         assert!(archive.entries.iter().all(|e| e.header_verified));
 
         for e in &archive.entries {
@@ -731,19 +740,19 @@ mod tests {
         let mut lazy = ZipArchive::parse_tail(&mut file, file_len).unwrap();
         assert_eq!(lazy.entries.len(), eager.entries.len());
         assert!(lazy.entries.iter().all(|e| !e.header_verified));
-        assert_eq!(lazy.central_directory_offset, eager.central_directory_offset);
+        assert_eq!(
+            lazy.central_directory_offset,
+            eager.central_directory_offset
+        );
         assert_eq!(lazy.central_directory_size, eager.central_directory_size);
 
         // Resolving local headers makes them match the eager parse exactly.
         for (lazy_entry, eager_entry) in lazy.entries.iter_mut().zip(&eager.entries) {
-            assert_eq!(
-                lazy_entry.span_with_header(),
-                {
-                    let mut guessed = lazy_entry.clone();
-                    guessed.compressed_data_offset = lazy_entry.data_range().start;
-                    guessed.span_with_header()
-                }
-            );
+            assert_eq!(lazy_entry.span_with_header(), {
+                let mut guessed = lazy_entry.clone();
+                guessed.compressed_data_offset = lazy_entry.data_range().start;
+                guessed.span_with_header()
+            });
             resolve_local_header(&mut file, lazy_entry, file_len).unwrap();
             assert!(lazy_entry.header_verified);
             assert_eq!(lazy_entry, eager_entry);
