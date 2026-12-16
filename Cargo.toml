@@ -8,6 +8,7 @@ anyhow = "1"
 clap = { version = "4.6.10", features = ["derive"] }
 crc32fast = "1"
 crossterm = "0.29.0"
+eframe = "0.38"
 flate2 = "1"
 libc = "0.2"
 ratatui = "0.30.2"

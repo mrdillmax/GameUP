@@ -11,10 +11,13 @@
 //!   extraction) via 7-Zip.
 //! * [`settings`] — persisted app/network settings.
 //! * [`lifecycle`] — declared deferred cleanup for work and optional data.
+//! * [`worker`] — panic-guard for front-end worker threads.
+//! * [`gui`] — native desktop front-end state and glue (SPEC C7).
 
 pub mod diff;
 pub mod disk;
 pub mod format;
+pub mod gui;
 pub mod lifecycle;
 pub mod lt;
 pub mod manifest;
@@ -24,4 +27,5 @@ pub mod settings;
 pub mod torrent;
 pub mod tui;
 pub mod updater;
+pub mod worker;
 pub mod ziparch;

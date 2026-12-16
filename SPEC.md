@@ -143,13 +143,21 @@ archive and one loopback torrent scenario.
 
 - Desktop GUI over the same core with the same plan/options/progress/result
   flows as C6, including disk impact and deletion controls. Built with
-  `egui`/`eframe` (native Rust, no webview/Node dependency) over the shared
-  UI-independent state/model layer; mouse and keyboard input supported.
+  `egui`/`eframe` (native Rust, no webview/Node dependency); mouse and
+  keyboard input supported. Shipped as a separate `gameup-gui` binary; the
+  bare `gameup` entry stays the TUI.
+- The GUI owns its egui state layer (no I/O in it) and reuses the library
+  core commands and workers directly; it does not share the TUI model.
+  One window: screens are pages within it and confirmations are egui modal
+  dialogs over the same window. There is no in-app help screen; egui
+  widgets are self-explanatory and the manual checklist doc carries the
+  procedure documentation.
 
-Ready when the GUI builds on Linux, its state/model layer is covered by
-automated headless tests, all C6 flows are reachable through widgets (with
-keyboard and mouse), and a documented manual checklist passes against local
-archive and torrent sources.
+Ready when the GUI builds on Linux, its state layer is covered by automated
+headless tests (no display required), all C6 flows except the in-app help
+screen are reachable through widgets (with keyboard and mouse), and a
+documented manual checklist passes against local archive and loopback
+torrent sources.
 
 ### C8 — Peer-to-peer sharing of updates between people
 

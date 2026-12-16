@@ -85,11 +85,30 @@ Implementation proceeds task by task in dependency order; tests come first.
 ### T6 — GUI (C7)
 
 - Dependencies: T4.
-- Scope: `egui`/`eframe` native desktop GUI (no webview/Node) covering the same
-  flows as T5, including disk impact, deletion controls, low-space mode risk
-  confirmation, cleanup prompt, progress, result; mouse and keyboard input.
-- Verification: automated headless model/state tests; Linux build; documented
-  manual checklist against local archive and torrent.
+- Scope: `egui`/`eframe` native desktop GUI (no webview/Node) covering the
+  same flows as T5 except the in-app help screen, including disk impact,
+  deletion controls, low-space mode risk confirmation, cleanup prompt,
+  progress, result; mouse and keyboard input. Separate `gameup-gui` binary;
+  one window with page-style screens and egui modal confirmation dialogs;
+  GUI-owned egui state layer reusing the core commands/workers (not the TUI
+  model).
+- Slices:
+  1. Scaffolding: `gameup-gui` binary, egui/eframe dependency, window with
+     main-menu navigation, headless state-layer tests, and worker plumbing:
+     the shared panic-guard (`src/worker.rs`, used by both front-ends) plus
+     a generic worker spawn; the concrete plan/run workers and the progress
+     channel land with the flows in slices 2–3.
+  2. Source/target/prefix forms, options (force reinstall, manifest, orphan
+     deletion, low-space risk, DHT/LSD/peers), plan review with deletion
+     keep-selection and disk impact.
+  3. Execution: working/progress screen, confirmation modals (low-space,
+     install-replace, deletion, cleanup), result, completion prompt,
+     cleanup, error screens.
+  4. Polish/docs: keyboard and mouse reachability of every flow,
+     `docs/gui-checklist.md`, manual verification against a local archive
+     and a loopback torrent.
+- Verification: automated headless state tests (no display); Linux build;
+  documented manual checklist against local archive and torrent.
 - Independent of: T5, T7.
 
 ### T7 — P2P update sharing between people (C8)

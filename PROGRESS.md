@@ -124,6 +124,20 @@ Updated: 2026-12-16
   duplication that drifted. New `CODING_STANDARDS.md` (read by the
   code-review Standards axis): silently skipped tests are coverage holes
   unless documented as intentional; fixtures come from library crates.
+- [x] T6 slice 1 — GUI scaffolding: `egui`/`eframe` 0.38 dependency and the
+  separate `gameup-gui` binary (bare `gameup` stays the TUI); GUI-owned
+  headless state layer `src/gui/state.rs` (typed `MenuItem` menu with
+  exhaustive activation dispatch, wrapping selection, Source/Cleanup
+  screens, `back_to_main`, `GuiCommand::Quit`) and front-end glue
+  `src/gui/app.rs` with a generic `spawn_worker`; the panic-to-error worker
+  guard was extracted into a shared `src/worker.rs` used by both front-ends
+  (review fix, replaces a verbatim copy from the TUI app); one-window
+  eframe app rendering the menu with placeholder Source/Cleanup pages and a
+  Back button. No in-app help screen (SPEC C7 updated accordingly); PLAN
+  slice-1 wording clarified (concrete plan/run workers + progress channel
+  land with slices 2–3). Tests: `tests/gui_state.rs` (6) + `tests/gui_app.rs`
+  (4), headless, no display; smoke-run of the binary on a real display.
+  113 tests green, clippy clean.
 
 ## Agreed decisions
 
@@ -156,17 +170,20 @@ Updated: 2026-12-16
   state/model layer for headless tests; keyboard-primary with mouse support
   (clicks, selections, scrolling) and keyboard equivalents for every mouse
   action.
-- [x] GUI stack: `egui`/`eframe` native Rust over the shared state/model layer
-  (no webview/Node), mouse and keyboard input, headless model/state tests.
+- [x] GUI stack: `egui`/`eframe` native Rust as a separate `gameup-gui`
+  binary; GUI-owned headless state layer reusing the core commands/workers
+  (not the TUI model); one window with page-style screens and egui modal
+  confirmation dialogs; no in-app help screen (the checklist doc carries
+  procedure docs); mouse and keyboard input; headless state tests.
 
 ## In progress
 
-- None. T5 (C6) is complete; `HANDOFF.md` has been removed.
+- T6 (C7) slice 2: source/target/prefix forms, options, and plan review
+  (see `PLAN.md` T6 slices).
 
 ## Next
 
-1. T6 (C7) — GUI (egui/eframe over the shared state/model layer; independent
-   of T5/T7).
+1. T6 slices 2–4 per `PLAN.md`.
 2. Optional features follow `PLAN.md` dependencies.
 
 ## Blocked / Open questions
