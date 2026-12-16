@@ -324,9 +324,9 @@ pub const MENU_ITEMS: [&str; 5] = ["Update", "Install", "Cleanup", "Help", "Quit
 pub const HELP_LINES: &[&str] = &[
     "Keys (every action is reachable without the mouse)",
     "  Enter            activate / continue / start",
-    "  Esc              back one step; closes dialogs",
+    "  Esc              back one step; closes dialogs; ignored during a run",
     "  q                quit from the menu; back from Help/Cleanup",
-    "  Up/Down or j/k   move the selection",
+    "  Up/Down or j/k   move the selection (j/k: menu/options only)",
     "  Tab              source mode (Archive/Torrent); plan section",
     "  Space            toggle checkboxes; keep a deletion row",
     "  PageUp/PageDown  scroll lists (mouse-wheel equivalent)",

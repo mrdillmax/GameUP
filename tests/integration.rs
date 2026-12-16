@@ -1024,3 +1024,75 @@ fn cli_non_interactive_update_requires_confirm_delete_and_supports_keep() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn leech_session_on_existing_save_data_does_not_hang() {
+    // A leech session whose save_dir already holds data from an earlier
+    // session on the same torrent must still become ready: the TUI torrent
+    // flow plans into the work dir (leaving the downloaded pieces there) and
+    // then runs a second session against the same save_dir.
+    let dir = temp_dir("reused-save-dir");
+    let archive = dir.join("game.zip");
+    build_zip(&archive, &[("a.txt", b"alpha"), ("b.txt", b"beta")]);
+    let target = dir.join("install");
+
+    let bytes = torrent::create_torrent_bytes(&archive, 32 * 1024).unwrap();
+    let seed_port = torrent::pick_free_port().unwrap();
+    let mut seeder = Seeder::start(bytes.clone(), &archive, seed_port, false).unwrap();
+
+    let save_dir = dir.join("work");
+    let progress = Progress::new(|_| {});
+    let options = SelectiveOptions {
+        deletion: gameup::diff::DeletionOptions {
+            confirm_delete: true,
+            ..Default::default()
+        },
+        disk: gameup::disk::DiskBudgetOptions::default(),
+        ..Default::default()
+    };
+    let reinstall_options = ReinstallOptions {
+        deletion: gameup::diff::DeletionOptions {
+            confirm_delete: true,
+            ..Default::default()
+        },
+        disk: gameup::disk::DiskBudgetOptions::default(),
+        ..Default::default()
+    };
+    let config = |port: u16| TorrentConfig {
+        save_dir: save_dir.clone(),
+        listen_port: port,
+        initial_peers: vec![format!("127.0.0.1:{seed_port}")],
+        enable_dht: false,
+        enable_lsd: false,
+        enable_upnp: false,
+        timeout: Duration::from_secs(15),
+    };
+
+    // First session: plans (and downloads into save_dir), like the TUI plan.
+    let reader = gameup::torrent::TorrentReader::open(
+        TorrentSourceSpec::Bytes(bytes.clone()),
+        config(torrent::pick_free_port().unwrap()),
+    )
+    .unwrap();
+    updater::plan_from_open_torrent(reader, &target, &options, &progress).unwrap();
+    assert!(save_dir.join("game.zip").exists(), "plan left data in save_dir");
+
+    // Second session on the same save_dir: must not hang waiting for a hash
+    // check that a paused torrent never runs.
+    let outcome = updater::update_from_torrent_auto(
+        TorrentSourceSpec::Bytes(bytes.clone()),
+        config(torrent::pick_free_port().unwrap()),
+        &target,
+        &options,
+        &reinstall_options,
+        false,
+        &progress,
+    )
+    .unwrap();
+    assert!(matches!(outcome, updater::UpdateOutcome::Selective(_)));
+    assert_eq!(std::fs::read(target.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(std::fs::read(target.join("b.txt")).unwrap(), b"beta");
+
+    seeder.tick();
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -217,7 +217,25 @@ int lt_session_add_torrent(LtSession *s, const unsigned char *data, size_t len,
     if (seed_mode) {
       s->th.resume();
     } else {
-      s->th.pause();
+      // A paused torrent is never hash-checked by libtorrent, so a leech
+      // session finding existing data in save_path would wait forever for
+      // the check. Apply the zero-priority vector while still paused (no
+      // piece can be requested), then resume: nothing is downloaded until
+      // the caller selects pieces, and the hash check runs immediately.
+      auto ti = s->th.torrent_file();
+      if (ti) {
+        std::vector<lt::download_priority_t> zeros;
+        zeros.reserve(static_cast<size_t>(ti->num_pieces()));
+        for (int i = 0; i < ti->num_pieces(); ++i) {
+          zeros.emplace_back(lt::dont_download);
+        }
+        s->th.prioritize_pieces(zeros);
+        s->selective_zeroed = true;
+        s->th.resume();
+        s->started = true;
+      } else {
+        s->th.pause();
+      }
     }
     return 0;
   } catch (std::exception const &e) {
@@ -257,8 +275,9 @@ int lt_session_add_magnet(LtSession *s, const char *uri, const char *save_path,
     s->seed_mode = false;
     s->selective_zeroed = false;
     // A magnet has no metadata yet, so it cannot be paused without also
-    // blocking metadata exchange; the zero-priority vector is applied as soon
-    // as metadata_received_alert is processed.
+    // blocking metadata exchange, and the zero-priority vector needs the
+    // piece count from that metadata. It stays unpaused; the caller's first
+    // piece selection replaces the default priorities.
     s->started = true;
     return 0;
   } catch (std::exception const &e) {

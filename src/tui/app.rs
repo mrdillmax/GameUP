@@ -37,6 +37,29 @@ use std::time::Duration;
 /// CLI default.
 const TORRENT_TIMEOUT_SECS: u64 = 600;
 
+/// Run a worker body, turning a panic into an error result. The event loop
+/// only hears back through the channel, so a panicking plan/run worker would
+/// otherwise leave the UI frozen on the Working screen (where Ctrl+C is
+/// ignored by design).
+fn guard_worker<T, F>(body: F) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String>,
+{
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+        Ok(result) => result,
+        Err(payload) => {
+            let message = if let Some(s) = payload.downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "unknown panic payload".to_string()
+            };
+            Err(format!("internal error: worker panicked: {message}"))
+        }
+    }
+}
+
 /// Messages a worker sends back to the event loop.
 enum WorkerMsg {
     /// A progress event streamed from a plan/run worker.
@@ -147,7 +170,10 @@ fn event_loop(terminal: &mut TuiTerminal) -> std::io::Result<()> {
                 Event::Key(key) => {
                     if is_ctrl_c(&key) {
                         // Ctrl+C quits when nothing is running; during a run
-                        // the operation cannot be cancelled (the help says so).
+                        // the operation cannot be cancelled (the help says
+                        // so). Note: quitting from the completion prompt
+                        // discards the pending clean/defer choice — the work
+                        // data is removed with the process.
                         if app.model.screen() != Screen::Working {
                             break;
                         }
@@ -284,7 +310,7 @@ impl App {
         let tx = self.tx.clone();
         let req = req.clone();
         thread::spawn(move || {
-            let result = plan_work(&req, save_dir.as_deref(), &progress);
+            let result = guard_worker(|| plan_work(&req, save_dir.as_deref(), &progress));
             let _ = tx.send(WorkerMsg::Plan(result));
         });
     }
@@ -307,7 +333,7 @@ impl App {
         let tx = self.tx.clone();
         let req = req.clone();
         thread::spawn(move || {
-            let result = run_work(&req, save_dir.as_deref(), &progress);
+            let result = guard_worker(|| run_work(&req, save_dir.as_deref(), &progress));
             let _ = tx.send(WorkerMsg::Run(result));
         });
     }
@@ -624,4 +650,34 @@ fn non_zip_message(format: Option<&ArchiveFormat>, req: &RunRequest, archive_siz
         ));
     }
     message
+}
+#[cfg(test)]
+mod tests {
+    use super::guard_worker;
+
+    #[test]
+    fn guard_worker_passes_through_ok_and_err() {
+        assert_eq!(guard_worker(|| Ok::<_, String>(7)), Ok(7));
+        assert_eq!(guard_worker(|| Err::<(), String>("boom".into())), Err("boom".into()));
+    }
+
+    #[test]
+    fn guard_worker_turns_a_panic_into_an_error() {
+        let result: Result<(), String> = guard_worker(|| panic!("worker exploded"));
+        let Err(message) = result else {
+            panic!("a panicking worker must not report success");
+        };
+        assert!(
+            message.contains("worker exploded"),
+            "the panic payload must reach the error screen: {message}"
+        );
+    }
+
+    #[test]
+    fn guard_worker_handles_string_payloads() {
+        let result = guard_worker(|| -> Result<(), String> {
+            std::panic::panic_any(String::from("owned payload"))
+        });
+        assert!(result.unwrap_err().contains("owned payload"));
+    }
 }

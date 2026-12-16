@@ -1,7 +1,9 @@
 # GameUP
 
-Rust CLI for updating or installing any local folder from an archive or a
-BitTorrent swarm, downloading only the pieces that cover new or modified files.
+Rust tool for updating or installing any local folder from an archive or a
+BitTorrent swarm, downloading only the pieces that cover new or modified
+files. Running `gameup` without a subcommand starts an interactive terminal
+UI; the CLI subcommands below cover the same operations.
 
 ## How it works
 
@@ -24,6 +26,10 @@ BitTorrent swarm, downloading only the pieces that cover new or modified files.
   added later.
 
 ## Commands
+
+The interactive UI is documented in
+[docs/tui-checklist.md](docs/tui-checklist.md) (keys, mouse controls,
+confirmations, and a manual verification checklist). The CLI subcommands:
 
 ```sh
 # Show planned changes and disk space requirements (no modifications)

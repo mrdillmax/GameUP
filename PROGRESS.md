@@ -82,6 +82,33 @@ Updated: 2026-12-16
   matches the CLI text including the disk-space line. Headless tests: 15
   view render tests (TestBackend), 4 front-end glue tests, 29 model tests —
   96 tests green; clippy clean on new code including the tests.
+- [x] T5 slice 8 — end-to-end pty tests and TUI docs. `tests/tui_pty.rs`
+  spawns the real binary on a libc `openpty`/`fork` pseudo-terminal (80x24,
+  `TERM`, controlling tty) and drives it with real key bytes: menu
+  navigation and quit, a full update plan flow against a ZIP fixture built
+  with the `zip` crate (no external tool, no silent skips), and a full
+  torrent flow against a loopback seeder (C6 "exercised against a local
+  archive AND a loopback torrent" is automated, not just documented).
+  Fixtures are checked with a clean exit status; markers are single
+  contiguous words because ratatui's diff skips unchanged cells with cursor
+  moves, and the run is awaited via the result screen's title (the working
+  log also contains a "written" line). `docs/tui-checklist.md` documents
+  the keys, mouse controls, confirmations, and the manual local-archive and
+  loopback-torrent checks (`gameup seed` + the Peers row); the README links
+  to it and mentions the bare `gameup` entry. Final-review fixes: checklist
+  and `HELP_LINES` corrected (Clean now answers `y` on the completion prompt
+  — `Enter` there is the safe "no"; Esc ignored during a run; `j`/`k` only
+  on the menu/options screens; planning is a step inside Update/Install, not
+  a menu item), plan/run workers wrapped in `guard_worker` so a worker panic
+  reaches the error screen instead of freezing the Working screen, duplicate
+  settings/registry path helpers in `main.rs` replaced by the shared ones,
+  and Ctrl+C-on-completion-prompt behavior documented. Bug found while
+  writing the loopback test and fixed in `native/lt_shim.cpp`: a leech
+  session reusing a `save_dir` that already held data hung forever because
+  a paused torrent is never hash-checked — the zero-priority vector is now
+  applied right after add (before resume), with the integration test
+  `leech_session_on_existing_save_data_does_not_hang` guarding it. 103
+  tests green; T5 (C6) complete.
 
 ## Agreed decisions
 
@@ -119,16 +146,13 @@ Updated: 2026-12-16
 
 ## In progress
 
-- [ ] T5 (C6) — TUI primary interface over the T4 core surface. Slices 1–7
-  are done (model, mouse, view, event loop, workers, bare `gameup` entry).
-  Remaining: slice 8 (pty tests, manual checklist, docs). The full state,
-  decisions, and slice plan are written up in [`HANDOFF.md`](HANDOFF.md).
+- None. T5 (C6) is complete; `HANDOFF.md` has been removed.
 
 ## Next
 
-1. Finish T5 slice 8: pty tests against the real binary, manual checklist
-   (`docs/tui-checklist.md`), final docs pass; then delete `HANDOFF.md`.
-2. T6 follows T4 independently; optional features follow `PLAN.md` dependencies.
+1. T6 (C7) — GUI (egui/eframe over the shared state/model layer; independent
+   of T5/T7).
+2. Optional features follow `PLAN.md` dependencies.
 
 ## Blocked / Open questions
 

@@ -3,7 +3,7 @@ use clap::{Args, Parser, Subcommand};
 use gameup::diff::ChangeReason;
 use gameup::disk;
 use gameup::format::{human, human_signed};
-use gameup::lifecycle::{DeferredCleanup, TemporaryGuard};
+use gameup::lifecycle::{DeferredCleanup, TemporaryGuard, deferred_cleanup_registry_path};
 use gameup::reinstall::{self, ArchiveFormat, ReinstallOptions};
 use gameup::settings::AppSettings;
 use gameup::torrent::{self, Seeder, TorrentConfig, TorrentReader, TorrentSourceSpec};
@@ -310,22 +310,6 @@ impl WorkDir {
     }
 }
 
-fn settings_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("gameup").join("settings.json")
-}
-
-fn deferred_cleanup_registry_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("gameup").join("deferred-cleanup.json")
-}
-
 fn cmd_cleanup() -> Result<()> {
     let registry_path = deferred_cleanup_registry_path();
     let mut registry = DeferredCleanup::load_optional(&registry_path)?;
@@ -360,7 +344,7 @@ fn cmd_cleanup() -> Result<()> {
 }
 
 fn completion_prompt_enabled() -> bool {
-    AppSettings::load_optional(&settings_path())
+    AppSettings::load_optional(&AppSettings::default_path())
         .map(|settings| settings.completion_prompt)
         .unwrap_or(false)
 }
