@@ -139,3 +139,77 @@ fn target_check_command_reports_non_directories_and_replace_confirm() {
     assert_eq!(app.state().screen(), GuiScreen::Options);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+fn wait_for_screen(app: &mut GuiApp, screen: GuiScreen) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.state().screen() != screen && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        app.drain();
+    }
+    assert_eq!(app.state().screen(), screen);
+}
+
+#[test]
+fn run_command_executes_update_and_reaches_the_result_screen() {
+    let dir = std::env::temp_dir().join(format!("gameup-gui-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let archive = dir.join("game.zip");
+    let file = std::fs::File::create(&archive).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    writer.start_file("a.txt", opts).unwrap();
+    writer.write_all(b"alpha").unwrap();
+    writer.start_file("b.txt", opts).unwrap();
+    writer.write_all(b"beta").unwrap();
+    writer.finish().unwrap();
+    let target = dir.join("target");
+
+    let mut state = GuiState::new();
+    state.select(0);
+    state.activate();
+    state.set_source_text(archive.to_str().unwrap());
+    state.set_target_text(target.to_str().unwrap());
+    state.open_options();
+    let plan_cmd = state.request_plan().expect("plan command");
+    let mut app = GuiApp::new(state);
+    app.execute(plan_cmd);
+    wait_for_screen(&mut app, GuiScreen::Plan);
+
+    let run_cmd = app.state_mut().request_run().expect("run command");
+    app.execute(run_cmd);
+    wait_for_screen(&mut app, GuiScreen::Result);
+    let result = app.state().result().expect("result view");
+    assert!(
+        result.lines.iter().any(|line| line.contains("written")),
+        "result should summarize the run: {:?}",
+        result.lines
+    );
+    assert_eq!(
+        std::fs::read_to_string(target.join("a.txt")).unwrap(),
+        "alpha"
+    );
+    assert_eq!(
+        std::fs::read_to_string(target.join("b.txt")).unwrap(),
+        "beta"
+    );
+
+    app.state_mut().dismiss_result();
+    assert_eq!(app.state().screen(), GuiScreen::Main);
+    app.drain();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn clean_work_without_work_data_reports_an_error() {
+    let mut app = GuiApp::new(GuiState::new());
+    app.execute(GuiCommand::CleanWorkNow);
+    assert_eq!(app.state().screen(), GuiScreen::Error);
+    assert!(
+        app.state()
+            .error_text()
+            .unwrap()
+            .contains("no temporary work data")
+    );
+}

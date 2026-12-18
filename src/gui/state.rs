@@ -4,7 +4,10 @@
 //! every flow is testable headlessly (SPEC C7). The front-end feeds it user
 //! actions and executes the [`GuiCommand`]s the state returns.
 
-use crate::flow::{Action, PlanOutcome, RunRequest, SourceMode, TargetState};
+use crate::flow::{Action, PlanOutcome, RunOutcome, RunRequest, SourceMode, TargetState};
+use crate::lifecycle::CleanupReport;
+pub use crate::progress::{ResultView, WorkPhase, WorkingState};
+use crate::updater::UpdateEvent;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -58,7 +61,11 @@ pub enum GuiScreen {
     Working,
     /// Plan review with disk impact and deletion keep-selection.
     Plan,
-    /// Error screen for a failed plan or target check.
+    /// Final result of an update/install.
+    Result,
+    /// Completion prompt: clean temporary work data now or keep for later.
+    CompletionPrompt,
+    /// Error screen for a failed plan, run, or target check.
     Error,
     /// Deferred-cleanup screen.
     Cleanup,
@@ -79,6 +86,8 @@ pub enum GuiAction {
 pub enum GuiCommand {
     /// Leave the GUI.
     Quit,
+    /// Load the deferred-cleanup registry for the cleanup screen.
+    LoadCleanup,
     /// Run the plan phase against the library core.
     Plan(RunRequest),
     /// Classify the install target directory before planning.
@@ -86,13 +95,34 @@ pub enum GuiCommand {
         /// Target directory path from the form.
         target: PathBuf,
     },
+    /// Run the update/install described by the request (after plan and
+    /// deletion confirmation).
+    Run(RunRequest),
+    /// Remove the deferred-cleanup items now.
+    CleanupNow,
+    /// Delete the temporary work data of the finished run now.
+    CleanWorkNow,
+    /// Keep the temporary work data of the finished run for later cleanup.
+    DeferWork,
 }
 
 /// Open confirmation modal dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuiConfirm {
+    /// Low-space mode is non-atomic; the user must acknowledge the risk.
+    LowSpaceRisk,
     /// Install into a non-empty target directory.
     InstallReplace,
+    /// Delete local files absent from the new archive.
+    Deletion {
+        /// Files still scheduled for deletion (not kept).
+        count: usize,
+    },
+    /// Remove deferred-cleanup items.
+    Cleanup {
+        /// Number of registry items that will be removed.
+        count: usize,
+    },
 }
 
 /// GUI-owned options edited on the options page.
@@ -145,6 +175,13 @@ pub struct GuiState {
     error: Option<String>,
     status: Option<String>,
     plan: Option<PlanView>,
+    working: WorkingState,
+    result: Option<ResultView>,
+    cleanup: Vec<PathBuf>,
+    /// Whether the settings enable the post-run completion prompt.
+    completion_prompt: bool,
+    /// Whether the current flow produced torrent work data.
+    work_data: bool,
 }
 
 impl GuiState {
@@ -162,6 +199,11 @@ impl GuiState {
             error: None,
             status: None,
             plan: None,
+            working: WorkingState::default(),
+            result: None,
+            cleanup: Vec::new(),
+            completion_prompt: false,
+            work_data: false,
         }
     }
 
@@ -209,7 +251,7 @@ impl GuiState {
             }
             MenuItem::Cleanup => {
                 self.screen = GuiScreen::Cleanup;
-                None
+                Some(GuiCommand::LoadCleanup)
             }
             MenuItem::Quit => Some(GuiCommand::Quit),
         }
@@ -249,7 +291,7 @@ impl GuiState {
         self.prefix_text = text.into();
     }
 
-    /// Validation hint shown on the form (e.g. a required field is empty).
+    /// Validation hint or completion status shown on the current page.
     pub fn status(&self) -> Option<&str> {
         self.status.as_deref()
     }
@@ -266,6 +308,18 @@ impl GuiState {
         self.options.peers_text = text.into();
     }
 
+    /// Toggle low-space mode from the options page. Enabling it first opens
+    /// the explicit non-atomic risk confirmation; disabling is immediate.
+    pub fn request_low_space(&mut self, enabled: bool) {
+        if enabled {
+            if !self.options.low_space {
+                self.confirm = Some(GuiConfirm::LowSpaceRisk);
+            }
+        } else {
+            self.options.low_space = false;
+        }
+    }
+
     /// Open the options page from the setup form.
     pub fn open_options(&mut self) {
         self.screen = GuiScreen::Options;
@@ -277,12 +331,32 @@ impl GuiState {
     }
 
     /// Answer the open confirmation modal; returns a command when confirming
-    /// starts the plan.
+    /// starts a phase.
     pub fn answer_confirm(&mut self, yes: bool) -> Option<GuiCommand> {
         match self.confirm.take()? {
+            GuiConfirm::LowSpaceRisk => {
+                if yes {
+                    self.options.low_space = true;
+                }
+                None
+            }
             GuiConfirm::InstallReplace => {
                 if yes {
                     self.begin_plan()
+                } else {
+                    None
+                }
+            }
+            GuiConfirm::Deletion { .. } => {
+                if yes {
+                    self.begin_run(true)
+                } else {
+                    None
+                }
+            }
+            GuiConfirm::Cleanup { .. } => {
+                if yes {
+                    Some(GuiCommand::CleanupNow)
                 } else {
                     None
                 }
@@ -304,12 +378,14 @@ impl GuiState {
             }
             GuiScreen::Plan => self.screen = GuiScreen::Options,
             GuiScreen::Error => {
-                self.screen = GuiScreen::Main;
                 self.error = None;
-                self.action = None;
+                self.finish_flow();
             }
             GuiScreen::Cleanup => self.screen = GuiScreen::Main,
-            GuiScreen::Main | GuiScreen::Working => {}
+            GuiScreen::Main
+            | GuiScreen::Working
+            | GuiScreen::Result
+            | GuiScreen::CompletionPrompt => {}
         }
     }
 
@@ -325,7 +401,7 @@ impl GuiState {
             return None;
         }
         self.status = None;
-        let req = self.build_run_request();
+        let req = self.build_run_request(false);
         if self.action == Some(GuiAction::Install) {
             Some(GuiCommand::TargetCheck { target: req.target })
         } else {
@@ -367,6 +443,104 @@ impl GuiState {
         }
     }
 
+    /// Start the run phase, asking for deletion confirmation when local files
+    /// are still scheduled for deletion.
+    pub fn request_run(&mut self) -> Option<GuiCommand> {
+        let pending = self.pending_deletions();
+        if pending > 0 {
+            self.confirm = Some(GuiConfirm::Deletion { count: pending });
+            None
+        } else {
+            self.begin_run(false)
+        }
+    }
+
+    fn pending_deletions(&self) -> usize {
+        let Some(view) = &self.plan else {
+            return 0;
+        };
+        let Some(plan) = view.outcome.plan() else {
+            return 0;
+        };
+        plan.delete_files
+            .iter()
+            .filter(|file| !view.keep.contains(*file))
+            .count()
+    }
+
+    fn begin_run(&mut self, confirm_delete: bool) -> Option<GuiCommand> {
+        self.working.reset(WorkPhase::Running);
+        self.screen = GuiScreen::Working;
+        Some(GuiCommand::Run(self.build_run_request(confirm_delete)))
+    }
+
+    /// Feed one progress event from a plan/run worker to the working state.
+    pub fn apply_event(&mut self, event: &UpdateEvent) {
+        self.working.apply_event(event);
+    }
+
+    /// Feed the result of the run phase.
+    pub fn apply_run_result(&mut self, result: Result<RunOutcome, String>) {
+        match result {
+            Ok(RunOutcome::Selective(report)) => {
+                self.result = Some(crate::progress::selective_result_view(&report));
+                self.screen = GuiScreen::Result;
+            }
+            Ok(RunOutcome::Reinstall(report)) => {
+                self.result = Some(crate::progress::reinstall_result_view(&report));
+                self.screen = GuiScreen::Result;
+            }
+            Err(message) => self.fail(message),
+        }
+    }
+
+    pub fn working(&self) -> &WorkingState {
+        &self.working
+    }
+
+    pub fn result(&self) -> Option<&ResultView> {
+        self.result.as_ref()
+    }
+
+    /// Dismiss the result screen: offer the torrent work-data completion
+    /// prompt when enabled, otherwise return to the main menu.
+    pub fn dismiss_result(&mut self) {
+        if self.completion_prompt && self.work_data {
+            self.screen = GuiScreen::CompletionPrompt;
+        } else {
+            self.finish_flow();
+        }
+    }
+
+    /// Enable/disable the post-run completion prompt (from settings).
+    pub fn set_completion_prompt(&mut self, enabled: bool) {
+        self.completion_prompt = enabled;
+    }
+
+    /// Ask to delete the finished run's work data now.
+    pub fn request_clean_work(&mut self) -> Option<GuiCommand> {
+        if self.screen == GuiScreen::CompletionPrompt {
+            Some(GuiCommand::CleanWorkNow)
+        } else {
+            None
+        }
+    }
+
+    /// Ask to keep the finished run's work data for later cleanup.
+    pub fn request_defer_work(&mut self) -> Option<GuiCommand> {
+        if self.screen == GuiScreen::CompletionPrompt {
+            Some(GuiCommand::DeferWork)
+        } else {
+            None
+        }
+    }
+
+    /// Report the outcome of cleaning/deferring the run's work data.
+    pub fn apply_work_done(&mut self, status: String) {
+        self.status = Some(status);
+        self.finish_flow();
+    }
+
     /// Report an asynchronous front-end failure as a plain display string on
     /// the error screen.
     pub fn apply_error(&mut self, message: String) {
@@ -400,6 +574,54 @@ impl GuiState {
         self.error.as_deref()
     }
 
+    /// Deferred-cleanup items loaded from the registry.
+    pub fn cleanup_items(&self) -> &[PathBuf] {
+        &self.cleanup
+    }
+
+    /// Feed the deferred-cleanup registry contents.
+    pub fn apply_cleanup_list(&mut self, items: Vec<PathBuf>) {
+        self.cleanup = items;
+        self.status = None;
+    }
+
+    /// Ask to remove the deferred-cleanup items now; opens the confirmation
+    /// dialog, or shows a hint when nothing is registered.
+    pub fn request_cleanup(&mut self) -> Option<GuiCommand> {
+        if self.cleanup.is_empty() {
+            self.status = Some("No deferred cleanup data.".into());
+            None
+        } else {
+            self.status = None;
+            self.confirm = Some(GuiConfirm::Cleanup {
+                count: self.cleanup.len(),
+            });
+            None
+        }
+    }
+
+    /// Report the outcome of removing deferred-cleanup items.
+    pub fn apply_cleanup_done(&mut self, report: CleanupReport) {
+        self.cleanup.clear();
+        self.status = Some(format!(
+            "Cleaned {} bytes from {} deferred item(s).",
+            report.bytes_freed,
+            report.removed_items.len()
+        ));
+        self.screen = GuiScreen::Main;
+        self.confirm = None;
+    }
+
+    fn finish_flow(&mut self) {
+        self.plan = None;
+        self.result = None;
+        self.working.reset(WorkPhase::Planning);
+        self.work_data = false;
+        self.action = None;
+        self.confirm = None;
+        self.screen = GuiScreen::Main;
+    }
+
     fn fail(&mut self, message: String) {
         self.error = Some(message);
         self.screen = GuiScreen::Error;
@@ -407,16 +629,18 @@ impl GuiState {
     }
 
     fn begin_plan(&mut self) -> Option<GuiCommand> {
-        let req = self.build_run_request();
+        let req = self.build_run_request(false);
         self.begin_plan_with(req)
     }
 
     fn begin_plan_with(&mut self, req: RunRequest) -> Option<GuiCommand> {
+        self.work_data = self.source_mode == SourceMode::Torrent;
+        self.working.reset(WorkPhase::Planning);
         self.screen = GuiScreen::Working;
         Some(GuiCommand::Plan(req))
     }
 
-    fn build_run_request(&self) -> RunRequest {
+    fn build_run_request(&self, confirm_delete: bool) -> RunRequest {
         let prefix = self.prefix_text.clone();
         RunRequest {
             action: match self.action {
@@ -435,8 +659,12 @@ impl GuiState {
             manifest: self.options.manifest,
             delete_orphans: self.options.delete_orphans,
             low_space: self.options.low_space,
-            confirm_delete: false,
-            keep_files: BTreeSet::new(),
+            confirm_delete,
+            keep_files: self
+                .plan
+                .as_ref()
+                .map(|view| view.keep.clone())
+                .unwrap_or_default(),
             dht: self.options.dht,
             lsd: self.options.lsd,
             peers: self
@@ -452,10 +680,13 @@ impl GuiState {
         let action = self.action;
         let menu_selection = self.menu_selection;
         let screen = self.screen;
+        // Persistent settings survive a per-flow form reset.
+        let completion_prompt = self.completion_prompt;
         *self = Self {
             action,
             menu_selection,
             screen,
+            completion_prompt,
             ..Self::new()
         };
     }

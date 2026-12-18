@@ -6,7 +6,7 @@
 //! channel, so the UI stays responsive while planning or running.
 
 use crate::flow::{check_target, plan_work, run_work};
-use crate::lifecycle::{self, CleanupReport, DeferredCleanup, WorkDir};
+use crate::lifecycle::{self, CleanupReport, WorkDir};
 use crate::settings::AppSettings;
 use crate::tui::model::{Command, Model, PlanOutcome, RunOutcome, RunRequest, Screen, SourceMode};
 use crate::tui::view;
@@ -312,10 +312,7 @@ impl App {
     fn spawn_cleanup_list(&self) {
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let result =
-                DeferredCleanup::load_optional(&lifecycle::deferred_cleanup_registry_path())
-                    .map(|registry| registry.items().to_vec())
-                    .map_err(|err| format!("cannot load the cleanup registry: {err}"));
+            let result = lifecycle::load_cleanup_items().map_err(|err| err.to_string());
             let _ = tx.send(WorkerMsg::CleanupList(result));
         });
     }
@@ -323,22 +320,7 @@ impl App {
     fn spawn_cleanup_now(&self) {
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let result = (|| -> Result<CleanupReport, String> {
-                let path = lifecycle::deferred_cleanup_registry_path();
-                let mut registry = DeferredCleanup::load_optional(&path)
-                    .map_err(|err| format!("cannot load the cleanup registry: {err}"))?;
-                let report = registry
-                    .cleanup()
-                    .map_err(|err| format!("cleanup failed: {err}"))?;
-                match std::fs::remove_file(&path) {
-                    Ok(()) => {}
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(err) => {
-                        return Err(format!("cannot remove cleanup registry: {err}"));
-                    }
-                }
-                Ok(report)
-            })();
+            let result = lifecycle::cleanup_deferred().map_err(|err| err.to_string());
             let _ = tx.send(WorkerMsg::CleanupDone(result));
         });
     }
@@ -367,22 +349,12 @@ impl App {
         };
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let result = (|| -> Result<String, String> {
-                let path = work.path().to_path_buf();
-                let registry_path = lifecycle::deferred_cleanup_registry_path();
-                let mut registry = DeferredCleanup::load_optional(&registry_path)
-                    .map_err(|err| format!("cannot load the cleanup registry: {err}"))?;
-                registry.register(path.clone());
-                registry
-                    .save(&registry_path)
-                    .map_err(|err| format!("cannot save the cleanup registry: {err}"))?;
-                work.defer_cleanup();
-                Ok("Temporary work data kept for later cleanup.".to_string())
-            })()
-            // On any failure the work guard is dropped and its directory is
-            // removed with it; say so instead of leaving the user thinking
-            // the data is still around.
-            .map_err(|err| format!("{err} (the temporary work data was removed)"));
+            let result = lifecycle::defer_work(&mut work)
+                .map(|()| "Temporary work data kept for later cleanup.".to_string())
+                // On any failure the work guard is dropped and its directory
+                // is removed with it; say so instead of leaving the user
+                // thinking the data is still around.
+                .map_err(|err| format!("{err} (the temporary work data was removed)"));
             let _ = tx.send(WorkerMsg::WorkDone(result));
         });
     }

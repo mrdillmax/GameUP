@@ -5,9 +5,12 @@
 
 use gameup::diff::ChangeReason;
 use gameup::disk::DiskAccounting;
-use gameup::flow::{Action, PlanOutcome, SourceMode, TargetState};
-use gameup::gui::state::{GuiAction, GuiCommand, GuiConfirm, GuiScreen, GuiState, MenuItem};
-use gameup::updater::{PlanSummary, PlannedChange};
+use gameup::flow::{Action, PlanOutcome, RunOutcome, SourceMode, TargetState};
+use gameup::gui::state::{
+    GuiAction, GuiCommand, GuiConfirm, GuiScreen, GuiState, MenuItem, WorkPhase,
+};
+use gameup::lifecycle::CleanupReport;
+use gameup::updater::{PlanSummary, PlannedChange, UpdateEvent, UpdateReport};
 use std::path::PathBuf;
 
 fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
@@ -93,7 +96,7 @@ fn cleanup_opens_the_cleanup_screen() {
             .position(|&item| item == MenuItem::Cleanup)
             .expect("the menu has a Cleanup item"),
     );
-    assert_eq!(state.activate(), None);
+    assert_eq!(state.activate(), Some(GuiCommand::LoadCleanup));
     assert_eq!(state.screen(), GuiScreen::Cleanup);
     assert_eq!(state.action(), None);
 }
@@ -287,4 +290,284 @@ fn plan_result_error_shows_the_error_screen() {
     state.back();
     assert_eq!(state.screen(), GuiScreen::Main);
     assert_eq!(state.error_text(), None);
+}
+
+fn update_state(source: &str, target: &str) -> GuiState {
+    let mut state = GuiState::new();
+    state.select(0);
+    state.activate();
+    state.set_source_text(source);
+    state.set_target_text(target);
+    state.open_options();
+    state
+}
+
+fn run_report(written: usize, deleted: usize) -> UpdateReport {
+    UpdateReport {
+        plan: plan_summary(written, 0),
+        files_written: written,
+        files_deleted: deleted,
+        files_kept: vec![],
+        bytes_written: (written * 200) as u64,
+        torrent: None,
+    }
+}
+
+#[test]
+fn low_space_toggle_requires_risk_confirmation() {
+    let mut state = GuiState::new();
+    state.select(0);
+    state.activate();
+    state.open_options();
+    assert!(!state.options().low_space);
+
+    state.request_low_space(true);
+    assert_eq!(state.confirm(), Some(GuiConfirm::LowSpaceRisk));
+    assert!(!state.options().low_space, "must stay off until confirmed");
+    assert_eq!(state.answer_confirm(false), None);
+    assert_eq!(state.confirm(), None);
+    assert!(!state.options().low_space);
+
+    state.request_low_space(true);
+    assert_eq!(state.answer_confirm(true), None);
+    assert!(state.options().low_space);
+
+    state.request_low_space(false);
+    assert!(!state.options().low_space);
+    assert_eq!(state.confirm(), None);
+}
+
+#[test]
+fn plan_run_asks_for_deletion_confirmation_with_keep_selection() {
+    let mut state = update_state("game.zip", "/tmp/target");
+    state.request_plan();
+    state.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(1, 2),
+    }));
+    assert_eq!(state.screen(), GuiScreen::Plan);
+
+    state.toggle_keep(0);
+    assert_eq!(state.request_run(), None);
+    assert_eq!(state.confirm(), Some(GuiConfirm::Deletion { count: 1 }));
+    assert_eq!(state.screen(), GuiScreen::Plan);
+
+    // Refusing the dialog stays on the plan without running.
+    assert_eq!(state.answer_confirm(false), None);
+    assert_eq!(state.confirm(), None);
+    assert_eq!(state.screen(), GuiScreen::Plan);
+
+    // Confirming runs with the keep set and delete confirmation.
+    state.request_run();
+    let Some(GuiCommand::Run(req)) = state.answer_confirm(true) else {
+        panic!("confirming deletion must return a Run command");
+    };
+    assert!(req.confirm_delete);
+    assert!(req.keep_files.contains(&PathBuf::from("old0.bin")));
+    assert_eq!(state.screen(), GuiScreen::Working);
+    assert_eq!(state.working().phase, WorkPhase::Running);
+}
+
+#[test]
+fn keeping_all_deletions_runs_without_confirmation() {
+    let mut state = update_state("game.zip", "/tmp/target");
+    state.request_plan();
+    state.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(1, 2),
+    }));
+    state.toggle_keep(0);
+    state.toggle_keep(1);
+
+    let Some(GuiCommand::Run(req)) = state.request_run() else {
+        panic!("keeping every deletion must start the run directly");
+    };
+    assert!(!req.confirm_delete);
+    assert_eq!(req.keep_files.len(), 2);
+    assert_eq!(state.confirm(), None);
+    assert_eq!(state.screen(), GuiScreen::Working);
+}
+
+#[test]
+fn run_progress_events_update_the_working_state_and_show_result() {
+    let mut state = update_state("game.zip", "/tmp/target");
+    state.request_plan();
+    assert_eq!(state.working().phase, WorkPhase::Planning);
+    state.apply_event(&UpdateEvent::ParsingArchive);
+    assert!(
+        state
+            .working()
+            .log
+            .iter()
+            .any(|line| line.contains("central directory"))
+    );
+
+    state.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(2, 0),
+    }));
+    assert!(matches!(state.request_run(), Some(GuiCommand::Run(_))));
+    assert_eq!(state.working().phase, WorkPhase::Running);
+
+    state.apply_event(&UpdateEvent::FileStarted {
+        index: 0,
+        total: 2,
+        path: "file0.txt".into(),
+        compressed_size: 100,
+        uncompressed_size: 200,
+    });
+    assert_eq!(state.working().file_index, 1);
+    assert_eq!(state.working().file_total, 2);
+    assert_eq!(state.working().current_file.as_deref(), Some("file0.txt"));
+    state.apply_event(&UpdateEvent::FileFinished {
+        index: 0,
+        total: 2,
+        path: "file0.txt".into(),
+        uncompressed_size: 200,
+    });
+    assert_eq!(state.working().bytes_done, 200);
+    assert!(
+        state
+            .working()
+            .log
+            .iter()
+            .any(|line| line.contains("file0.txt"))
+    );
+
+    state.apply_run_result(Ok(RunOutcome::Selective(run_report(2, 1))));
+    assert_eq!(state.screen(), GuiScreen::Result);
+    let result = state.result().expect("result view");
+    assert!(
+        result
+            .lines
+            .iter()
+            .any(|line| line.contains("2 file(s) written")),
+        "result should summarize written files: {:?}",
+        result.lines
+    );
+
+    state.dismiss_result();
+    assert_eq!(state.screen(), GuiScreen::Main);
+    assert!(state.plan_view().is_none());
+    assert!(state.result().is_none());
+}
+
+#[test]
+fn torrent_run_completion_prompt_offers_clean_now_or_defer() {
+    let mut state = update_state("game.torrent", "/tmp/target");
+    state.set_source_mode(SourceMode::Torrent);
+    state.set_completion_prompt(true);
+    assert!(matches!(state.request_plan(), Some(GuiCommand::Plan(_))));
+    state.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(1, 0),
+    }));
+    assert!(matches!(state.request_run(), Some(GuiCommand::Run(_))));
+    state.apply_run_result(Ok(RunOutcome::Selective(run_report(1, 0))));
+    assert_eq!(state.screen(), GuiScreen::Result);
+
+    // Dismissing the result offers cleanup when the prompt is enabled.
+    state.dismiss_result();
+    assert_eq!(state.screen(), GuiScreen::CompletionPrompt);
+    assert_eq!(state.request_clean_work(), Some(GuiCommand::CleanWorkNow));
+
+    // The deferred choice registers the work data for later cleanup.
+    let mut other = update_state("game.torrent", "/tmp/target");
+    other.set_source_mode(SourceMode::Torrent);
+    other.set_completion_prompt(true);
+    other.request_plan();
+    other.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(1, 0),
+    }));
+    other.request_run();
+    other.apply_run_result(Ok(RunOutcome::Selective(run_report(1, 0))));
+    other.dismiss_result();
+    assert_eq!(other.request_defer_work(), Some(GuiCommand::DeferWork));
+    other.apply_work_done("Temporary work data kept for later cleanup.".into());
+    assert_eq!(other.screen(), GuiScreen::Main);
+    assert!(
+        other
+            .status()
+            .is_some_and(|status| status.contains("kept for later"))
+    );
+
+    // Archive runs have no torrent work data, so no prompt is shown even
+    // when the setting is enabled.
+    let mut archive = update_state("game.zip", "/tmp/target");
+    archive.set_completion_prompt(true);
+    archive.request_plan();
+    archive.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(1, 0),
+    }));
+    archive.request_run();
+    archive.apply_run_result(Ok(RunOutcome::Selective(run_report(1, 0))));
+    archive.dismiss_result();
+    assert_eq!(archive.screen(), GuiScreen::Main);
+}
+
+#[test]
+fn completion_prompt_setting_survives_starting_a_flow() {
+    let mut state = GuiState::new();
+    // The setting comes from persisted settings before any menu action.
+    state.set_completion_prompt(true);
+    state.select(0);
+    state.activate();
+    state.set_source_mode(SourceMode::Torrent);
+    state.set_source_text("game.torrent");
+    state.set_target_text("/tmp/target");
+    state.open_options();
+    state.request_plan();
+    state.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(1, 0),
+    }));
+    state.request_run();
+    state.apply_run_result(Ok(RunOutcome::Selective(run_report(1, 0))));
+    state.dismiss_result();
+    assert_eq!(state.screen(), GuiScreen::CompletionPrompt);
+}
+
+#[test]
+fn cleanup_screen_lists_items_confirms_and_reports_removal() {
+    let mut state = GuiState::new();
+    state.select(
+        MenuItem::ALL
+            .iter()
+            .position(|&item| item == MenuItem::Cleanup)
+            .unwrap(),
+    );
+    assert_eq!(state.activate(), Some(GuiCommand::LoadCleanup));
+    assert_eq!(state.screen(), GuiScreen::Cleanup);
+    assert!(state.cleanup_items().is_empty());
+
+    // Nothing to clean: a hint, no dialog, no command.
+    assert_eq!(state.request_cleanup(), None);
+    assert_eq!(state.confirm(), None);
+    assert_eq!(state.status(), Some("No deferred cleanup data."));
+
+    state.apply_cleanup_list(vec!["/tmp/gameup/work-1".into()]);
+    assert_eq!(state.cleanup_items().len(), 1);
+    assert_eq!(state.request_cleanup(), None);
+    assert_eq!(state.confirm(), Some(GuiConfirm::Cleanup { count: 1 }));
+    assert_eq!(state.answer_confirm(true), Some(GuiCommand::CleanupNow));
+
+    state.apply_cleanup_done(CleanupReport {
+        removed_items: vec!["/tmp/gameup/work-1".into()],
+        bytes_freed: 42,
+    });
+    assert_eq!(state.screen(), GuiScreen::Main);
+    assert!(state.cleanup_items().is_empty());
+    assert!(state.status().is_some_and(|status| status.contains("42")));
+}
+
+#[test]
+fn run_failure_shows_error_and_back_clears_the_flow() {
+    let mut state = update_state("game.zip", "/tmp/target");
+    state.request_plan();
+    state.apply_plan_result(Ok(PlanOutcome::Selective {
+        plan: plan_summary(1, 0),
+    }));
+    state.request_run();
+    state.apply_run_result(Err("disk full".into()));
+    assert_eq!(state.screen(), GuiScreen::Error);
+    assert_eq!(state.error_text(), Some("disk full"));
+    state.back();
+    assert_eq!(state.screen(), GuiScreen::Main);
+    assert!(state.plan_view().is_none());
+    assert!(state.error_text().is_none());
 }

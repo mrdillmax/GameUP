@@ -13,6 +13,8 @@
 //! * [`lifecycle`] — declared deferred cleanup for work and optional data.
 //! * [`flow`] — front-end-agnostic update/install flow: request/outcome
 //!   types and the plan/run worker bodies shared by the TUI and the GUI.
+//! * [`progress`] — UI-neutral progress state and result summaries shared by
+//!   the TUI and the GUI.
 //! * [`worker`] — panic-guard for front-end worker threads.
 //! * [`gui`] — native desktop front-end state and glue (SPEC C7).
 
@@ -25,6 +27,7 @@ pub mod lifecycle;
 pub mod lt;
 pub mod manifest;
 pub mod pieces;
+pub mod progress;
 pub mod reinstall;
 pub mod settings;
 pub mod torrent;

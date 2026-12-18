@@ -10,13 +10,12 @@
 //! `ToString` before handing them over, and the model only shows them.
 
 pub use crate::flow::{Action, PlanOutcome, RunOutcome, RunRequest, SourceMode, TargetState};
-use crate::format::{human, human_signed};
 use crate::lifecycle::CleanupReport;
-use crate::reinstall::ReinstallReport;
-use crate::updater::{UpdateEvent, UpdateReport};
+pub use crate::progress::{ResultView, WorkPhase, WorkingState};
+use crate::updater::UpdateEvent;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 /// Screens of the TUI flow.
@@ -147,49 +146,6 @@ pub enum Command {
     DeferWork,
 }
 
-/// Phase of a background worker shown on the working screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum WorkPhase {
-    /// Planning (parsing, diffing, torrent metadata).
-    #[default]
-    Planning,
-    /// Applying changes.
-    Running,
-}
-
-/// State of the working screen: progress counters plus a bounded event log.
-#[derive(Debug, Clone, Default)]
-pub struct WorkingState {
-    pub phase: WorkPhase,
-    /// Recent log lines, oldest first (bounded).
-    pub log: VecDeque<String>,
-    /// One-line status (torrent metadata, reinstall download, ...).
-    pub status_line: Option<String>,
-    pub file_index: usize,
-    pub file_total: usize,
-    pub current_file: Option<String>,
-    pub bytes_done: u64,
-    pub bytes_total: u64,
-}
-
-impl WorkingState {
-    const LOG_LIMIT: usize = 200;
-
-    fn push_log(&mut self, line: impl Into<String>) {
-        self.log.push_back(line.into());
-        if self.log.len() > Self::LOG_LIMIT {
-            self.log.pop_front();
-        }
-    }
-
-    fn reset(&mut self, phase: WorkPhase) {
-        *self = Self {
-            phase,
-            ..Default::default()
-        };
-    }
-}
-
 /// Sections of the plan screen list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanSection {
@@ -206,13 +162,6 @@ pub struct PlanView {
     pub scroll: usize,
     pub section: PlanSection,
     pub selection: usize,
-}
-
-/// Final result screen content.
-#[derive(Debug, Clone)]
-pub struct ResultView {
-    pub title: String,
-    pub lines: Vec<String>,
 }
 
 /// Main-menu entries, in order.
@@ -800,110 +749,7 @@ impl Model {
 
     /// Apply one progress event from a plan/run worker to the working state.
     pub fn apply_event(&mut self, event: &UpdateEvent) {
-        match event {
-            UpdateEvent::ParsingArchive => {
-                self.working
-                    .push_log("Reading archive tail / central directory...");
-            }
-            UpdateEvent::TorrentMetadata {
-                archive_size,
-                piece_length,
-                pieces_total,
-            } => {
-                let line = format!(
-                    "Torrent: archive {}, {} pieces x {} ({} total)",
-                    human(*archive_size),
-                    pieces_total,
-                    human(*piece_length),
-                    human(piece_length * (*pieces_total as u64))
-                );
-                self.working.status_line = Some(line.clone());
-                self.working.push_log(line);
-            }
-            UpdateEvent::Plan(plan) => {
-                self.working.push_log(format!(
-                    "Plan ready: {} new, {} modified, {} deleted, {} unchanged",
-                    plan.new_files(),
-                    plan.modified_files(),
-                    plan.delete_files.len(),
-                    plan.unchanged_count
-                ));
-            }
-            UpdateEvent::DeletionWarning { files } => {
-                self.working.push_log(format!(
-                    "Warning: {} local file(s) absent from the archive will be deleted unless kept",
-                    files.len()
-                ));
-            }
-            UpdateEvent::FileStarted {
-                index, total, path, ..
-            } => {
-                self.working.file_index = index + 1;
-                self.working.file_total = *total;
-                self.working.current_file = Some(path.display().to_string());
-            }
-            UpdateEvent::FileFinished {
-                path,
-                uncompressed_size,
-                ..
-            } => {
-                self.working.bytes_done += uncompressed_size;
-                self.working.push_log(format!(
-                    "ok {} ({})",
-                    path.display(),
-                    human(*uncompressed_size)
-                ));
-            }
-            UpdateEvent::FileDeleted { path } => {
-                self.working.push_log(format!("deleted {}", path.display()));
-            }
-            UpdateEvent::FileKept { path } => {
-                self.working.push_log(format!("kept {}", path.display()));
-            }
-            UpdateEvent::ReinstallDownload {
-                archive_size,
-                format,
-            } => {
-                let line = format!(
-                    "{format} archive: downloading the full archive ({}) for a clean reinstall",
-                    human(*archive_size)
-                );
-                self.working.status_line = Some(line.clone());
-                self.working.push_log(line);
-            }
-            UpdateEvent::ReinstallPlanned { format, reason, .. } => {
-                self.working
-                    .push_log(format!("Full reinstall ({format}): {reason}"));
-            }
-            UpdateEvent::ExtractStarted {
-                total_entries,
-                total_bytes,
-            } => {
-                self.working.bytes_total = *total_bytes;
-                self.working.push_log(format!(
-                    "Extracting full archive into staging ({total_entries} entries, {})...",
-                    human(*total_bytes)
-                ));
-            }
-            UpdateEvent::ReinstallComplete {
-                extracted_entries,
-                total_bytes,
-            } => {
-                self.working.bytes_done = *total_bytes;
-                self.working.push_log(format!(
-                    "Extracted {extracted_entries} entries ({}) and swapped them into place",
-                    human(*total_bytes)
-                ));
-            }
-            UpdateEvent::Complete(report) => {
-                self.working.push_log(format!(
-                    "Done: {} file(s) written ({}), {} deleted",
-                    report.files_written,
-                    human(report.bytes_written),
-                    report.files_deleted
-                ));
-            }
-        }
+        self.working.apply_event(event);
     }
 
     /// Feed the result of the plan phase.
@@ -933,11 +779,11 @@ impl Model {
     pub fn apply_run_result(&mut self, result: Result<RunOutcome, String>) {
         match result {
             Ok(RunOutcome::Selective(report)) => {
-                self.result = Some(selective_result_view(&report));
+                self.result = Some(crate::progress::selective_result_view(&report));
                 self.screen = Screen::Result;
             }
             Ok(RunOutcome::Reinstall(report)) => {
-                self.result = Some(reinstall_result_view(&report));
+                self.result = Some(crate::progress::reinstall_result_view(&report));
                 self.screen = Screen::Result;
             }
             Err(message) => self.fail(message),
@@ -1470,68 +1316,6 @@ fn enter_key() -> KeyEvent {
 /// Synthetic Esc key event, for the same reason as [`enter_key`].
 fn esc_key() -> KeyEvent {
     KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
-}
-
-fn selective_result_view(report: &UpdateReport) -> ResultView {
-    let mut lines = vec![format!(
-        "Done: {} file(s) written ({}), {} deleted",
-        report.files_written,
-        human(report.bytes_written),
-        report.files_deleted
-    )];
-    if !report.files_kept.is_empty() {
-        lines.push(format!(
-            "Kept {} file(s) for the user",
-            report.files_kept.len()
-        ));
-    }
-    if let Some(t) = &report.torrent {
-        let payload = t.payload_downloaded.max(0) as u64;
-        let saved_pct = if t.archive_size > 0 {
-            (100.0 * (1.0 - payload as f64 / t.archive_size as f64)).max(0.0)
-        } else {
-            0.0
-        };
-        lines.push(format!(
-            "Torrent transfer: {}/{} pieces requested ({} on the wire), payload downloaded {}, \
-             uploaded {}; archive {} -> saved {:.1}%",
-            t.pieces_requested,
-            t.pieces_total,
-            human(t.requested_piece_bytes),
-            human(payload),
-            human(t.payload_uploaded.max(0) as u64),
-            human(t.archive_size),
-            saved_pct
-        ));
-    }
-    let acct = report.plan.disk_accounting;
-    lines.push(format!(
-        "Net disk change {} (temporary peak {})",
-        human_signed(acct.net_change_bytes),
-        human(acct.temporary_peak_bytes)
-    ));
-    ResultView {
-        title: "Update complete".into(),
-        lines,
-    }
-}
-
-fn reinstall_result_view(report: &ReinstallReport) -> ResultView {
-    let mut lines = vec![format!(
-        "Extracted {} entries ({}) and swapped them into place",
-        report.extracted_entries,
-        human(report.extracted_bytes)
-    )];
-    if !report.files_kept.is_empty() {
-        lines.push(format!(
-            "Kept {} file(s) for the user",
-            report.files_kept.len()
-        ));
-    }
-    ResultView {
-        title: "Reinstall complete".into(),
-        lines,
-    }
 }
 
 impl TextInput {

@@ -8,7 +8,7 @@ use crate::diff::ChangeReason;
 use crate::format::{human, human_signed};
 use crate::tui::model::{
     Action, Confirm, HELP_LINES, MENU_ITEMS, Model, OptionRow, OptionsState, PlanOutcome,
-    PlanSection, Regions, Screen, SourceMode, WorkPhase, WorkingState, peers_text_column,
+    PlanSection, Regions, Screen, SourceMode, WorkPhase, peers_text_column,
 };
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
@@ -228,7 +228,7 @@ fn draw_working(model: &Model, frame: &mut Frame<'_>, width: u16, height: u16) {
     );
 
     // Progress label + bar.
-    let label = working_progress_label(working);
+    let label = working.progress_label();
     render_row(
         frame,
         Rect::new(2, 2, width.saturating_sub(4), 1),
@@ -236,7 +236,7 @@ fn draw_working(model: &Model, frame: &mut Frame<'_>, width: u16, height: u16) {
         PLAIN,
     );
     let bar_width = width.saturating_sub(4).min(60) as usize;
-    let ratio = working_ratio(working);
+    let ratio = working.ratio();
     let filled = ((ratio * bar_width as f64) as usize).min(bar_width);
     let bar = format!("{}{}", "#".repeat(filled), ".".repeat(bar_width - filled));
     render_row(
@@ -267,40 +267,6 @@ fn draw_working(model: &Model, frame: &mut Frame<'_>, width: u16, height: u16) {
             line,
             PLAIN,
         );
-    }
-}
-
-fn working_progress_label(working: &WorkingState) -> String {
-    let mut parts = Vec::new();
-    if working.file_total > 0 {
-        parts.push(format!(
-            "file {}/{}",
-            working.file_index, working.file_total
-        ));
-    }
-    if working.bytes_total > 0 {
-        parts.push(format!(
-            "{}/{}",
-            human(working.bytes_done),
-            human(working.bytes_total)
-        ));
-    } else if working.bytes_done > 0 {
-        parts.push(human(working.bytes_done));
-    }
-    if parts.is_empty() {
-        "working...".to_string()
-    } else {
-        parts.join(" - ")
-    }
-}
-
-fn working_ratio(working: &WorkingState) -> f64 {
-    if working.bytes_total > 0 {
-        (working.bytes_done as f64 / working.bytes_total as f64).min(1.0)
-    } else if working.file_total > 0 {
-        (working.file_index as f64 / working.file_total as f64).min(1.0)
-    } else {
-        0.0
     }
 }
 

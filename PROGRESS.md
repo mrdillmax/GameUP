@@ -162,6 +162,26 @@ Updated: 2026-12-19
   progress callback. Tests: 12 `gui_state` + 6 `gui_app` (including a
   headless plan-worker round trip against a ZIP fixture and TargetCheck
   commands) — 121 tests green, clippy clean.
+- [x] T6 slice 3 — GUI execution: full working/progress screen with streamed
+  `UpdateEvent` progress (status line, bar, current file, bounded log),
+  low-space risk / deletion / cleanup confirmation modals, result screen,
+  opt-in completion prompt for torrent work data (clean now or defer to the
+  deferred-cleanup registry), cleanup screen listing deferred items with
+  confirmed removal, and error handling; `GuiCommand` gained `Run`,
+  `LoadCleanup`, `CleanupNow`, `CleanWorkNow`, `DeferWork`; GUI glue runs
+  plan/run workers with progress, cleanup/work commands, work-dir lifecycle,
+  pending-worker tracking for repaints, and loads the completion-prompt
+  setting. Run requests carry the plan keep-selection and delete confirmation.
+  Review fixes: shared `src/progress.rs` now owns `WorkingState`/`WorkPhase`/
+  `ResultView`, event-to-log mapping, progress label/ratio, and result
+  summaries used by both TUI and GUI (re-exported at the old paths);
+  `lifecycle.rs` owns the registry load/cleanup/defer helpers used by both
+  front-ends; `reset_form` preserves the persisted completion-prompt setting;
+  completion/cleanup buttons disable while a cleanup worker is in flight.
+  Tests: 8 `gui_state` + 2 `gui_app` added (headless ZIP plan+run round trip,
+  low-space confirmation, deletion keep-selection confirmation, progress and
+  result, completion prompt clean/defer, setting survival across form reset,
+  cleanup listing/removal, error flow) — 131 tests green, clippy clean.
 
 ## Agreed decisions
 
@@ -202,12 +222,12 @@ Updated: 2026-12-19
 
 ## In progress
 
-- None. Next: T6 slice 3 (execution: working/progress, run, confirmations,
-  result, completion prompt, cleanup, error).
+- None. Next: T6 slice 4 (GUI polish/docs, `docs/gui-checklist.md`, manual
+  verification against a local archive and a loopback torrent).
 
 ## Next
 
-1. T6 slices 3–4 per `PLAN.md`.
+1. T6 slice 4 per `PLAN.md`.
 2. Optional features follow `PLAN.md` dependencies.
 
 ## Blocked / Open questions

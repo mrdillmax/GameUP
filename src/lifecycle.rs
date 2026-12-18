@@ -33,6 +33,20 @@ pub struct CleanupReport {
     pub bytes_freed: u64,
 }
 
+/// Errors from the front-end cleanup/defer operations on the default
+/// registry and work directory, with the display context front-ends show.
+#[derive(Debug, thiserror::Error)]
+pub enum CleanupActionError {
+    #[error("cannot load the cleanup registry: {0}")]
+    Load(#[source] LifecycleError),
+    #[error("cleanup failed: {0}")]
+    Cleanup(#[source] LifecycleError),
+    #[error("cannot remove cleanup registry: {0}")]
+    RemoveRegistry(#[source] io::Error),
+    #[error("cannot save the cleanup registry: {0}")]
+    Save(#[source] LifecycleError),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompletionChoice {
     CleanNow,
@@ -155,6 +169,42 @@ impl Drop for TemporaryGuard {
             let _ = remove_declared_item(&self.path);
         }
     }
+}
+
+/// Load the deferred-cleanup items from the default registry.
+pub fn load_cleanup_items() -> Result<Vec<PathBuf>, CleanupActionError> {
+    DeferredCleanup::load_optional(&deferred_cleanup_registry_path())
+        .map(|registry| registry.items().to_vec())
+        .map_err(CleanupActionError::Load)
+}
+
+/// Remove every deferred-cleanup item in the default registry and delete the
+/// registry file.
+pub fn cleanup_deferred() -> Result<CleanupReport, CleanupActionError> {
+    let path = deferred_cleanup_registry_path();
+    let mut registry = DeferredCleanup::load_optional(&path).map_err(CleanupActionError::Load)?;
+    let report = registry.cleanup().map_err(CleanupActionError::Cleanup)?;
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(CleanupActionError::RemoveRegistry(err)),
+    }
+    Ok(report)
+}
+
+/// Register `work`'s directory in the default deferred-cleanup registry and
+/// hand ownership of the directory to it.
+pub fn defer_work(work: &mut WorkDir) -> Result<(), CleanupActionError> {
+    let path = work.path().to_path_buf();
+    let registry_path = deferred_cleanup_registry_path();
+    let mut registry =
+        DeferredCleanup::load_optional(&registry_path).map_err(CleanupActionError::Load)?;
+    registry.register(path);
+    registry
+        .save(&registry_path)
+        .map_err(CleanupActionError::Save)?;
+    work.defer_cleanup();
+    Ok(())
 }
 
 /// Per-process temporary work directory for torrent downloads, removed when

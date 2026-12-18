@@ -7,7 +7,10 @@ use gameup::diff::ChangeReason;
 use gameup::flow::{PlanOutcome, SourceMode};
 use gameup::format::{human, human_signed};
 use gameup::gui::app::GuiApp;
-use gameup::gui::state::{GuiAction, GuiCommand, GuiConfirm, GuiScreen, GuiState, MENU_ITEMS};
+use gameup::gui::state::{
+    GuiAction, GuiCommand, GuiConfirm, GuiScreen, GuiState, MENU_ITEMS, WorkPhase,
+};
+use gameup::settings::AppSettings;
 use std::time::Duration;
 
 fn main() -> eframe::Result {
@@ -31,8 +34,13 @@ struct GuiWindow {
 
 impl Default for GuiWindow {
     fn default() -> Self {
+        let mut state = GuiState::new();
+        // Settings: the post-run completion prompt is opt-in.
+        if let Ok(settings) = AppSettings::load_optional(&AppSettings::default_path()) {
+            state.set_completion_prompt(settings.completion_prompt);
+        }
         Self {
-            app: GuiApp::new(GuiState::new()),
+            app: GuiApp::new(state),
         }
     }
 }
@@ -44,20 +52,17 @@ impl eframe::App for GuiWindow {
             GuiScreen::Main => menu_page(ui, &mut self.app),
             GuiScreen::Setup => setup_page(ui, &mut self.app),
             GuiScreen::Options => options_page(ui, &mut self.app),
-            GuiScreen::Working => working_page(ui),
+            GuiScreen::Working => working_page(ui, self.app.state()),
             GuiScreen::Plan => plan_page(ui, &mut self.app),
+            GuiScreen::Result => result_page(ui, &mut self.app),
+            GuiScreen::CompletionPrompt => completion_prompt_page(ui, &mut self.app),
             GuiScreen::Error => error_page(ui, &mut self.app),
-            GuiScreen::Cleanup => placeholder_page(
-                ui,
-                &mut self.app,
-                "Cleanup",
-                "The deferred-cleanup screen arrives in a later T6 slice.",
-            ),
+            GuiScreen::Cleanup => cleanup_page(ui, &mut self.app),
         }
-        if self.app.state().confirm() == Some(GuiConfirm::InstallReplace) {
-            install_replace_modal(ui, &mut self.app);
+        if let Some(confirm) = self.app.state().confirm() {
+            confirm_modal(ui, &mut self.app, confirm);
         }
-        if self.app.state().screen() == GuiScreen::Working {
+        if self.app.is_busy() || self.app.state().screen() == GuiScreen::Working {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         if self.app.quit_requested() {
@@ -79,6 +84,10 @@ fn menu_page(ui: &mut egui::Ui, app: &mut GuiApp) {
                 app.execute(cmd);
             }
         }
+    }
+    if let Some(status) = app.state().status() {
+        ui.add_space(12.0);
+        ui.label(status);
     }
 }
 
@@ -149,13 +158,22 @@ fn options_page(ui: &mut egui::Ui, app: &mut GuiApp) {
             &mut options.delete_orphans,
             "Delete local files absent from the new archive",
         );
-        ui.checkbox(&mut options.low_space, "Low-space mode (non-atomic)");
-        if options.low_space {
-            ui.small(
-                "Warning: old files are removed before new ones are written; an interruption \
-                 can corrupt or lose them.",
-            );
-        }
+    }
+    let mut low_space = app.state().options().low_space;
+    if ui
+        .checkbox(&mut low_space, "Low-space mode (non-atomic)")
+        .changed()
+    {
+        app.state_mut().request_low_space(low_space);
+    }
+    if app.state().options().low_space {
+        ui.small(
+            "Warning: old files are removed before new ones are written; an interruption \
+             can corrupt or lose them.",
+        );
+    }
+    {
+        let options = app.state_mut().options_mut();
         if torrent {
             ui.checkbox(&mut options.dht, "Enable DHT");
             ui.checkbox(&mut options.lsd, "Enable local peer discovery");
@@ -191,14 +209,45 @@ fn options_page(ui: &mut egui::Ui, app: &mut GuiApp) {
     });
 }
 
-fn working_page(ui: &mut egui::Ui) {
+fn working_page(ui: &mut egui::Ui, state: &GuiState) {
+    let working = state.working();
+    let phase = match working.phase {
+        WorkPhase::Planning => "Planning...",
+        WorkPhase::Running => "Running...",
+    };
     ui.heading("Working...");
     ui.add_space(8.0);
-    ui.spinner();
-    ui.label("Planning...");
+    ui.horizontal(|ui| {
+        ui.spinner();
+        let status = match &working.status_line {
+            Some(line) => format!("{phase} - {line}"),
+            None => phase.to_string(),
+        };
+        ui.label(status);
+    });
+    ui.add_space(8.0);
+    ui.label(working.progress_label());
+    ui.add(egui::ProgressBar::new(working.ratio() as f32).show_percentage());
+    if let Some(current) = &working.current_file {
+        ui.label(format!("current: {current}"));
+    }
+    if let Some(status) = state.status() {
+        ui.label(status);
+    }
+    ui.add_space(8.0);
+    egui::ScrollArea::vertical()
+        .id_salt("working_log")
+        .max_height(260.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for line in &working.log {
+                ui.small(line);
+            }
+        });
 }
 
-/// Plan review: summary, disk impact, changes, and deletion keep-selection.
+/// Plan review: summary, disk impact, changes, deletion keep-selection, and
+/// the run button.
 fn plan_page(ui: &mut egui::Ui, app: &mut GuiApp) {
     let Some(view) = app.state().plan_view().cloned() else {
         ui.label("No plan available.");
@@ -229,76 +278,158 @@ fn plan_page(ui: &mut egui::Ui, app: &mut GuiApp) {
         }
     }
 
-    let Some(plan) = view.outcome.plan() else {
-        ui.add_space(12.0);
-        if ui.button("Back").clicked() {
-            app.state_mut().back();
+    if let Some(plan) = view.outcome.plan() {
+        let mut disk = format!(
+            "Disk impact: net {} (temporary peak {})",
+            human_signed(plan.disk_accounting.net_change_bytes),
+            human(plan.disk_accounting.temporary_peak_bytes)
+        );
+        if let (Some(free), Some(total)) = (plan.free_disk_bytes, plan.disk_total_bytes) {
+            disk.push_str(&format!(
+                " - {} free of {} on target",
+                human(free),
+                human(total)
+            ));
         }
-        return;
-    };
+        ui.add_space(4.0);
+        ui.label(disk);
+        ui.add_space(8.0);
 
-    let mut disk = format!(
-        "Disk impact: net {} (temporary peak {})",
-        human_signed(plan.disk_accounting.net_change_bytes),
-        human(plan.disk_accounting.temporary_peak_bytes)
-    );
-    if let (Some(free), Some(total)) = (plan.free_disk_bytes, plan.disk_total_bytes) {
-        disk.push_str(&format!(
-            " - {} free of {} on target",
-            human(free),
-            human(total)
-        ));
-    }
-    ui.label(disk);
-    ui.add_space(8.0);
-
-    ui.strong(format!("Changes ({})", plan.changed.len()));
-    ui.push_id("plan_changes", |ui| {
-        egui::ScrollArea::vertical()
-            .id_salt("changes_list")
-            .max_height(140.0)
-            .show(ui, |ui| {
-                for change in &plan.changed {
-                    let tag = match change.reason {
-                        ChangeReason::Missing => "NEW",
-                        _ => "MODIFIED",
-                    };
-                    ui.label(format!(
-                        "{tag} {} ({})",
-                        change.path.display(),
-                        human(change.uncompressed_size)
-                    ));
-                }
-            });
-    });
-
-    ui.add_space(8.0);
-    ui.strong(format!(
-        "Files to delete - check ones to keep ({})",
-        plan.delete_files.len()
-    ));
-    let mut toggles = Vec::new();
-    ui.push_id("plan_deletions", |ui| {
-        egui::ScrollArea::vertical()
-            .id_salt("deletions_list")
-            .max_height(140.0)
-            .show(ui, |ui| {
-                for (row, path) in plan.delete_files.iter().enumerate() {
-                    let mut keep = view.keep.contains(path);
-                    if ui.checkbox(&mut keep, path.display().to_string()).changed() {
-                        toggles.push(row);
+        ui.strong(format!("Changes ({})", plan.changed.len()));
+        ui.push_id("plan_changes", |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("changes_list")
+                .max_height(140.0)
+                .show(ui, |ui| {
+                    for change in &plan.changed {
+                        let tag = match change.reason {
+                            ChangeReason::Missing => "NEW",
+                            _ => "MODIFIED",
+                        };
+                        ui.label(format!(
+                            "{tag} {} ({})",
+                            change.path.display(),
+                            human(change.uncompressed_size)
+                        ));
                     }
-                }
-            });
-    });
-    for row in toggles {
-        app.state_mut().toggle_keep(row);
+                });
+        });
+
+        ui.add_space(8.0);
+        ui.strong(format!(
+            "Files to delete - check ones to keep ({})",
+            plan.delete_files.len()
+        ));
+        let mut toggles = Vec::new();
+        ui.push_id("plan_deletions", |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("deletions_list")
+                .max_height(140.0)
+                .show(ui, |ui| {
+                    for (row, path) in plan.delete_files.iter().enumerate() {
+                        let mut keep = view.keep.contains(path);
+                        if ui.checkbox(&mut keep, path.display().to_string()).changed() {
+                            toggles.push(row);
+                        }
+                    }
+                });
+        });
+        for row in toggles {
+            app.state_mut().toggle_keep(row);
+        }
     }
 
     ui.add_space(12.0);
-    if ui.button("Back").clicked() {
-        app.state_mut().back();
+    ui.horizontal(|ui| {
+        if ui.button("Back").clicked() {
+            app.state_mut().back();
+        }
+        let label = match app.state().action() {
+            Some(GuiAction::Install) => "Run install",
+            _ => "Run update",
+        };
+        if ui.button(label).clicked() {
+            let command = app.state_mut().request_run();
+            run_command(app, command);
+        }
+    });
+}
+
+fn result_page(ui: &mut egui::Ui, app: &mut GuiApp) {
+    let Some(result) = app.state().result().cloned() else {
+        ui.label("No result available.");
+        return;
+    };
+    ui.heading(&result.title);
+    ui.add_space(8.0);
+    for line in &result.lines {
+        ui.label(line);
     }
+    ui.add_space(12.0);
+    if ui.button("OK").clicked() {
+        app.state_mut().dismiss_result();
+    }
+}
+
+fn completion_prompt_page(ui: &mut egui::Ui, app: &mut GuiApp) {
+    ui.heading("Work data");
+    ui.add_space(8.0);
+    ui.label("Temporary work data from this run:");
+    ui.label("Clean it now, or keep it for later cleanup?");
+    ui.add_space(12.0);
+    let busy = app.is_busy();
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(!busy, egui::Button::new("Clean now"))
+            .clicked()
+        {
+            let command = app.state_mut().request_clean_work();
+            run_command(app, command);
+        }
+        if ui
+            .add_enabled(!busy, egui::Button::new("Keep for later"))
+            .clicked()
+        {
+            let command = app.state_mut().request_defer_work();
+            run_command(app, command);
+        }
+    });
+}
+
+fn cleanup_page(ui: &mut egui::Ui, app: &mut GuiApp) {
+    ui.heading("Cleanup");
+    ui.add_space(8.0);
+    ui.strong("Deferred cleanup items:");
+    let items = app.state().cleanup_items().to_vec();
+    if items.is_empty() {
+        ui.label("No deferred cleanup data.");
+    } else {
+        egui::ScrollArea::vertical()
+            .id_salt("cleanup_items")
+            .max_height(260.0)
+            .show(ui, |ui| {
+                for item in &items {
+                    ui.label(item.display().to_string());
+                }
+            });
+    }
+    if let Some(status) = app.state().status() {
+        ui.add_space(4.0);
+        ui.label(status);
+    }
+    ui.add_space(12.0);
+    let busy = app.is_busy();
+    ui.horizontal(|ui| {
+        if ui.button("Back").clicked() {
+            app.state_mut().back();
+        }
+        if ui
+            .add_enabled(!busy, egui::Button::new("Clean now"))
+            .clicked()
+        {
+            app.state_mut().request_cleanup();
+        }
+    });
 }
 
 fn error_page(ui: &mut egui::Ui, app: &mut GuiApp) {
@@ -311,17 +442,47 @@ fn error_page(ui: &mut egui::Ui, app: &mut GuiApp) {
     }
 }
 
-/// Modal dialog for installing over a non-empty target directory.
-fn install_replace_modal(ui: &mut egui::Ui, app: &mut GuiApp) {
-    egui::Modal::new(egui::Id::unique("gameup_install_replace")).show(ui.ctx(), |ui| {
-        ui.heading("Replace existing directory?");
-        ui.label(
+/// Modal dialog for every confirmation (low-space risk, install replace,
+/// deletion, deferred cleanup).
+fn confirm_modal(ui: &mut egui::Ui, app: &mut GuiApp, confirm: GuiConfirm) {
+    let (id, title, body, yes_label) = match confirm {
+        GuiConfirm::LowSpaceRisk => (
+            "gameup_low_space",
+            "Low-space mode",
+            "Low-space mode is non-atomic: old files are removed before new ones are written, \
+             and an interruption can leave the target broken. Enable it?"
+                .to_string(),
+            "Enable",
+        ),
+        GuiConfirm::InstallReplace => (
+            "gameup_install_replace",
+            "Replace existing directory?",
             "The target directory is not empty. Continuing will replace its contents with the \
-             new install.",
-        );
+             new install."
+                .to_string(),
+            "Replace",
+        ),
+        GuiConfirm::Deletion { count } => (
+            "gameup_deletion",
+            "Delete files?",
+            format!(
+                "{count} local file(s) are absent from the archive and will be deleted. Continue?"
+            ),
+            "Delete",
+        ),
+        GuiConfirm::Cleanup { count } => (
+            "gameup_cleanup",
+            "Clean deferred data?",
+            format!("Remove {count} deferred cleanup item(s) now?"),
+            "Clean",
+        ),
+    };
+    egui::Modal::new(egui::Id::unique(id)).show(ui.ctx(), |ui| {
+        ui.heading(title);
+        ui.label(body);
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.button("Replace").clicked() {
+            if ui.button(yes_label).clicked() {
                 let command = app.state_mut().answer_confirm(true);
                 run_command(app, command);
             }
@@ -335,16 +496,5 @@ fn install_replace_modal(ui: &mut egui::Ui, app: &mut GuiApp) {
 fn run_command(app: &mut GuiApp, command: Option<GuiCommand>) {
     if let Some(command) = command {
         app.execute(command);
-    }
-}
-
-/// A screen not implemented yet: says so and offers the way back.
-fn placeholder_page(ui: &mut egui::Ui, app: &mut GuiApp, title: &str, note: &str) {
-    ui.heading(title);
-    ui.add_space(8.0);
-    ui.label(note);
-    ui.add_space(8.0);
-    if ui.button("Back").clicked() {
-        app.state_mut().back();
     }
 }
