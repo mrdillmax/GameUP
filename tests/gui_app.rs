@@ -2,24 +2,33 @@
 //! delivers results through the handler and turns panics into error results,
 //! so a panicking worker can never freeze the window. No eframe runtime.
 
-use gameup::gui::app::spawn_worker;
-use gameup::gui::state::{GuiCommand, GuiState};
+use gameup::flow::PlanOutcome;
+use gameup::gui::app::{GuiApp, spawn_worker};
+use gameup::gui::state::{GuiCommand, GuiConfirm, GuiScreen, GuiState};
+use std::io::Write;
+use std::time::{Duration, Instant};
 
 #[test]
 fn worker_results_reach_the_handler() {
     let (tx, rx) = std::sync::mpsc::channel();
-    spawn_worker(|| Ok::<_, String>(42), move |result| {
-        let _ = tx.send(result);
-    });
+    spawn_worker(
+        || Ok::<_, String>(42),
+        move |result| {
+            let _ = tx.send(result);
+        },
+    );
     assert_eq!(rx.recv().unwrap(), Ok(42));
 }
 
 #[test]
 fn worker_errors_reach_the_handler() {
     let (tx, rx) = std::sync::mpsc::channel();
-    spawn_worker(|| Err::<(), String>("boom".into()), move |result| {
-        let _ = tx.send(result);
-    });
+    spawn_worker(
+        || Err::<(), String>("boom".into()),
+        move |result| {
+            let _ = tx.send(result);
+        },
+    );
     assert_eq!(rx.recv().unwrap(), Err("boom".to_string()));
 }
 
@@ -45,8 +54,88 @@ fn worker_panics_become_error_results() {
 
 #[test]
 fn quit_command_marks_the_app_quit() {
-    let mut app = gameup::gui::app::GuiApp::new(GuiState::new());
+    let mut app = GuiApp::new(GuiState::new());
     assert!(!app.quit_requested());
     app.execute(GuiCommand::Quit);
     assert!(app.quit_requested());
+}
+
+#[test]
+fn plan_command_runs_a_worker_and_reaches_the_plan_screen() {
+    let dir = std::env::temp_dir().join(format!("gameup-gui-plan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let archive = dir.join("game.zip");
+    let file = std::fs::File::create(&archive).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    writer.start_file("a.txt", opts).unwrap();
+    writer.write_all(b"alpha").unwrap();
+    writer.start_file("b.txt", opts).unwrap();
+    writer.write_all(b"beta").unwrap();
+    writer.finish().unwrap();
+
+    let mut state = GuiState::new();
+    state.select(0);
+    state.activate();
+    state.set_source_text(archive.to_str().unwrap());
+    state.set_target_text(dir.join("target").to_str().unwrap());
+    state.open_options();
+    let command = state.request_plan().expect("plan command");
+    assert_eq!(state.screen(), GuiScreen::Working);
+
+    let mut app = GuiApp::new(state);
+    app.execute(command);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.state().screen() == GuiScreen::Working && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        app.drain();
+    }
+    assert_eq!(app.state().screen(), GuiScreen::Plan);
+    let view = app.state().plan_view().expect("plan view");
+    assert!(matches!(view.outcome, PlanOutcome::Selective { .. }));
+    assert_eq!(view.outcome.change_count(), 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn target_check_command_reports_non_directories_and_replace_confirm() {
+    let dir = std::env::temp_dir().join(format!("gameup-gui-target-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("file.txt");
+    std::fs::write(&file, b"x").unwrap();
+
+    let mut state = GuiState::new();
+    state.select(1);
+    state.activate();
+    state.set_source_text("game.zip");
+    state.set_target_text(file.to_str().unwrap());
+    state.open_options();
+    let command = state.request_plan().expect("target check command");
+    let mut app = GuiApp::new(state);
+    app.execute(command);
+    assert_eq!(app.state().screen(), GuiScreen::Error);
+    assert!(
+        app.state()
+            .error_text()
+            .unwrap()
+            .contains("not a directory")
+    );
+
+    let mut state = GuiState::new();
+    state.select(1);
+    state.activate();
+    state.set_source_text("game.zip");
+    state.set_target_text(dir.to_str().unwrap());
+    state.open_options();
+    let command = state.request_plan().expect("target check command");
+    app = GuiApp::new(state);
+    app.execute(command);
+    assert_eq!(app.state().screen(), GuiScreen::Options);
+    assert_eq!(app.state().confirm(), Some(GuiConfirm::InstallReplace));
+    assert_eq!(app.state_mut().answer_confirm(false), None);
+    assert_eq!(app.state().screen(), GuiScreen::Options);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

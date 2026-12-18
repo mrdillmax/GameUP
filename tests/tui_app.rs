@@ -2,9 +2,11 @@
 //! -> core-options mapping, the install target-directory check, and torrent
 //! source resolution. All pure functions, no terminal involved.
 
+use gameup::flow::{
+    Action, RunRequest, SourceMode, TargetState, check_target, reinstall_options,
+    selective_options, torrent_spec,
+};
 use gameup::torrent::TorrentSourceSpec;
-use gameup::tui::app::{check_target, reinstall_options, selective_options, torrent_spec};
-use gameup::tui::model::{Action, RunRequest, SourceMode, TargetState};
 use std::path::Path;
 
 fn request() -> RunRequest {

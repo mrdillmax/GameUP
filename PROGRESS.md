@@ -1,6 +1,6 @@
 # GameUP PROGRESS
 
-Updated: 2026-12-16
+Updated: 2026-12-19
 
 ## Done
 
@@ -138,6 +138,30 @@ Updated: 2026-12-16
   land with slices 2–3). Tests: `tests/gui_state.rs` (6) + `tests/gui_app.rs`
   (4), headless, no display; smoke-run of the binary on a real display.
   113 tests green, clippy clean.
+- [x] T6 slice 2 — GUI setup form, options, plan review, and shared flow.
+  Extracted `src/flow.rs` (front-end-agnostic `Action`/`SourceMode`/
+  `TargetState`/`RunRequest`/`PlanOutcome`/`RunOutcome` plus `plan_work`/
+  `run_work`/`check_target`/`torrent_spec`/options mapping; re-exported from
+  `tui::model` and `tui_app` tests import the moved helpers from `gameup::flow`)
+  so the GUI never duplicates worker bodies; `FlowError` is a `thiserror`
+  enum stringified only at the worker boundary. GUI state gained `Setup`,
+  `Options`, `Working`, `Plan`, `Error`, and `Cleanup`/`Main` screens,
+  `GuiOptions` (orphan deletion on by default per C4), form setters, required
+  source/target validation, `request_plan`/`apply_target_check`/
+  `answer_confirm`, `apply_plan_result` with `PlanView { outcome, keep }`,
+  `toggle_keep`, and `GuiCommand::{Plan, TargetCheck}`/
+  `GuiConfirm::InstallReplace`; the glue runs the plan worker through
+  `flow::plan_work` + `spawn_worker`, drains results per frame, manages the
+  torrent `WorkDir`, and drops stale work data on Main. eframe pages render
+  Setup, Options (checkboxes, torrent DHT/LSD/peers, low-space warning,
+  validation status), Working, Plan (summary, net/peak disk impact with
+  free/total, changes, deletion keep checkboxes), the install-replace
+  `egui::Modal`, and Error. Slice-2 decisions: the low-space risk modal,
+  Run/deletion/cleanup confirmations, and full progress display land in
+  slice 3 (PLAN slice wording updated); the slice-2 plan worker uses a no-op
+  progress callback. Tests: 12 `gui_state` + 6 `gui_app` (including a
+  headless plan-worker round trip against a ZIP fixture and TargetCheck
+  commands) — 121 tests green, clippy clean.
 
 ## Agreed decisions
 
@@ -178,12 +202,12 @@ Updated: 2026-12-16
 
 ## In progress
 
-- T6 (C7) slice 2: source/target/prefix forms, options, and plan review
-  (see `PLAN.md` T6 slices).
+- None. Next: T6 slice 3 (execution: working/progress, run, confirmations,
+  result, completion prompt, cleanup, error).
 
 ## Next
 
-1. T6 slices 2–4 per `PLAN.md`.
+1. T6 slices 3–4 per `PLAN.md`.
 2. Optional features follow `PLAN.md` dependencies.
 
 ## Blocked / Open questions

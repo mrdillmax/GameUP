@@ -100,10 +100,10 @@ Implementation proceeds task by task in dependency order; tests come first.
      channel land with the flows in slices 2–3.
   2. Source/target/prefix forms, options (force reinstall, manifest, orphan
      deletion, low-space risk, DHT/LSD/peers), plan review with deletion
-     keep-selection and disk impact.
-  3. Execution: working/progress screen, confirmation modals (low-space,
-     install-replace, deletion, cleanup), result, completion prompt,
-     cleanup, error screens.
+     keep-selection and disk impact; install-replace confirmation modal and
+     minimal working/error pages for the async plan worker.
+  3. Execution: full working/progress screen, confirmation modals (low-space,
+     deletion, cleanup), result, completion prompt, cleanup, error screens.
   4. Polish/docs: keyboard and mouse reachability of every flow,
      `docs/gui-checklist.md`, manual verification against a local archive
      and a loopback torrent.

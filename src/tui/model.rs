@@ -9,10 +9,11 @@
 //! never raises errors itself, the front-end flattens core errors with
 //! `ToString` before handing them over, and the model only shows them.
 
+pub use crate::flow::{Action, PlanOutcome, RunOutcome, RunRequest, SourceMode, TargetState};
 use crate::format::{human, human_signed};
 use crate::lifecycle::CleanupReport;
 use crate::reinstall::ReinstallReport;
-use crate::updater::{PlanSummary, UpdateEvent, UpdateReport};
+use crate::updater::{UpdateEvent, UpdateReport};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 use std::collections::{BTreeSet, VecDeque};
@@ -45,25 +46,6 @@ pub enum Screen {
     Help,
     /// Error message.
     Error,
-}
-
-/// Action chosen from the main menu; drives the install target-directory
-/// check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
-    /// Update an existing directory from an archive/torrent.
-    Update,
-    /// Install into a new or empty directory.
-    Install,
-}
-
-/// Source kind selected on the source screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SourceMode {
-    /// Local `.zip`/`.7z`/`.rar` file.
-    Archive,
-    /// `.torrent` file or magnet URI.
-    Torrent,
 }
 
 /// Update/install options shown as toggle rows on the options screen.
@@ -142,44 +124,6 @@ pub enum Confirm {
     Cleanup { count: usize },
 }
 
-/// Result of checking the install target directory.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TargetState {
-    /// Directory does not exist (fresh install).
-    Missing,
-    /// Directory exists and is empty.
-    Empty,
-    /// Directory exists and is not empty.
-    NonEmpty,
-    /// Path exists but is not a directory.
-    NotADirectory,
-    /// The check failed.
-    Error(String),
-}
-
-/// Snapshot of the whole form, built by the model when it asks the front-end
-/// to plan or run.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RunRequest {
-    pub action: Action,
-    pub source_mode: SourceMode,
-    pub source: String,
-    pub target: PathBuf,
-    pub prefix: Option<String>,
-    pub force_reinstall: bool,
-    pub manifest: bool,
-    pub delete_orphans: bool,
-    /// Low-space mode already confirmed through the risk dialog.
-    pub low_space: bool,
-    /// Set once the user confirmed the deletion dialog on the plan screen.
-    pub confirm_delete: bool,
-    /// Local files the user chose to keep instead of deleting.
-    pub keep_files: BTreeSet<PathBuf>,
-    pub dht: bool,
-    pub lsd: bool,
-    pub peers: Vec<String>,
-}
-
 /// Work the model asks the front-end to perform. The model itself never does
 /// I/O.
 #[derive(Debug, Clone, PartialEq)]
@@ -201,50 +145,6 @@ pub enum Command {
     CleanWorkNow,
     /// Keep the temporary work data of the finished run for later cleanup.
     DeferWork,
-}
-
-/// Result of the plan phase, ready for review on the plan screen.
-#[derive(Debug, Clone)]
-pub enum PlanOutcome {
-    /// Selective ZIP plan.
-    Selective { plan: PlanSummary },
-    /// Full clean reinstall (7z/RAR or forced).
-    Reinstall {
-        plan: PlanSummary,
-        format: String,
-        reason: String,
-    },
-    /// Non-ZIP archive in a torrent: the exact list needs the archive itself,
-    /// so only a notice is shown.
-    TorrentNonZip { message: String },
-}
-
-impl PlanOutcome {
-    pub fn plan(&self) -> Option<&PlanSummary> {
-        match self {
-            PlanOutcome::Selective { plan } | PlanOutcome::Reinstall { plan, .. } => Some(plan),
-            PlanOutcome::TorrentNonZip { .. } => None,
-        }
-    }
-
-    pub fn change_count(&self) -> usize {
-        self.plan().map(|p| p.changed.len()).unwrap_or(0)
-    }
-
-    pub fn delete_count(&self) -> usize {
-        self.plan().map(|p| p.delete_files.len()).unwrap_or(0)
-    }
-
-    pub fn is_reinstall(&self) -> bool {
-        matches!(self, PlanOutcome::Reinstall { .. })
-    }
-}
-
-/// Result of the run phase, ready for the result screen.
-#[derive(Debug, Clone)]
-pub enum RunOutcome {
-    Selective(UpdateReport),
-    Reinstall(ReinstallReport),
 }
 
 /// Phase of a background worker shown on the working screen.

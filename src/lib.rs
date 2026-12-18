@@ -11,11 +11,14 @@
 //!   extraction) via 7-Zip.
 //! * [`settings`] — persisted app/network settings.
 //! * [`lifecycle`] — declared deferred cleanup for work and optional data.
+//! * [`flow`] — front-end-agnostic update/install flow: request/outcome
+//!   types and the plan/run worker bodies shared by the TUI and the GUI.
 //! * [`worker`] — panic-guard for front-end worker threads.
 //! * [`gui`] — native desktop front-end state and glue (SPEC C7).
 
 pub mod diff;
 pub mod disk;
+pub mod flow;
 pub mod format;
 pub mod gui;
 pub mod lifecycle;

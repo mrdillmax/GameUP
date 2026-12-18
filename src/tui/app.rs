@@ -5,18 +5,12 @@
 //! results back. Plan/run workers run on threads and report through an `mpsc`
 //! channel, so the UI stays responsive while planning or running.
 
-use crate::diff::DeletionOptions;
-use crate::disk::DiskBudgetOptions;
-use crate::format::human;
+use crate::flow::{check_target, plan_work, run_work};
 use crate::lifecycle::{self, CleanupReport, DeferredCleanup, WorkDir};
-use crate::reinstall::{self, ArchiveFormat, ReinstallOptions, ToolConfig};
 use crate::settings::AppSettings;
-use crate::torrent::{self, TorrentConfig, TorrentReader, TorrentSourceSpec};
-use crate::tui::model::{
-    Command, Model, PlanOutcome, RunOutcome, RunRequest, Screen, SourceMode, TargetState,
-};
+use crate::tui::model::{Command, Model, PlanOutcome, RunOutcome, RunRequest, Screen, SourceMode};
 use crate::tui::view;
-use crate::updater::{self, Progress, SelectiveOptions, UpdateEvent, UpdateOutcome};
+use crate::updater::{Progress, UpdateEvent};
 use crate::worker::guard_worker;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers,
@@ -28,15 +22,10 @@ use crossterm::terminal::{
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
-
-/// Default timeout for torrent metadata/piece waits (seconds), matching the
-/// CLI default.
-const TORRENT_TIMEOUT_SECS: u64 = 600;
 
 /// Messages a worker sends back to the event loop.
 enum WorkerMsg {
@@ -284,7 +273,9 @@ impl App {
         let tx = self.tx.clone();
         let req = req.clone();
         thread::spawn(move || {
-            let result = guard_worker(|| plan_work(&req, save_dir.as_deref(), &progress));
+            let result = guard_worker(|| {
+                plan_work(&req, save_dir.as_deref(), &progress).map_err(|err| err.to_string())
+            });
             let _ = tx.send(WorkerMsg::Plan(result));
         });
     }
@@ -307,7 +298,9 @@ impl App {
         let tx = self.tx.clone();
         let req = req.clone();
         thread::spawn(move || {
-            let result = guard_worker(|| run_work(&req, save_dir.as_deref(), &progress));
+            let result = guard_worker(|| {
+                run_work(&req, save_dir.as_deref(), &progress).map_err(|err| err.to_string())
+            });
             let _ = tx.send(WorkerMsg::Run(result));
         });
     }
@@ -393,235 +386,4 @@ impl App {
             let _ = tx.send(WorkerMsg::WorkDone(result));
         });
     }
-}
-
-/// Resolve the torrent source string like the CLI: magnet URIs pass through,
-/// http(s) is rejected, anything else is read as a `.torrent` file.
-pub fn torrent_spec(source: &str) -> Result<TorrentSourceSpec, String> {
-    if source.starts_with("magnet:") {
-        Ok(TorrentSourceSpec::Magnet(source.to_string()))
-    } else if source.starts_with("http://") || source.starts_with("https://") {
-        Err(
-            "http(s) URLs are not fetched directly; use a .torrent file or a magnet URI"
-                .to_string(),
-        )
-    } else {
-        std::fs::read(source)
-            .map(TorrentSourceSpec::Bytes)
-            .map_err(|err| format!("cannot read torrent file '{source}': {err}"))
-    }
-}
-
-/// Map a TUI run request onto the core selective-update options. The model
-/// only sets `low_space` after the risk confirmation, so both disk flags
-/// derive from it.
-pub fn selective_options(req: &RunRequest) -> SelectiveOptions {
-    SelectiveOptions {
-        include_prefix: req.prefix.clone(),
-        delete_orphans: req.delete_orphans,
-        deletion: DeletionOptions {
-            keep_files: req.keep_files.clone(),
-            confirm_delete: req.confirm_delete,
-        },
-        use_manifest: req.manifest,
-        disk: disk_options(req),
-    }
-}
-
-/// Map a TUI run request onto the core reinstall options.
-pub fn reinstall_options(req: &RunRequest) -> ReinstallOptions {
-    ReinstallOptions {
-        include_prefix: req.prefix.clone(),
-        tools: ToolConfig::default(),
-        deletion: DeletionOptions {
-            keep_files: req.keep_files.clone(),
-            confirm_delete: req.confirm_delete,
-        },
-        use_manifest: req.manifest,
-        disk: disk_options(req),
-    }
-}
-
-fn disk_options(req: &RunRequest) -> DiskBudgetOptions {
-    DiskBudgetOptions {
-        low_space_mode: req.low_space,
-        confirm_low_space_risk: req.low_space,
-        available_space_override: None,
-    }
-}
-
-/// Classify the install target directory before planning.
-pub fn check_target(path: &Path) -> TargetState {
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_dir() => match std::fs::read_dir(path) {
-            Ok(mut entries) => {
-                if entries.next().is_some() {
-                    TargetState::NonEmpty
-                } else {
-                    TargetState::Empty
-                }
-            }
-            Err(err) => TargetState::Error(err.to_string()),
-        },
-        Ok(_) => TargetState::NotADirectory,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => TargetState::Missing,
-        Err(err) => TargetState::Error(err.to_string()),
-    }
-}
-
-fn torrent_config(req: &RunRequest, save_dir: &Path) -> Result<TorrentConfig, String> {
-    Ok(TorrentConfig {
-        save_dir: save_dir.to_path_buf(),
-        listen_port: torrent::pick_free_port()
-            .map_err(|err| format!("cannot pick a free local port: {err}"))?,
-        initial_peers: req.peers.clone(),
-        enable_dht: req.dht,
-        enable_lsd: req.lsd,
-        enable_upnp: false,
-        timeout: Duration::from_secs(TORRENT_TIMEOUT_SECS),
-    })
-}
-
-/// Identify the archive in a torrent by its file name, falling back to the
-/// leading magic bytes for unknown names.
-fn torrent_format(reader: &mut TorrentReader) -> std::io::Result<Option<ArchiveFormat>> {
-    if let Some(format) = reinstall::format_from_name(&reader.file_name) {
-        return Ok(Some(format));
-    }
-    let mut magic = [0u8; 6];
-    let n = reader.read(&mut magic)?;
-    reader.seek(SeekFrom::Start(0))?;
-    Ok(reinstall::detect_format_magic(&magic[..n]))
-}
-
-/// The plan phase: exactly what `cmd_plan` does, reported as a `PlanOutcome`.
-fn plan_work(
-    req: &RunRequest,
-    save_dir: Option<&Path>,
-    progress: &Progress,
-) -> Result<PlanOutcome, String> {
-    let selective = selective_options(req);
-    let source = PathBuf::from(&req.source);
-    match req.source_mode {
-        SourceMode::Archive => {
-            let format = reinstall::detect_format(&source).map_err(|err| err.to_string())?;
-            if format == ArchiveFormat::Zip && !req.force_reinstall {
-                let result =
-                    updater::plan_from_local_archive(&source, &req.target, &selective, progress)
-                        .map_err(|err| err.to_string())?;
-                Ok(PlanOutcome::Selective { plan: result.plan })
-            } else {
-                let plan = reinstall::plan_reinstall(&source, &req.target, &reinstall_options(req))
-                    .map_err(|err| err.to_string())?;
-                Ok(PlanOutcome::Reinstall {
-                    plan: plan.plan,
-                    format: plan.format.label().to_string(),
-                    reason: plan.reason,
-                })
-            }
-        }
-        SourceMode::Torrent => {
-            let spec = torrent_spec(&req.source)?;
-            let config = torrent_config(
-                req,
-                save_dir.ok_or("the torrent plan needs a work directory")?,
-            )?;
-            let mut reader = TorrentReader::open(spec, config).map_err(|err| err.to_string())?;
-            let format = torrent_format(&mut reader).map_err(|err| err.to_string())?;
-            if format == Some(ArchiveFormat::Zip) && !req.force_reinstall {
-                let result =
-                    updater::plan_from_open_torrent(reader, &req.target, &selective, progress)
-                        .map_err(|err| err.to_string())?;
-                Ok(PlanOutcome::Selective { plan: result.plan })
-            } else {
-                Ok(PlanOutcome::TorrentNonZip {
-                    message: non_zip_message(format.as_ref(), req, reader.total_size),
-                })
-            }
-        }
-    }
-}
-
-/// The run phase: exactly what `cmd_update`/`cmd_install` do, reported as a
-/// `RunOutcome`.
-fn run_work(
-    req: &RunRequest,
-    save_dir: Option<&Path>,
-    progress: &Progress,
-) -> Result<RunOutcome, String> {
-    let selective = selective_options(req);
-    let source = PathBuf::from(&req.source);
-    match req.source_mode {
-        SourceMode::Archive => {
-            let format = reinstall::detect_format(&source).map_err(|err| err.to_string())?;
-            if format == ArchiveFormat::Zip && !req.force_reinstall {
-                let report = updater::selective_update_from_archive(
-                    &source,
-                    &req.target,
-                    &selective,
-                    progress,
-                )
-                .map_err(|err| err.to_string())?;
-                Ok(RunOutcome::Selective(report))
-            } else {
-                let report = reinstall::reinstall_archive(
-                    &source,
-                    &req.target,
-                    &reinstall_options(req),
-                    progress,
-                )
-                .map_err(|err| err.to_string())?;
-                Ok(RunOutcome::Reinstall(report))
-            }
-        }
-        SourceMode::Torrent => {
-            let spec = torrent_spec(&req.source)?;
-            let config = torrent_config(
-                req,
-                save_dir.ok_or("the torrent run needs a work directory")?,
-            )?;
-            match updater::update_from_torrent_auto(
-                spec,
-                config,
-                &req.target,
-                &selective,
-                &reinstall_options(req),
-                req.force_reinstall,
-                progress,
-            )
-            .map_err(|err| err.to_string())?
-            {
-                UpdateOutcome::Selective(report) => Ok(RunOutcome::Selective(report)),
-                UpdateOutcome::Reinstall(report) => Ok(RunOutcome::Reinstall(report)),
-            }
-        }
-    }
-}
-
-/// The notice shown when a torrent holds a non-ZIP archive: the same text
-/// the CLI `plan` prints for the same case (including the disk-space line
-/// when the target filesystem is known).
-fn non_zip_message(format: Option<&ArchiveFormat>, req: &RunRequest, archive_size: u64) -> String {
-    let label = format.map(|f| f.label()).unwrap_or("non-ZIP");
-    let why = if req.force_reinstall {
-        "--force-reinstall was requested"
-    } else {
-        "selective extraction is not possible"
-    };
-    let mut message = format!(
-        "{label} archive in torrent: {why}, so `update` will download the full archive and \
-         perform a clean reinstall (old target folder removed, archive fully unpacked). Showing \
-         the exact change list requires the archive; run `gameup update` (or `gameup plan \
-         --archive <path>` on a downloaded copy)."
-    );
-    if let Some(space) = crate::disk::disk_space_for_path(std::path::Path::new(&req.target)) {
-        message.push_str(&format!(
-            "\nDisk space: {} free of {} on target filesystem; full archive is {} (unpacked \
-             size is checked during extraction).",
-            human(space.available),
-            human(space.total),
-            human(archive_size)
-        ));
-    }
-    message
 }
