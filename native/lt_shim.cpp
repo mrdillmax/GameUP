@@ -13,6 +13,7 @@
 #include <libtorrent/entry.hpp>
 #include <libtorrent/error_code.hpp>
 #include <libtorrent/file_storage.hpp>
+#include <libtorrent/hasher.hpp>
 #include <libtorrent/hex.hpp>
 #include <libtorrent/load_torrent.hpp>
 #include <libtorrent/magnet_uri.hpp>
@@ -49,6 +50,51 @@ void set_err(char *errbuf, size_t errlen, const std::string &msg) {
 
 void set_err_code(char *errbuf, size_t errlen, const std::string &prefix, lt::error_code const &ec) {
   set_err(errbuf, errlen, prefix + ": " + ec.message());
+}
+
+int copy_string(char *buf, size_t buflen, std::string const &s) {
+  if (!buf || buflen == 0) return -1;
+  size_t n = s.size() < buflen - 1 ? s.size() : buflen - 1;
+  std::memcpy(buf, s.data(), n);
+  buf[n] = '\0';
+  return static_cast<int>(n);
+}
+
+void copy_hex(char *buf, size_t buflen, std::string const &hex) {
+  copy_string(buf, buflen, hex);
+}
+
+std::string hex_lower(char const *data, size_t n) {
+  static char const digits[] = "0123456789abcdef";
+  std::string out(n * 2, '\0');
+  for (size_t i = 0; i < n; ++i) {
+    unsigned char c = static_cast<unsigned char>(data[i]);
+    out[2 * i] = digits[c >> 4];
+    out[2 * i + 1] = digits[c & 15];
+  }
+  return out;
+}
+
+std::string info_hash_hex_of(lt::torrent_info const &ti) {
+  lt::sha1_hash h = ti.info_hashes().v1;
+  return hex_lower(h.data(), 20);
+}
+
+std::string fingerprint_hex_of(lt::torrent_info const &ti) {
+  lt::hasher256 h(ti.info_section());
+  lt::sha256_hash digest = h.final();
+  return hex_lower(digest.data(), digest.size());
+}
+
+void write_piece_hashes(lt::torrent_info const &ti, char *out) {
+  int n = ti.num_pieces();
+  for (int i = 0; i < n; ++i) {
+    lt::sha1_hash h = ti.hash_for_piece(lt::piece_index_t(i));
+    std::string hex = hex_lower(h.data(), 20);
+    std::memcpy(out + static_cast<size_t>(i) * 41, hex.data(), 40);
+    out[static_cast<size_t>(i) * 41 + 40] = '\n';
+  }
+  out[static_cast<size_t>(n) * 41] = '\0';
 }
 
 void parse_peers(std::string const &csv, std::vector<lt::tcp::endpoint> &out) {
@@ -248,7 +294,8 @@ int lt_session_add_torrent(LtSession *s, const unsigned char *data, size_t len,
 }
 
 int lt_session_add_magnet(LtSession *s, const char *uri, const char *save_path,
-                          const char *initial_peers_csv, char *errbuf, size_t errlen) {
+                          const char *initial_peers_csv, int metadata_only, char *errbuf,
+                          size_t errlen) {
   try {
     if (!s || !s->ses) {
       set_err(errbuf, errlen, "invalid session");
@@ -261,12 +308,22 @@ int lt_session_add_magnet(LtSession *s, const char *uri, const char *save_path,
       return -1;
     }
     p.save_path = save_path ? save_path : ".";
+    // add_torrent_params defaults include `paused`, which a magnet must not
+    // keep or it never connects to peers to fetch metadata.
     p.flags &= ~lt::torrent_flags::auto_managed;
-    s->initial_peers.clear();
-    if (initial_peers_csv && *initial_peers_csv) {
-      parse_peers(initial_peers_csv, s->initial_peers);
+    p.flags &= ~lt::torrent_flags::paused;
+    if (metadata_only) {
+      // Keep every file unselected when metadata arrives so no content piece
+      // is fetched until the caller explicitly selects pieces.
+      p.flags |= lt::torrent_flags::default_dont_download;
     }
-    p.peers = s->initial_peers;
+    // Keep peers parsed from the magnet (x.pe) and append explicit ones.
+    std::vector<lt::tcp::endpoint> extra;
+    if (initial_peers_csv && *initial_peers_csv) {
+      parse_peers(initial_peers_csv, extra);
+    }
+    p.peers.insert(p.peers.end(), extra.begin(), extra.end());
+    s->initial_peers = p.peers;
     s->th = s->ses->add_torrent(std::move(p), ec);
     if (ec) {
       set_err_code(errbuf, errlen, "add_torrent failed", ec);
@@ -483,11 +540,80 @@ int lt_session_file_name(LtSession *s, char *buf, size_t buflen) {
   try {
     auto ti = s->th.torrent_file();
     if (!ti || !buf || buflen == 0) return -1;
-    std::string name = ti->layout().file_path(lt::file_index_t(0));
-    size_t n = name.size() < buflen - 1 ? name.size() : buflen - 1;
-    std::memcpy(buf, name.data(), n);
-    buf[n] = '\0';
-    return static_cast<int>(n);
+    return copy_string(buf, buflen, ti->layout().file_path(lt::file_index_t(0)));
+  } catch (...) {
+    return -1;
+  }
+}
+
+int lt_session_file_path(LtSession *s, int index, char *buf, size_t buflen) {
+  if (!s || !s->th.is_valid()) return -1;
+  try {
+    auto ti = s->th.torrent_file();
+    if (!ti || !buf || buflen == 0) return -1;
+    lt::file_index_t fi(index);
+    if (index < 0 || index >= ti->num_files()) return -1;
+    return copy_string(buf, buflen, ti->layout().file_path(fi));
+  } catch (...) {
+    return -1;
+  }
+}
+
+long long lt_session_file_size(LtSession *s, int index) {
+  if (!s || !s->th.is_valid()) return -1;
+  try {
+    auto ti = s->th.torrent_file();
+    if (!ti || index < 0 || index >= ti->num_files()) return -1;
+    return static_cast<long long>(ti->layout().file_size(lt::file_index_t(index)));
+  } catch (...) {
+    return -1;
+  }
+}
+
+int lt_session_piece_hashes_hex(LtSession *s, char *out, size_t outlen) {
+  if (!s || !s->th.is_valid() || !out) return -1;
+  try {
+    auto ti = s->th.torrent_file();
+    if (!ti) return -1;
+    size_t need = static_cast<size_t>(ti->num_pieces()) * 41 + 1;
+    if (outlen < need) return -1;
+    write_piece_hashes(*ti, out);
+    return 0;
+  } catch (...) {
+    return -1;
+  }
+}
+
+int lt_session_torrent_name(LtSession *s, char *buf, size_t buflen) {
+  if (!s || !s->th.is_valid() || !buf || buflen == 0) return -1;
+  try {
+    auto ti = s->th.torrent_file();
+    if (!ti) return -1;
+    return copy_string(buf, buflen, ti->name());
+  } catch (...) {
+    return -1;
+  }
+}
+
+int lt_session_info_hash_hex(LtSession *s, char *buf, size_t buflen) {
+  if (!s || !s->th.is_valid() || !buf || buflen < 41) return -1;
+  try {
+    auto ti = s->th.torrent_file();
+    if (!ti) return -1;
+    copy_hex(buf, buflen, info_hash_hex_of(*ti));
+    return 0;
+  } catch (...) {
+    return -1;
+  }
+}
+
+int lt_session_fingerprint_hex(LtSession *s, char *buf, size_t buflen) {
+  if (!s || !s->th.is_valid() || !buf || buflen < 65) return -1;
+  try {
+    auto ti = s->th.torrent_file();
+    if (!ti) return -1;
+    copy_hex(buf, buflen, fingerprint_hex_of(*ti));
+    return 0;
   } catch (...) {
     return -1;
   }
@@ -567,6 +693,167 @@ int lt_create_torrent(const char *file_path, unsigned int piece_size, unsigned c
     return -1;
   } catch (...) {
     set_err(errbuf, errlen, "create_torrent failed: unknown error");
+    return -1;
+  }
+}
+
+int lt_create_torrent_from_files(const char *const *paths, size_t count, const char *base_dir,
+                                 unsigned int piece_size, unsigned char **out_data, size_t *out_len,
+                                 char *errbuf, size_t errlen) {
+  try {
+    if (!paths || count == 0 || !out_data || !out_len) {
+      set_err(errbuf, errlen, "invalid arguments");
+      return -1;
+    }
+    std::string base = (base_dir && *base_dir) ? base_dir : ".";
+    std::vector<lt::create_file_entry> files;
+    files.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+      if (!paths[i] || !*paths[i]) {
+        set_err(errbuf, errlen, "empty file path");
+        return -1;
+      }
+      std::filesystem::path rel(paths[i]);
+      std::error_code fec;
+      auto size = std::filesystem::file_size(std::filesystem::path(base) / rel, fec);
+      if (fec) {
+        set_err(errbuf, errlen, std::string("cannot stat file ") + paths[i] + ": " + fec.message());
+        return -1;
+      }
+      files.emplace_back(std::string(paths[i]), static_cast<std::int64_t>(size));
+    }
+    lt::create_torrent ct(std::move(files), static_cast<int>(piece_size),
+                          lt::create_torrent::v1_only);
+    ct.set_creator("gameup");
+    lt::error_code ec;
+    lt::set_piece_hashes(ct, base, ec);
+    if (ec) {
+      set_err(errbuf, errlen, "failed to hash files: " + ec.message());
+      return -1;
+    }
+    lt::entry e = ct.generate();
+    std::vector<char> bytes = lt::bencode(e);
+    void *buf = std::malloc(bytes.size());
+    if (!buf) {
+      set_err(errbuf, errlen, "out of memory");
+      return -1;
+    }
+    std::memcpy(buf, bytes.data(), bytes.size());
+    *out_data = static_cast<unsigned char *>(buf);
+    *out_len = bytes.size();
+    return 0;
+  } catch (std::exception const &e) {
+    set_err(errbuf, errlen, e.what());
+    return -1;
+  } catch (...) {
+    set_err(errbuf, errlen, "create_torrent_from_files failed: unknown error");
+    return -1;
+  }
+}
+
+static bool load_torrent_info(const unsigned char *data, size_t len, char *errbuf, size_t errlen,
+                              lt::add_torrent_params &out) {
+  try {
+    if (!data || len == 0) {
+      set_err(errbuf, errlen, "empty torrent data");
+      return false;
+    }
+    out = lt::load_torrent_buffer(lt::span<char const>(
+        reinterpret_cast<char const *>(data), static_cast<std::ptrdiff_t>(len)));
+    if (!out.ti) {
+      set_err(errbuf, errlen, "torrent has no metadata");
+      return false;
+    }
+    return true;
+  } catch (std::exception const &e) {
+    set_err(errbuf, errlen, e.what());
+    return false;
+  } catch (...) {
+    set_err(errbuf, errlen, "failed to parse torrent");
+    return false;
+  }
+}
+
+int lt_torrent_info_hash_hex(const unsigned char *data, size_t len, char *buf, size_t buflen,
+                             char *errbuf, size_t errlen) {
+  try {
+    if (!buf || buflen < 41) {
+      set_err(errbuf, errlen, "output buffer too small");
+      return -1;
+    }
+    lt::add_torrent_params p;
+    if (!load_torrent_info(data, len, errbuf, errlen, p)) return -1;
+    copy_hex(buf, buflen, info_hash_hex_of(*p.ti));
+    return 0;
+  } catch (std::exception const &e) {
+    set_err(errbuf, errlen, e.what());
+    return -1;
+  } catch (...) {
+    set_err(errbuf, errlen, "info hash failed: unknown error");
+    return -1;
+  }
+}
+
+int lt_torrent_fingerprint_hex(const unsigned char *data, size_t len, char *buf, size_t buflen,
+                               char *errbuf, size_t errlen) {
+  try {
+    if (!buf || buflen < 65) {
+      set_err(errbuf, errlen, "output buffer too small");
+      return -1;
+    }
+    lt::add_torrent_params p;
+    if (!load_torrent_info(data, len, errbuf, errlen, p)) return -1;
+    copy_hex(buf, buflen, fingerprint_hex_of(*p.ti));
+    return 0;
+  } catch (std::exception const &e) {
+    set_err(errbuf, errlen, e.what());
+    return -1;
+  } catch (...) {
+    set_err(errbuf, errlen, "fingerprint failed: unknown error");
+    return -1;
+  }
+}
+
+int lt_torrent_shape(const unsigned char *data, size_t len, int *out_num_pieces,
+                     int *out_piece_length, long long *out_total_size, char *errbuf,
+                     size_t errlen) {
+  try {
+    lt::add_torrent_params p;
+    if (!load_torrent_info(data, len, errbuf, errlen, p)) return -1;
+    if (out_num_pieces) *out_num_pieces = p.ti->num_pieces();
+    if (out_piece_length) *out_piece_length = p.ti->piece_length();
+    if (out_total_size) *out_total_size = static_cast<long long>(p.ti->total_size());
+    return 0;
+  } catch (std::exception const &e) {
+    set_err(errbuf, errlen, e.what());
+    return -1;
+  } catch (...) {
+    set_err(errbuf, errlen, "torrent shape failed: unknown error");
+    return -1;
+  }
+}
+
+int lt_torrent_piece_hashes_hex(const unsigned char *data, size_t len, char *out, size_t outlen,
+                                char *errbuf, size_t errlen) {
+  try {
+    if (!out) {
+      set_err(errbuf, errlen, "invalid arguments");
+      return -1;
+    }
+    lt::add_torrent_params p;
+    if (!load_torrent_info(data, len, errbuf, errlen, p)) return -1;
+    size_t need = static_cast<size_t>(p.ti->num_pieces()) * 41 + 1;
+    if (outlen < need) {
+      set_err(errbuf, errlen, "output buffer too small");
+      return -1;
+    }
+    write_piece_hashes(*p.ti, out);
+    return 0;
+  } catch (std::exception const &e) {
+    set_err(errbuf, errlen, e.what());
+    return -1;
+  } catch (...) {
+    set_err(errbuf, errlen, "piece hashes failed: unknown error");
     return -1;
   }
 }

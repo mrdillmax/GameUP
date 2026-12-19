@@ -166,7 +166,11 @@ torrent sources.
   without a central tracker or manual torrent tooling. Share transport uses the
   BitTorrent engine with a simple share code (name, magnet/info-hash,
   sender IP:port, SHA-256 fingerprint); DHT/public tracker is an explicit
-  optional toggle for internet use.
+  optional toggle for internet use. The share code is a single copyable
+  `gameup://share/1/<base64url>` URI; its payload carries the display name, the
+  v1 info-hash (hex), the sender `IP:port`, and the SHA-256 of the torrent's
+  bencoded info dictionary. The receiver validates the fingerprint against the
+  metadata it obtains before touching the target.
 - When sharing a folder, sender chooses the folder and sees a file/folder tree
   with everything selected by default; unchecking files/folders excludes them
   from the shared manifest/data entirely. Excluded entries are never sent or
@@ -356,6 +360,12 @@ changes, share code carries/checks fingerprint, and UI shows fingerprint.
   hashes using the same file order and piece layout, downloads only differing
   pieces, and writes only changed files atomically; the torrent's file list
   supplies the expected set for the C4 deletion warning/list.
+- Share code format (2026-12-19): one-line
+  `gameup://share/1/<base64url(json)>`; the JSON payload holds `name`,
+  `info_hash` (v1, hex), `peer` (`IP:port`), and `sha256` (hex SHA-256 of the
+  bencoded info dictionary). The UI also displays each field separately for
+  manual inspection. The receiver checks the fingerprint against fetched
+  metadata before changing the target.
 
 ## Agreed optional features
 

@@ -10,6 +10,8 @@
 //! * [`reinstall`] — full-reinstall fallback for 7z/RAR (list, diff, clean
 //!   extraction) via 7-Zip.
 //! * [`settings`] — persisted app/network settings.
+//! * [`share`] — P2P folder-share primitives: multi-file torrent creation
+//!   with exclusions, copyable share code, and receiver metadata fetch.
 //! * [`lifecycle`] — declared deferred cleanup for work and optional data.
 //! * [`flow`] — front-end-agnostic update/install flow: request/outcome
 //!   types and the plan/run worker bodies shared by the TUI and the GUI.
@@ -30,6 +32,7 @@ pub mod pieces;
 pub mod progress;
 pub mod reinstall;
 pub mod settings;
+pub mod share;
 pub mod torrent;
 pub mod tui;
 pub mod updater;

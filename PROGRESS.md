@@ -199,7 +199,7 @@ Updated: 2026-12-19
   procedures; README links it. This headless environment had no display, so
   the real-window manual smoke could not be rerun here; the same view and
   engine were exercised automatically headlessly. 145 tests green, clippy
-  clean.
+  clean. Committed as `dbec823`.
 
 ## Agreed decisions
 
@@ -237,10 +237,23 @@ Updated: 2026-12-19
   (not the TUI model); one window with page-style screens and egui modal
   confirmation dialogs; no in-app help screen (the checklist doc carries
   procedure docs); mouse and keyboard input; headless state tests.
+- [x] Share code format (2026-12-19): one-line
+  `gameup://share/1/<base64url(json)>` carrying name, v1 info-hash (hex),
+  sender `IP:port`, and SHA-256 of the bencoded info dictionary; UI shows each
+  field separately; receiver validates the fingerprint before changing the
+  target.
 
 ## In progress
 
-- None. T6 (C7) is complete through slice 4.
+- T7 slice 1 — share primitives implemented, tests green (5 `tests/share.rs` +
+  2 unit tests in `share.rs`), pending commit. Folder exclusion tree builds one
+  multi-file v1 torrent; `ShareCode` one-line URI with validated fields; magnet
+  metadata fetch uses only the code's `x.pe` peer and requests no content
+  pieces (`default_dont_download`); `fetch_share_metadata` enforces info-hash +
+  SHA-256 fingerprint before returning; single-file archive torrents supported;
+  metadata paths checked against traversal/drive/backslash escapes.
+- T7 next: slice 2 — receiver folder flow (local piece hashing, selective
+  download, atomic writes, deletion list).
 
 ## Next
 

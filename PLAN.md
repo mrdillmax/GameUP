@@ -123,6 +123,20 @@ Implementation proceeds task by task in dependency order; tests come first.
   and piece layout, downloads only differing pieces, writes only changed files
   atomically; deletion warning/keep flow uses the torrent file list; no
   temporary snapshot/delta archive copies.
+- Slices:
+  1. Share primitives: folder walk with exclusions into one multi-file torrent
+     (native shim), info-hash and info-dictionary SHA-256, share-code
+     encode/decode/validation, metadata fetch over magnet with fingerprint
+     check; loopback test where a seeded folder share is reached from its share
+     code.
+  2. Receiver folder flow: expected layout, local piece hashing against target
+     files, selective piece download into staging, atomic per-file writes,
+     C4 deletion list from the torrent file list; loopback plan+update test
+     including excluded entries and kept files.
+  3. Surfaces: CLI `share` and share-code source; TUI share screen/status and
+     receiver source mode; GUI share page and receiver source mode; copyable
+     share code and fingerprint display.
+  4. Docs: ZeroTier two-machine walkthrough, manual checklists, README.
 - Verification: automated loopback/two-process test (share -> connect ->
   metadata -> local piece-hash comparison -> selective transfer -> teardown)
   for archive and folder sources, including excluded files/folders never

@@ -116,7 +116,7 @@ impl TorrentReader {
                 .add_torrent_bytes(bytes, &config.save_dir, false, &config.initial_peers)
                 .map_err(|e| TorrentError::Backend(e.to_string()))?,
             TorrentSourceSpec::Magnet(uri) => session
-                .add_magnet(uri, &config.save_dir, &config.initial_peers)
+                .add_magnet(uri, &config.save_dir, &config.initial_peers, true)
                 .map_err(|e| TorrentError::Backend(e.to_string()))?,
         }
 
@@ -430,6 +430,19 @@ impl Seeder {
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf();
+        Self::start_in(torrent_bytes, &save_dir, listen_port, enable_dht)
+    }
+
+    /// Seed `torrent_bytes` with libtorrent's `save_path` set to `save_dir`.
+    /// For a folder share, `save_dir` is the parent of the shared folder so
+    /// the torrent's root directory resolves to that folder.
+    pub fn start_in(
+        torrent_bytes: Vec<u8>,
+        save_dir: &Path,
+        listen_port: u16,
+        enable_dht: bool,
+    ) -> Result<Self, TorrentError> {
+        let save_dir = save_dir.to_path_buf();
         let mut session = LtSession::new(listen_port, enable_dht, false, false)
             .map_err(|e| TorrentError::Backend(e.to_string()))?;
         session
