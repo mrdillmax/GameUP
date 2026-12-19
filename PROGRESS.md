@@ -182,6 +182,24 @@ Updated: 2026-12-19
   low-space confirmation, deletion keep-selection confirmation, progress and
   result, completion prompt clean/defer, setting survival across form reset,
   cleanup listing/removal, error flow) — 131 tests green, clippy clean.
+- [x] T6 slice 4 — GUI polish/docs and keyboard/mouse reachability. Rendering
+  moved to library `src/gui/view.rs` (`GuiWindow::ui`) so the `gameup-gui`
+  binary is a thin eframe wrapper and the real view runs headlessly under
+  `egui::Context`. Added keyboard controls on top of egui's built-in Tab
+  focus + Space/Enter activation: menu Up/Down + Enter/Space, Esc back on
+  Setup/Options/Plan/Cleanup/Error, Enter/Space dismiss on Result, safe
+  "Keep for later" on CompletionPrompt, modal confirm-button focus with
+  Enter accept and Esc/backdrop cancel. New headless `tests/gui_view.rs`
+  (11 tests) drives the real view with synthetic mouse clicks, typing, Tab,
+  arrows, Enter/Space/Esc across menu, setup form, options, low-space modal,
+  plan keep-selection/deletion modal, result, error, completion prompt, and
+  cleanup cancellation. `tests/gui_app.rs` gained a real loopback-seeder
+  torrent plan+run round trip (9 glue tests). `docs/gui-checklist.md`
+  documents controls/confirmations and manual local-archive + loopback-torrent
+  procedures; README links it. This headless environment had no display, so
+  the real-window manual smoke could not be rerun here; the same view and
+  engine were exercised automatically headlessly. 145 tests green, clippy
+  clean.
 
 ## Agreed decisions
 
@@ -222,13 +240,12 @@ Updated: 2026-12-19
 
 ## In progress
 
-- None. Next: T6 slice 4 (GUI polish/docs, `docs/gui-checklist.md`, manual
-  verification against a local archive and a loopback torrent).
+- None. T6 (C7) is complete through slice 4.
 
 ## Next
 
-1. T6 slice 4 per `PLAN.md`.
-2. Optional features follow `PLAN.md` dependencies.
+1. Optional features follow `PLAN.md` dependencies (T7–T16, then T17 release
+   hardening).
 
 ## Blocked / Open questions
 

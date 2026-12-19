@@ -82,7 +82,7 @@ Implementation proceeds task by task in dependency order; tests come first.
   archive and loopback torrent.
 - Independent of: T6, T7, and optional core features that can be surfaced later.
 
-### T6 — GUI (C7)
+### T6 — GUI (C7) ✅
 
 - Dependencies: T4.
 - Scope: `egui`/`eframe` native desktop GUI (no webview/Node) covering the

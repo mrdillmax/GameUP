@@ -2,9 +2,10 @@
 //! delivers results through the handler and turns panics into error results,
 //! so a panicking worker can never freeze the window. No eframe runtime.
 
-use gameup::flow::PlanOutcome;
+use gameup::flow::{PlanOutcome, SourceMode};
 use gameup::gui::app::{GuiApp, spawn_worker};
 use gameup::gui::state::{GuiCommand, GuiConfirm, GuiScreen, GuiState};
+use gameup::torrent::{self, Seeder};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -199,6 +200,78 @@ fn run_command_executes_update_and_reaches_the_result_screen() {
     assert_eq!(app.state().screen(), GuiScreen::Main);
     app.drain();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn torrent_plan_and_run_work_against_a_loopback_seeder() {
+    let dir = std::env::temp_dir().join(format!("gameup-gui-torrent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let archive = dir.join("game.zip");
+    let file = std::fs::File::create(&archive).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    writer.start_file("a.txt", opts).unwrap();
+    writer.write_all(b"alpha").unwrap();
+    writer.start_file("b.txt", opts).unwrap();
+    writer.write_all(b"beta").unwrap();
+    writer.finish().unwrap();
+
+    let torrent_bytes = torrent::create_torrent_bytes(&archive, 32 * 1024).unwrap();
+    let torrent_path = dir.join("game.zip.torrent");
+    std::fs::write(&torrent_path, &torrent_bytes).unwrap();
+    let seed_port = torrent::pick_free_port().unwrap();
+    let mut seeder = Seeder::start(torrent_bytes, &archive, seed_port, false).unwrap();
+    let target = dir.join("target");
+
+    let mut state = GuiState::new();
+    state.select(0);
+    state.activate();
+    state.set_source_mode(SourceMode::Torrent);
+    state.set_source_text(torrent_path.to_str().unwrap());
+    state.set_target_text(target.to_str().unwrap());
+    state.open_options();
+    state.set_peers_text(format!("127.0.0.1:{seed_port}"));
+    let plan_cmd = state.request_plan().expect("plan command");
+
+    let mut app = GuiApp::new(state);
+    app.execute(plan_cmd);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while app.state().screen() == GuiScreen::Working && Instant::now() < deadline {
+        seeder.tick();
+        std::thread::sleep(Duration::from_millis(20));
+        app.drain();
+    }
+    assert_eq!(app.state().screen(), GuiScreen::Plan);
+    let view = app.state().plan_view().expect("plan view");
+    assert!(matches!(view.outcome, PlanOutcome::Selective { .. }));
+    assert_eq!(view.outcome.change_count(), 2);
+
+    let run_cmd = app.state_mut().request_run().expect("run command");
+    app.execute(run_cmd);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while app.state().screen() == GuiScreen::Working && Instant::now() < deadline {
+        seeder.tick();
+        std::thread::sleep(Duration::from_millis(20));
+        app.drain();
+    }
+    seeder.tick();
+    assert_eq!(app.state().screen(), GuiScreen::Result);
+    assert_eq!(
+        std::fs::read_to_string(target.join("a.txt")).unwrap(),
+        "alpha"
+    );
+    assert_eq!(
+        std::fs::read_to_string(target.join("b.txt")).unwrap(),
+        "beta"
+    );
+
+    app.state_mut().dismiss_result();
+    app.drain();
+    assert_eq!(app.state().screen(), GuiScreen::Main);
+    drop(seeder);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -27,9 +27,12 @@ UI; the CLI subcommands below cover the same operations.
 
 ## Commands
 
-The interactive UI is documented in
+The interactive terminal UI is documented in
 [docs/tui-checklist.md](docs/tui-checklist.md) (keys, mouse controls,
-confirmations, and a manual verification checklist). The CLI subcommands:
+confirmations, and a manual verification checklist). The native desktop GUI
+is the separate `gameup-gui` binary (`cargo run --bin gameup-gui`); its
+controls and manual verification checklist are in
+[docs/gui-checklist.md](docs/gui-checklist.md). The CLI subcommands:
 
 ```sh
 # Show planned changes and disk space requirements (no modifications)
