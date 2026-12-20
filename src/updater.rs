@@ -14,9 +14,10 @@ use crate::manifest::ManifestError;
 use crate::reinstall::{self, ArchiveFormat, ReinstallOptions, ReinstallReport};
 use crate::torrent::{TorrentConfig, TorrentError, TorrentReader, TorrentSourceSpec};
 use crate::ziparch::{self, ZipArchive, ZipEntry, ZipError};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, thiserror::Error)]
@@ -542,8 +543,8 @@ fn transfer_stats(
     piece_length: u64,
     pieces_total: usize,
 ) -> TorrentTransfer {
-    let pieces_requested = reader.pieces_requested;
-    let requested_piece_bytes = reader.requested_bytes;
+    let pieces_requested = reader.pieces_requested();
+    let requested_piece_bytes = reader.requested_bytes();
     let st = reader.status();
     TorrentTransfer {
         archive_size,
@@ -621,6 +622,47 @@ pub fn selective_update_from_torrent(
     Ok(report)
 }
 
+/// Create a new sibling temporary file without clobbering an existing path
+/// (for example a user-kept file that happens to have the temp name). The
+/// standard `.<name>.gameup.tmp` name is used when free; otherwise a unique
+/// fallback with the same suffix is created.
+pub(crate) fn create_sibling_temp(
+    parent: &Path,
+    file_name: &str,
+) -> std::io::Result<(PathBuf, File)> {
+    let standard = parent.join(format!(".{file_name}.gameup.tmp"));
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&standard)
+    {
+        Ok(file) => return Ok((standard, file)),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(err),
+    }
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..1024 {
+        let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(
+            ".{file_name}.{}.{id}.gameup.tmp",
+            std::process::id()
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(file) => return Ok((tmp, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not create a unique temporary sibling file",
+    ))
+}
+
 /// Write one entry to `target` via a temporary sibling file: stream-decompress,
 /// verify size + CRC32, flush, then rename atomically. On any failure the temp
 /// file is removed and an existing `target` is left untouched.
@@ -636,11 +678,14 @@ pub fn write_entry_atomic<R: Read + Seek>(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "entry".into());
-    let tmp = parent.join(format!(".{file_name}.gameup.tmp"));
-    let _ = fs::remove_file(&tmp);
+    let (tmp, mut f) = create_sibling_temp(parent, &file_name).map_err(|err| {
+        UpdateError::FileFailed {
+            path: display_path.to_path_buf(),
+            message: err.to_string(),
+        }
+    })?;
 
     let result = (|| -> Result<u64, ZipError> {
-        let mut f = File::create(&tmp)?;
         let (written, _crc) = ziparch::extract_entry_to(reader, entry, &mut f)?;
         f.flush()?;
         f.sync_all()?;
@@ -668,7 +713,7 @@ pub fn write_entry_atomic<R: Read + Seek>(
     }
 }
 
-fn prune_empty_dirs(game_dir: &Path, mut dir: Option<&Path>) {
+pub(crate) fn prune_empty_dirs(game_dir: &Path, mut dir: Option<&Path>) {
     while let Some(d) = dir {
         if d == game_dir || !d.starts_with(game_dir) {
             break;

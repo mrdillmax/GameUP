@@ -1,6 +1,6 @@
 # GameUP PROGRESS
 
-Updated: 2026-12-19
+Updated: 2026-12-20
 
 ## Done
 
@@ -245,15 +245,29 @@ Updated: 2026-12-19
 
 ## In progress
 
-- T7 slice 1 — share primitives implemented, tests green (5 `tests/share.rs` +
-  2 unit tests in `share.rs`), pending commit. Folder exclusion tree builds one
-  multi-file v1 torrent; `ShareCode` one-line URI with validated fields; magnet
-  metadata fetch uses only the code's `x.pe` peer and requests no content
-  pieces (`default_dont_download`); `fetch_share_metadata` enforces info-hash +
-  SHA-256 fingerprint before returning; single-file archive torrents supported;
-  metadata paths checked against traversal/drive/backslash escapes.
-- T7 next: slice 2 — receiver folder flow (local piece hashing, selective
-  download, atomic writes, deletion list).
+- T7 slice 2 — receiver folder flow implemented and committed, `tests/share.rs`
+  green (20 tests) + unit tests for SHA-1 vectors and metadata validation.
+  `plan_share_update` fetches share metadata with fingerprint validation and
+  hashes local files over the torrent's file order/piece layout;
+  `receive_share_update` re-verifies reused local pieces, downloads differing
+  pieces into operation-private staging that is removed after success/failure,
+  writes changed files via collision-safe sibling `.gameup.tmp` atomic renames,
+  skips unchanged neighbors sharing a changed piece, deletes conflict-blocking
+  confirmed orphans before writing and the rest after writes, rejects
+  symlinked/non-directory parent traversal, creates a missing target root,
+  replaces empty blocking directories, and applies C4 deletion
+  warning/confirmation/keep-selection plus optional manifest mode and C5 disk
+  accounting/block/low-space confirmation from the torrent file list.
+  All-empty shares fail with an explicit error (libtorrent rejects zero-length
+  torrent content). Review fixes added tests for missing target, non-directory
+  parents, empty blocking directories, disk budget/low-space, manifest mode;
+  updated `AGENTS.md` invariants. Loopback tests cover excluded files/folders,
+  same-named local entries, kept files, cross-file pieces, tampered
+  fingerprint, blocked-new-path orphans, symlinked parents, temp-name
+  collisions, staging cleanup, progress events, and atomic write failure
+  cleanup.
+- T7 next: slice 3 — surfaces (CLI `share` + share-code source, TUI/GUI share
+  and receiver modes, copyable code/fingerprint display).
 
 ## Next
 

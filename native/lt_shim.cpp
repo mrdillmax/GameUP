@@ -27,6 +27,7 @@
 #include <libtorrent/version.hpp>
 
 #include <chrono>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
@@ -854,6 +855,33 @@ int lt_torrent_piece_hashes_hex(const unsigned char *data, size_t len, char *out
     return -1;
   } catch (...) {
     set_err(errbuf, errlen, "piece hashes failed: unknown error");
+    return -1;
+  }
+}
+
+int lt_sha1_hex(const unsigned char *data, size_t len, char *buf, size_t buflen, char *errbuf,
+                size_t errlen) {
+  try {
+    if (!buf || buflen < 41) {
+      set_err(errbuf, errlen, "output buffer too small");
+      return -1;
+    }
+    lt::hasher h;
+    size_t offset = 0;
+    while (offset < len) {
+      size_t chunk = len - offset;
+      if (chunk > static_cast<size_t>(INT_MAX)) chunk = INT_MAX;
+      h.update(reinterpret_cast<char const *>(data + offset), static_cast<int>(chunk));
+      offset += chunk;
+    }
+    lt::sha1_hash digest = h.final();
+    copy_hex(buf, buflen, hex_lower(digest.data(), 20));
+    return 0;
+  } catch (std::exception const &e) {
+    set_err(errbuf, errlen, e.what());
+    return -1;
+  } catch (...) {
+    set_err(errbuf, errlen, "sha1 failed: unknown error");
     return -1;
   }
 }

@@ -38,6 +38,10 @@ Current baseline CLI architecture:
   writes, and UI-agnostic progress events.
 - [`src/reinstall.rs`](src/reinstall.rs): staging-folder clean reinstall for
   formats that cannot be selectively extracted.
+- [`src/share.rs`](src/share.rs): folder-to-torrent share build with
+  exclusions, share-code encode/decode/fingerprint check, and receiver
+  piece-hash planning/selective apply with C4/C5(deletion, manifest, disk
+  budget) handling.
 - [`src/main.rs`](src/main.rs): `clap` CLI and output formatting.
 
 ## Invariants
@@ -50,12 +54,19 @@ Current baseline CLI architecture:
 - Torrent pieces are fetched lazily by `TorrentReader` for bytes actually read.
   Keep piece selection inside `src/torrent.rs`; keep networking out of ZIP
   parsing, diffing, and extraction.
-- Atomic writes (default mode): stream-decompress to a sibling `.<name>.gameup.tmp`,
-  verify size and CRC32, sync, then rename. On any failure remove the temp file and
-  leave an existing local file untouched. Exit loudly on corrupt pieces or
-  CRC32 mismatches. Optional opt-in `--low-space` (with explicit
+- Atomic writes (default mode): stream to a sibling `.<name>.gameup.tmp`
+  (collision-safe fallback `.<name>.<pid>.<id>.gameup.tmp` when that name is
+  taken), verify size and CRC32, sync, then rename. On any failure remove the
+  temp file and leave an existing local file untouched. Exit loudly on corrupt
+  pieces or CRC32 mismatches. Optional opt-in `--low-space` (with explicit
   `--confirm-low-space-risk`, C5) removes old files before writing/extracting
   and is explicitly non-atomic.
+- Share receiver: validate the share code's info-hash and SHA-256 against
+  fetched metadata before touching the target; download differing pieces into
+  operation-private staging removed on drop; compare local pieces against the
+  shared layout; write changed files via sibling temp+rename; apply the C4
+  deletion policy from the torrent file list and reject symlinked/non-directory
+  parents.
 - 7z/RAR cannot be selectively extracted: use `reinstall.rs` (list/diff, extract
   to a sibling staging directory, swap into place only after success).
   `ziparch::reject_solid_archive` remains for callers that must reject them.

@@ -77,6 +77,8 @@ int lt_torrent_shape(const unsigned char *data, size_t len, int *out_num_pieces,
                      int *out_piece_length, long long *out_total_size, char *errbuf, size_t errlen);
 int lt_torrent_piece_hashes_hex(const unsigned char *data, size_t len, char *out, size_t outlen,
                                 char *errbuf, size_t errlen);
+int lt_sha1_hex(const unsigned char *data, size_t len, char *buf, size_t buflen, char *errbuf,
+                size_t errlen);
 void lt_free(void *p);
 
 #ifdef __cplusplus

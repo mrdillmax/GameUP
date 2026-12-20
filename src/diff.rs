@@ -375,7 +375,7 @@ pub fn diff_archive(
     })
 }
 
-fn build_delete_list(
+pub(crate) fn build_delete_list(
     game_dir: &Path,
     expected: &HashSet<PathBuf>,
 ) -> Result<DeleteList, DiffError> {

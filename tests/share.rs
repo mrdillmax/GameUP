@@ -1,4 +1,4 @@
-use gameup::share::{self, ShareCode, ShareError};
+use gameup::share::{self, ShareCode, ShareError, ShareOptions, ShareProgress};
 use gameup::torrent::{self, Seeder, TorrentConfig, TorrentSourceSpec};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -412,4 +412,996 @@ fn sha1_hex(bytes: &[u8]) -> String {
         h[4] = h[4].wrapping_add(e);
     }
     h.iter().map(|v| format!("{v:08x}")).collect()
+}
+
+fn next_port(other: u16) -> u16 {
+    let mut port = torrent::pick_free_port().unwrap();
+    while port == other {
+        port = torrent::pick_free_port().unwrap();
+    }
+    port
+}
+
+fn paths(items: &[&str]) -> Vec<PathBuf> {
+    items.iter().map(PathBuf::from).collect()
+}
+
+fn has_gameup_temp_files(root: &Path) -> bool {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".gameup.tmp"))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn receiver_plans_and_applies_selective_changed_files_with_deletion_policy() {
+    let dir = temp_dir("receive");
+    let sender_root = dir.join("sender");
+    let pack = sender_root.join("pack");
+    let keep_a = pseudo_random(32 * 1024, 11);
+    let modify_new = pseudo_random(16 * 1024, 12);
+    let missing_new = pseudo_random(16 * 1024, 13);
+    let sub_keep = pseudo_random(32 * 1024, 14);
+    write_file(&pack, "a_keep.bin", &keep_a);
+    write_file(&pack, "b_modify.bin", &modify_new);
+    write_file(&pack, "c_missing.bin", &missing_new);
+    write_file(&pack, "sub/z_keep.bin", &sub_keep);
+    write_file(&pack, "excluded_secret.txt", b"never shared");
+    write_file(&pack, "excluded_dir/hidden.txt", b"never shared dir");
+    let excluded: BTreeSet<PathBuf> = ["excluded_secret.txt", "excluded_dir"]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+
+    let built = share::build_folder_torrent(&pack, &excluded, 16 * 1024).unwrap();
+    let meta = &built.meta;
+    assert_eq!(meta.num_pieces, 6);
+    let seed_root = sender_root.clone();
+    let seed_port = torrent::pick_free_port().unwrap();
+    let mut seeder =
+        Seeder::start_in(built.torrent.clone(), &seed_root, seed_port, false).unwrap();
+    let code = ShareCode::new(
+        &meta.name,
+        &meta.info_hash,
+        &format!("127.0.0.1:{seed_port}"),
+        &meta.sha256,
+    )
+    .unwrap();
+
+    let target = dir.join("target");
+    let old_modified = pseudo_random(16 * 1024, 99);
+    write_file(&target, "a_keep.bin", &keep_a);
+    write_file(&target, "b_modify.bin", &old_modified);
+    write_file(&target, "sub/z_keep.bin", &sub_keep);
+    write_file(&target, "delete_me.txt", b"orphan data");
+    write_file(&target, "keep_me.txt", b"user data");
+    write_file(&target, "excluded_secret.txt", b"local copy of excluded name");
+    write_file(&target, "excluded_dir/local_note.txt", b"kept local note");
+
+    let mut options = ShareOptions::default();
+    options
+        .deletion
+        .keep_files
+        .insert(PathBuf::from("keep_me.txt"));
+    options
+        .deletion
+        .keep_files
+        .insert(PathBuf::from("excluded_dir/local_note.txt"));
+
+    let plan_port = next_port(seed_port);
+    let plan_config = config_for(&dir, "plan-save", plan_port);
+    let plan = share::plan_share_update(
+        &code,
+        plan_config,
+        &target,
+        &options,
+        &ShareProgress::silent(),
+    )
+    .unwrap();
+    seeder.tick();
+
+    assert_eq!(
+        plan.changed.iter().map(|c| c.path.clone()).collect::<Vec<_>>(),
+        paths(&["b_modify.bin", "c_missing.bin"])
+    );
+    assert_eq!(plan.unchanged_count, 2);
+    assert_eq!(
+        plan.delete_files(),
+        paths(&["delete_me.txt", "excluded_secret.txt"])
+    );
+    assert_eq!(
+        plan.kept_files,
+        paths(&["excluded_dir/local_note.txt", "keep_me.txt"])
+    );
+    assert_eq!(plan.pieces_needed, vec![2, 3]);
+    assert_eq!(plan.pieces_reused, 4);
+    assert_eq!(plan.bytes_to_download, 32 * 1024);
+    assert_eq!(
+        plan.meta.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+        vec![
+            "a_keep.bin",
+            "b_modify.bin",
+            "c_missing.bin",
+            "sub/z_keep.bin"
+        ]
+    );
+
+    // Applying without confirming orphan deletion refuses before touching the
+    // target or downloading content pieces.
+    let unconfirmed_port = next_port(seed_port);
+    let unconfirmed_config = config_for(&dir, "unconfirmed-save", unconfirmed_port);
+    let unconfirmed_save = unconfirmed_config.save_dir.clone();
+    let err = share::receive_share_update(
+        &code,
+        unconfirmed_config,
+        &target,
+        &options,
+        &ShareProgress::silent(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, ShareError::DeletionNotConfirmed(_)));
+    assert_eq!(std::fs::read(target.join("b_modify.bin")).unwrap(), old_modified);
+    assert!(!target.join("c_missing.bin").exists());
+    assert_eq!(std::fs::read(target.join("delete_me.txt")).unwrap(), b"orphan data");
+    assert_eq!(
+        std::fs::read(target.join("excluded_secret.txt")).unwrap(),
+        b"local copy of excluded name"
+    );
+    assert!(!has_gameup_temp_files(&target));
+    assert_eq!(nonempty_file_bytes(&unconfirmed_save), 0);
+
+    let mut confirmed = options.clone();
+    confirmed.deletion.confirm_delete = true;
+    let apply_port = next_port(seed_port);
+    let apply_config = config_for(&dir, "apply-save", apply_port);
+    let apply_save = apply_config.save_dir.clone();
+    let report = share::receive_share_update(
+        &code,
+        apply_config,
+        &target,
+        &confirmed,
+        &ShareProgress::silent(),
+    )
+    .unwrap();
+    seeder.tick();
+
+    assert_eq!(report.files_written, 2);
+    assert_eq!(report.files_skipped, 0);
+    assert_eq!(report.files_deleted, 2);
+    assert_eq!(report.bytes_written, 32 * 1024);
+    assert_eq!(report.pieces_downloaded, 2);
+    assert_eq!(report.piece_bytes_downloaded, 32 * 1024);
+    assert_eq!(report.payload_download, 32 * 1024);
+    assert_eq!(
+        report.files_kept,
+        paths(&["excluded_dir/local_note.txt", "keep_me.txt"])
+    );
+    assert_eq!(nonempty_file_bytes(&apply_save), 0);
+
+    assert_eq!(std::fs::read(target.join("a_keep.bin")).unwrap(), keep_a);
+    assert_eq!(std::fs::read(target.join("b_modify.bin")).unwrap(), modify_new);
+    assert_eq!(std::fs::read(target.join("c_missing.bin")).unwrap(), missing_new);
+    assert_eq!(std::fs::read(target.join("sub/z_keep.bin")).unwrap(), sub_keep);
+    assert_eq!(std::fs::read(target.join("keep_me.txt")).unwrap(), b"user data");
+    assert_eq!(
+        std::fs::read(target.join("excluded_dir/local_note.txt")).unwrap(),
+        b"kept local note"
+    );
+    assert!(!target.join("excluded_dir/hidden.txt").exists());
+    assert!(!target.join("delete_me.txt").exists());
+    assert!(!target.join("excluded_secret.txt").exists());
+    assert!(!has_gameup_temp_files(&target));
+
+    // A second run with the same content is a no-op: nothing is downloaded,
+    // written, or deleted.
+    let noop_port = next_port(seed_port);
+    let noop_config = config_for(&dir, "noop-save", noop_port);
+    let noop_save = noop_config.save_dir.clone();
+    let again = share::receive_share_update(
+        &code,
+        noop_config,
+        &target,
+        &confirmed,
+        &ShareProgress::silent(),
+    )
+    .unwrap();
+    seeder.tick();
+    assert_eq!(again.files_written, 0);
+    assert_eq!(again.files_deleted, 0);
+    assert_eq!(again.pieces_downloaded, 0);
+    assert_eq!(again.piece_bytes_downloaded, 0);
+    assert_eq!(again.payload_download, 0);
+    assert_eq!(nonempty_file_bytes(&noop_save), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn receiver_reuses_matching_pieces_across_file_boundaries() {
+    let dir = temp_dir("receive-boundary");
+    let sender_root = dir.join("sender");
+    let pack = sender_root.join("pack");
+    let a_new = pseudo_random(20_000, 21);
+    let b = pseudo_random(20_000, 22);
+    write_file(&pack, "a.bin", &a_new);
+    write_file(&pack, "b.bin", &b);
+    let built = share::build_folder_torrent(&pack, &BTreeSet::new(), 16 * 1024).unwrap();
+    let meta = &built.meta;
+    assert_eq!(meta.num_pieces, 3);
+    assert_eq!(meta.piece_hashes.len(), 3);
+
+    let seed_port = torrent::pick_free_port().unwrap();
+    let mut seeder =
+        Seeder::start_in(built.torrent.clone(), &sender_root, seed_port, false).unwrap();
+    let code = ShareCode::new(
+        &meta.name,
+        &meta.info_hash,
+        &format!("127.0.0.1:{seed_port}"),
+        &meta.sha256,
+    )
+    .unwrap();
+
+    let target = dir.join("target");
+    let mut a_old = a_new.clone();
+    a_old[100] ^= 0xFF;
+    write_file(&target, "a.bin", &a_old);
+    write_file(&target, "b.bin", &b);
+
+    let options = ShareOptions {
+        deletion: gameup::diff::DeletionOptions {
+            keep_files: BTreeSet::new(),
+            confirm_delete: true,
+        },
+        ..ShareOptions::default()
+    };
+    let port = next_port(seed_port);
+    let config = config_for(&dir, "boundary-save", port);
+    let plan = share::plan_share_update(
+        &code,
+        config,
+        &target,
+        &options,
+        &ShareProgress::silent(),
+    )
+    .unwrap();
+    seeder.tick();
+    assert_eq!(plan.pieces_needed, vec![0]);
+    assert_eq!(plan.pieces_reused, 2);
+    assert_eq!(
+        plan.changed.iter().map(|c| c.path.clone()).collect::<Vec<_>>(),
+        paths(&["a.bin"])
+    );
+    assert_eq!(plan.unchanged_count, 1);
+
+    let port = next_port(seed_port);
+    let config = config_for(&dir, "boundary-apply-save", port);
+    let report = share::receive_share_update(
+        &code,
+        config,
+        &target,
+        &options,
+        &ShareProgress::silent(),
+    )
+    .unwrap();
+    seeder.tick();
+    assert_eq!(report.files_written, 1);
+    assert_eq!(report.files_deleted, 0);
+    assert_eq!(report.pieces_downloaded, 1);
+    assert_eq!(report.piece_bytes_downloaded, 16 * 1024);
+    assert_eq!(report.bytes_written, 20_000);
+    assert_eq!(std::fs::read(target.join("a.bin")).unwrap(), a_new);
+    assert_eq!(std::fs::read(target.join("b.bin")).unwrap(), b);
+    assert!(!has_gameup_temp_files(&target));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn receiver_rejects_tampered_share_code_before_touching_target() {
+    let dir = temp_dir("receive-fingerprint");
+    let sender_root = dir.join("sender");
+    let pack = sender_root.join("pack");
+    let content = pseudo_random(20_000, 31);
+    write_file(&pack, "payload.bin", &content);
+    let built = share::build_folder_torrent(&pack, &BTreeSet::new(), 16 * 1024).unwrap();
+    let meta = &built.meta;
+
+    let seed_port = torrent::pick_free_port().unwrap();
+    let _seeder =
+        Seeder::start_in(built.torrent.clone(), &sender_root, seed_port, false).unwrap();
+    let bad_code = ShareCode::new(
+        &meta.name,
+        &meta.info_hash,
+        &format!("127.0.0.1:{seed_port}"),
+        &"f".repeat(64),
+    )
+    .unwrap();
+
+    let target = dir.join("target");
+    write_file(&target, "sentinel.txt", b"untouched");
+
+    let port = next_port(seed_port);
+    let config = config_for(&dir, "fingerprint-save", port);
+    let err = share::receive_share_update(
+        &bad_code,
+        config,
+        &target,
+        &ShareOptions::default(),
+        &ShareProgress::silent(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, ShareError::FingerprintMismatch { .. }));
+    assert_eq!(
+        std::fs::read(target.join("sentinel.txt")).unwrap(),
+        b"untouched"
+    );
+    assert!(!target.join("payload.bin").exists());
+    assert!(!has_gameup_temp_files(&target));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn receiver_atomic_write_failure_keeps_existing_path_and_removes_temp() {
+    let dir = temp_dir("receive-atomic-failure");
+    let sender_root = dir.join("sender");
+    let pack = sender_root.join("pack");
+    let content = pseudo_random(20_000, 41);
+    write_file(&pack, "conflict.bin", &content);
+    let built = share::build_folder_torrent(&pack, &BTreeSet::new(), 16 * 1024).unwrap();
+    let meta = &built.meta;
+
+    let seed_port = torrent::pick_free_port().unwrap();
+    let mut seeder =
+        Seeder::start_in(built.torrent.clone(), &sender_root, seed_port, false).unwrap();
+    let code = ShareCode::new(
+        &meta.name,
+        &meta.info_hash,
+        &format!("127.0.0.1:{seed_port}"),
+        &meta.sha256,
+    )
+    .unwrap();
+
+    let target = dir.join("target");
+    write_file(&target, "conflict.bin/inside.txt", b"existing directory data");
+    let mut options = ShareOptions {
+        deletion: gameup::diff::DeletionOptions {
+            keep_files: BTreeSet::new(),
+            confirm_delete: true,
+        },
+        ..ShareOptions::default()
+    };
+    options
+        .deletion
+        .keep_files
+        .insert(PathBuf::from("conflict.bin/inside.txt"));
+    let port = next_port(seed_port);
+    let config = config_for(&dir, "atomic-failure-save", port);
+    let err = share::receive_share_update(
+        &code,
+        config,
+        &target,
+        &options,
+        &ShareProgress::silent(),
+    )
+    .unwrap_err();
+    seeder.tick();
+    assert!(matches!(err, ShareError::FileFailed { .. }), "unexpected error: {err:?}");
+    assert!(target.join("conflict.bin").is_dir());
+    assert_eq!(
+        std::fs::read(target.join("conflict.bin/inside.txt")).unwrap(),
+        b"existing directory data"
+    );
+    assert!(!has_gameup_temp_files(&target));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn receiver_does_not_rewrite_same_size_neighbor_sharing_changed_piece() {
+    let dir = temp_dir("receive-skip-equal");
+    let sender_root = dir.join("sender");
+    let pack = sender_root.join("pack");
+    let a = pseudo_random(20_000, 51);
+    let b = pseudo_random(20_000, 52);
+    write_file(&pack, "a.bin", &a);
+    write_file(&pack, "b.bin", &b);
+    let built = share::build_folder_torrent(&pack, &BTreeSet::new(), 16 * 1024).unwrap();
+    let meta = &built.meta;
+    assert_eq!(meta.num_pieces, 3);
+
+    let seed_port = torrent::pick_free_port().unwrap();
+    let mut seeder =
+        Seeder::start_in(built.torrent.clone(), &sender_root, seed_port, false).unwrap();
+    let code = ShareCode::new(
+        &meta.name,
+        &meta.info_hash,
+        &format!("127.0.0.1:{seed_port}"),
+        &meta.sha256,
+    )
+    .unwrap();
+
+    let target = dir.join("target");
+    let mut a_old = a.clone();
+    // Change a byte in a's tail, which shares piece 1 with b's head.
+    a_old[17_000] ^= 0xFF;
+    write_file(&target, "a.bin", &a_old);
+    write_file(&target, "b.bin", &b);
+
+    let options = ShareOptions {
+        deletion: gameup::diff::DeletionOptions {
+            keep_files: BTreeSet::new(),
+            confirm_delete: true,
+        },
+        ..ShareOptions::default()
+    };
+    let port = next_port(seed_port);
+    let config = config_for(&dir, "skip-equal-plan", port);
+    let plan = share::plan_share_update(
+        &code,
+        config,
+        &target,
+        &options,
+        &ShareProgress::silent(),
+    )
+    .unwrap();
+    seeder.tick();
+    // Piece 1 is shared by both files, so both are initial candidates, but
+    // only piece 1 is downloaded.
+    assert_eq!(plan.pieces_needed, vec![1]);
+    assert_eq!(plan.pieces_reused, 2);
+    assert_eq!(
+        plan.changed.iter().map(|c| c.path.clone()).collect::<Vec<_>>(),
+        paths(&["a.bin", "b.bin"])
+    );
+    assert_eq!(plan.unchanged_count, 0);
+
+    let port = next_port(seed_port);
+    let config = config_for(&dir, "skip-equal-apply", port);
+    let report = share::receive_share_update(
+        &code,
+        config,
+        &target,
+        &options,
+        &ShareProgress::silent(),
+    )
+    .unwrap();
+    seeder.tick();
+    assert_eq!(report.files_written, 1);
+    assert_eq!(report.files_skipped, 1);
+    assert_eq!(report.pieces_downloaded, 1);
+    assert_eq!(report.bytes_written, 20_000);
+    assert_eq!(std::fs::read(target.join("a.bin")).unwrap(), a);
+    assert_eq!(std::fs::read(target.join("b.bin")).unwrap(), b);
+    assert!(!has_gameup_temp_files(&target));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn receiver_deletes_orphans_blocking_new_paths_before_writing() {
+    let dir = temp_dir("receive-orphan-block");
+    let sender_root = dir.join("sender");
+    let pack = sender_root.join("pack");
+    write_file(&pack, "a/b.txt", b"nested new file");
+    write_file(&pack, "c", b"new top-level file");
+    let built = share::build_folder_torrent(&pack, &BTreeSet::new(), 16 * 1024).unwrap();
+    let meta = &built.meta;
+    let seed_port = torrent::pick_free_port().unwrap();
+    let mut seeder =
+        Seeder::start_in(built.torrent.clone(), &sender_root, seed_port, false).unwrap();
+    let code = ShareCode::new(
+        &meta.name,
+        &meta.info_hash,
+        &format!("127.0.0.1:{seed_port}"),
+        &meta.sha256,
+    )
+    .unwrap();
+
+    let target = dir.join("target");
+    write_file(&target, "a", b"orphan file blocking a directory");
+    write_file(&target, "c/old.txt", b"orphan directory blocking a file");
+    let options = ShareOptions {
+        deletion: gameup::diff::DeletionOptions {
+            keep_files: BTreeSet::new(),
+            confirm_delete: true,
+        },
+        ..ShareOptions::default()
+    };
+    let port = next_port(seed_port);
+    let config = config_for(&dir, "orphan-block-save", port);
+    let save_dir = config.save_dir.clone();
+    let report = share::receive_share_update(
+        &code,
+        config,
+        &target,
+        &options,
+        &ShareProgress::silent(),
+    )
+    .unwrap();
+    seeder.tick();
+    assert_eq!(report.files_written, 2);
+    assert_eq!(report.files_deleted, 2);
+    assert_eq!(std::fs::read(target.join("a/b.txt")).unwrap(), b"nested new file");
+    assert!(target.join("a").is_dir());
+    assert_eq!(std::fs::read(target.join("c")).unwrap(), b"new top-level file");
+    assert!(!target.join("c/old.txt").exists());
+    assert_eq!(nonempty_file_bytes(&save_dir), 0);
+    assert!(!has_gameup_temp_files(&target));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn receiver_rejects_symlinked_parent_without_writing_outside_target() {
+    let dir = temp_dir("receive-symlink-parent");
+    let sender_root = dir.join("sender");
+    let pack = sender_root.join("pack");
+    write_file(&pack, "sub/evil.bin", b"must stay inside target");
+    let built = share::build_folder_torrent(&pack, &BTreeSet::new(), 16 * 1024).unwrap();
+    let meta = &built.meta;
+    let seed_port = torrent::pick_free_port().unwrap();
+    let mut seeder =
+        Seeder::start_in(built.torrent.clone(), &sender_root, seed_port, false).unwrap();
+    let code = ShareCode::new(
+        &meta.name,
+        &meta.info_hash,
+        &format!("127.0.0.1:{seed_port}"),
+        &meta.sha256,
+    )
+    .unwrap();
+
+    let target = dir.join("target");
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, target.join("sub")).unwrap();
+    let mut options = ShareOptions::default();
+    // Keep the symlink (rather than deleting it as an orphan) so the writer
+    // must refuse to traverse it.
+    options.deletion.keep_files.insert(PathBuf::from("sub"));
+    let port = next_port(seed_port);
+    let config = config_for(&dir, "symlink-save", port);
+    let save_dir = config.save_dir.clone();
+    let err = share::receive_share_update(
+        &code,
+        config,
+        &target,
+        &options,
+        &ShareProgress::silent(),
+    )
+    .unwrap_err();
+    seeder.tick();
+    assert!(matches!(err, ShareError::UnsafePath(_)), "unexpected error: {err:?}");
+    assert!(!outside.join("evil.bin").exists());
+    assert!(std::fs::symlink_metadata(target.join("sub")).unwrap().file_type().is_symlink());
+    assert_eq!(nonempty_file_bytes(&save_dir), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn receiver_preserves_kept_file_with_atomic_temp_name() {
+    let dir = temp_dir("receive-kept-temp");
+    let sender_root = dir.join("sender");
+    let pack = sender_root.join("pack");
+    let content = pseudo_random(20_000, 61);
+    write_file(&pack, "conflict.bin", &content);
+    let built = share::build_folder_torrent(&pack, &BTreeSet::new(), 16 * 1024).unwrap();
+    let meta = &built.meta;
+    let seed_port = torrent::pick_free_port().unwrap();
+    let mut seeder =
+        Seeder::start_in(built.torrent.clone(), &sender_root, seed_port, false).unwrap();
+    let code = ShareCode::new(
+        &meta.name,
+        &meta.info_hash,
+        &format!("127.0.0.1:{seed_port}"),
+        &meta.sha256,
+    )
+    .unwrap();
+
+    let target = dir.join("target");
+    write_file(&target, ".conflict.bin.gameup.tmp", b"precious kept temp-looking file");
+    let mut options = ShareOptions::default();
+    options
+        .deletion
+        .keep_files
+        .insert(PathBuf::from(".conflict.bin.gameup.tmp"));
+    let port = next_port(seed_port);
+    let config = config_for(&dir, "kept-temp-save", port);
+    let save_dir = config.save_dir.clone();
+    let report = share::receive_share_update(
+        &code,
+        config,
+        &target,
+        &options,
+        &ShareProgress::silent(),
+    )
+    .unwrap();
+    seeder.tick();
+    assert_eq!(report.files_written, 1);
+    assert_eq!(report.files_deleted, 0);
+    assert_eq!(std::fs::read(target.join("conflict.bin")).unwrap(), content);
+    assert_eq!(
+        std::fs::read(target.join(".conflict.bin.gameup.tmp")).unwrap(),
+        b"precious kept temp-looking file"
+    );
+    let names: BTreeSet<_> = std::fs::read_dir(&target)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            std::ffi::OsString::from("conflict.bin"),
+            std::ffi::OsString::from(".conflict.bin.gameup.tmp"),
+        ]
+        .into_iter()
+        .collect()
+    );
+    assert_eq!(nonempty_file_bytes(&save_dir), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn receiver_emits_progress_events_for_plan_write_delete_and_keep() {
+    use std::sync::{Arc, Mutex};
+
+    let dir = temp_dir("receive-events");
+    let sender_root = dir.join("sender");
+    let pack = sender_root.join("pack");
+    write_file(&pack, "new.bin", &pseudo_random(20_000, 71));
+    let built = share::build_folder_torrent(&pack, &BTreeSet::new(), 16 * 1024).unwrap();
+    let meta = &built.meta;
+    let seed_port = torrent::pick_free_port().unwrap();
+    let mut seeder =
+        Seeder::start_in(built.torrent.clone(), &sender_root, seed_port, false).unwrap();
+    let code = ShareCode::new(
+        &meta.name,
+        &meta.info_hash,
+        &format!("127.0.0.1:{seed_port}"),
+        &meta.sha256,
+    )
+    .unwrap();
+
+    let target = dir.join("target");
+    write_file(&target, "delete.bin", b"orphan");
+    write_file(&target, "keep.bin", b"kept");
+    let mut options = ShareOptions::default();
+    options.deletion.confirm_delete = true;
+    options.deletion.keep_files.insert(PathBuf::from("keep.bin"));
+
+    let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    let sink = Arc::clone(&events);
+    let progress = ShareProgress::new(move |event| {
+        let tag = match event {
+            share::ShareEvent::Metadata { .. } => "metadata",
+            share::ShareEvent::Plan(_) => "plan",
+            share::ShareEvent::DeletionWarning { .. } => "deletion-warning",
+            share::ShareEvent::FileStarted { .. } => "file-started",
+            share::ShareEvent::FileFinished { .. } => "file-finished",
+            share::ShareEvent::FileDeleted { .. } => "file-deleted",
+            share::ShareEvent::FileKept { .. } => "file-kept",
+            share::ShareEvent::Complete(_) => "complete",
+        };
+        sink.lock().unwrap().push(tag);
+    });
+
+    let port = next_port(seed_port);
+    let config = config_for(&dir, "events-save", port);
+    let report =
+        share::receive_share_update(&code, config, &target, &options, &progress).unwrap();
+    seeder.tick();
+    assert_eq!(report.files_written, 1);
+    assert_eq!(report.files_deleted, 1);
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![
+            "metadata",
+            "plan",
+            "deletion-warning",
+            "file-started",
+            "file-finished",
+            "file-deleted",
+            "file-kept",
+            "complete",
+        ]
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn start_share(pack: &Path, excluded: &[&str]) -> (Seeder, ShareCode) {
+    let excluded: BTreeSet<PathBuf> = excluded.iter().map(PathBuf::from).collect();
+    let built = share::build_folder_torrent(pack, &excluded, 16 * 1024).unwrap();
+    let meta = &built.meta;
+    let sender_root = pack.parent().unwrap();
+    let seed_port = torrent::pick_free_port().unwrap();
+    let mut seeder =
+        Seeder::start_in(built.torrent.clone(), sender_root, seed_port, false).unwrap();
+    seeder.tick();
+    let code = ShareCode::new(
+        &meta.name,
+        &meta.info_hash,
+        &format!("127.0.0.1:{seed_port}"),
+        &meta.sha256,
+    )
+    .unwrap();
+    (seeder, code)
+}
+
+fn confirmed_options() -> ShareOptions {
+    let mut options = ShareOptions::default();
+    options.deletion.confirm_delete = true;
+    options
+}
+
+#[test]
+fn receiver_creates_missing_target_directory_and_nested_files() {
+    let dir = temp_dir("receive-missing-target");
+    let pack = dir.join("sender/pack");
+    let content = pseudo_random(20_000, 81);
+    write_file(&pack, "a.bin", &content);
+    write_file(&pack, "sub/b.txt", b"nested");
+    let (mut seeder, code) = start_share(&pack, &[]);
+
+    let target = dir.join("fresh/target");
+    assert!(!target.exists());
+    let port = next_port(0);
+    let config = config_for(&dir, "missing-target-save", port);
+    let report = share::receive_share_update(
+        &code,
+        config,
+        &target,
+        &ShareOptions::default(),
+        &ShareProgress::silent(),
+    )
+    .unwrap();
+    seeder.tick();
+    assert_eq!(report.files_written, 2);
+    assert_eq!(std::fs::read(target.join("a.bin")).unwrap(), content);
+    assert_eq!(std::fs::read(target.join("sub/b.txt")).unwrap(), b"nested");
+    assert!(!has_gameup_temp_files(&target));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn building_a_share_with_only_empty_files_fails_with_a_clear_error() {
+    let dir = temp_dir("all-empty-share");
+    let pack = dir.join("pack");
+    write_file(&pack, "empty-a.txt", b"");
+    write_file(&pack, "sub/empty-b.txt", b"");
+    let err = share::build_folder_torrent(&pack, &BTreeSet::new(), 16 * 1024).unwrap_err();
+    assert!(matches!(err, ShareError::EmptyContent(_)), "unexpected error: {err:?}");
+
+    // Empty files are fine alongside non-empty content.
+    write_file(&pack, "data.bin", b"content");
+    let built = share::build_folder_torrent(&pack, &BTreeSet::new(), 16 * 1024).unwrap();
+    assert_eq!(built.meta.files.len(), 3);
+    assert_eq!(built.meta.total_size, 7);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn receiver_replaces_empty_blocking_directory_with_file() {
+    let dir = temp_dir("receive-empty-dir-block");
+    let pack = dir.join("sender/pack");
+    write_file(&pack, "a", b"now a file");
+    let (mut seeder, code) = start_share(&pack, &[]);
+
+    let target = dir.join("target");
+    std::fs::create_dir_all(target.join("a")).unwrap();
+    let port = next_port(0);
+    let config = config_for(&dir, "empty-dir-apply", port);
+    let report = share::receive_share_update(
+        &code,
+        config,
+        &target,
+        &ShareOptions::default(),
+        &ShareProgress::silent(),
+    )
+    .unwrap();
+    seeder.tick();
+    assert_eq!(report.files_written, 1);
+    assert_eq!(report.files_deleted, 0);
+    assert_eq!(std::fs::read(target.join("a")).unwrap(), b"now a file");
+    assert!(!has_gameup_temp_files(&target));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn receiver_rejects_non_directory_parent_without_writing() {
+    let dir = temp_dir("receive-file-parent");
+    let pack = dir.join("sender/pack");
+    write_file(&pack, "sub/evil.bin", b"must not escape");
+    let (mut seeder, code) = start_share(&pack, &[]);
+
+    let target = dir.join("target");
+    write_file(&target, "sub", b"plain file where a directory is expected");
+    let mut options = confirmed_options();
+    // Keep the blocking file so it remains in place as a non-directory parent.
+    options.deletion.keep_files.insert(PathBuf::from("sub"));
+    let port = next_port(0);
+    let config = config_for(&dir, "file-parent-save", port);
+    let err = share::receive_share_update(
+        &code,
+        config,
+        &target,
+        &options,
+        &ShareProgress::silent(),
+    )
+    .unwrap_err();
+    seeder.tick();
+    assert!(matches!(err, ShareError::UnsafePath(_)), "unexpected error: {err:?}");
+    assert_eq!(
+        std::fs::read(target.join("sub")).unwrap(),
+        b"plain file where a directory is expected"
+    );
+    assert!(!has_gameup_temp_files(&target));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn receiver_disk_budget_blocks_below_peak_and_low_space_needs_risk_confirmation() {
+    let dir = temp_dir("receive-disk-budget");
+    let pack = dir.join("sender/pack");
+    write_file(&pack, "big.bin", &pseudo_random(40_000, 91));
+    let (mut seeder, code) = start_share(&pack, &[]);
+
+    let target = dir.join("target");
+    write_file(&target, "big.bin", b"old");
+
+    let mut blocked = ShareOptions::default();
+    blocked.disk.available_space_override = Some(1);
+    let port = next_port(0);
+    let config = config_for(&dir, "disk-block-plan", port);
+    let plan = share::plan_share_update(
+        &code,
+        config,
+        &target,
+        &blocked,
+        &ShareProgress::silent(),
+    )
+    .unwrap();
+    seeder.tick();
+    assert_eq!(plan.free_disk_bytes, Some(1));
+    assert_eq!(plan.disk_accounting.net_change_bytes, 40_000 - 3);
+    assert!(plan.disk_accounting.temporary_peak_bytes >= 40_000);
+
+    let port = next_port(0);
+    let config = config_for(&dir, "disk-block-apply", port);
+    let err = share::receive_share_update(
+        &code,
+        config,
+        &target,
+        &blocked,
+        &ShareProgress::silent(),
+    )
+    .unwrap_err();
+    seeder.tick();
+    assert!(
+        matches!(err, ShareError::DiskBudget(gameup::disk::DiskBudgetError::Insufficient { .. })),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(std::fs::read(target.join("big.bin")).unwrap(), b"old");
+
+    let mut unconfirmed_low = ShareOptions::default();
+    unconfirmed_low.disk.low_space_mode = true;
+    let port = next_port(0);
+    let config = config_for(&dir, "disk-low-unconfirmed", port);
+    let err = share::receive_share_update(
+        &code,
+        config,
+        &target,
+        &unconfirmed_low,
+        &ShareProgress::silent(),
+    )
+    .unwrap_err();
+    seeder.tick();
+    assert!(
+        matches!(
+            err,
+            ShareError::DiskBudget(gameup::disk::DiskBudgetError::LowSpaceRiskNotConfirmed)
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    let mut low = ShareOptions::default();
+    low.disk.low_space_mode = true;
+    low.disk.confirm_low_space_risk = true;
+    low.disk.available_space_override = Some(100_000);
+    let port = next_port(0);
+    let config = config_for(&dir, "disk-low-apply", port);
+    let report = share::receive_share_update(
+        &code,
+        config,
+        &target,
+        &low,
+        &ShareProgress::silent(),
+    )
+    .unwrap();
+    seeder.tick();
+    assert_eq!(report.files_written, 1);
+    assert_eq!(
+        std::fs::read(target.join("big.bin")).unwrap(),
+        pseudo_random(40_000, 91)
+    );
+    assert!(!has_gameup_temp_files(&target));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn receiver_optional_manifest_records_files_only_when_enabled() {
+    let dir = temp_dir("receive-manifest");
+    let pack = dir.join("sender/pack");
+    write_file(&pack, "a.bin", b"alpha");
+    write_file(&pack, "sub/b.bin", b"beta");
+    let (mut seeder, code) = start_share(&pack, &[]);
+
+    let target = dir.join("target");
+    let port = next_port(0);
+    let config = config_for(&dir, "manifest-default", port);
+    share::receive_share_update(
+        &code,
+        config,
+        &target,
+        &ShareOptions::default(),
+        &ShareProgress::silent(),
+    )
+    .unwrap();
+    seeder.tick();
+    assert!(!manifest_path(&target).exists());
+
+    let options = ShareOptions {
+        use_manifest: true,
+        ..ShareOptions::default()
+    };
+    let port = next_port(0);
+    let config = config_for(&dir, "manifest-enabled", port);
+    share::receive_share_update(
+        &code,
+        config,
+        &target,
+        &options,
+        &ShareProgress::silent(),
+    )
+    .unwrap();
+    seeder.tick();
+    let manifest_path = manifest_path(&target);
+    assert!(manifest_path.exists());
+    let manifest = gameup::manifest::InstallManifest::load(&target)
+        .unwrap()
+        .expect("manifest should load");
+    assert_eq!(manifest.entries.len(), 2);
+    assert_eq!(manifest.entries[&PathBuf::from("a.bin")].size, 5);
+    assert_eq!(manifest.entries[&PathBuf::from("sub/b.bin")].size, 4);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn manifest_path(target: &Path) -> PathBuf {
+    target.join(gameup::manifest::MANIFEST_FILENAME)
 }

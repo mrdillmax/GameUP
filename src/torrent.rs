@@ -79,24 +79,231 @@ pub fn create_torrent_bytes(archive: &Path, piece_size: u32) -> Result<Vec<u8>, 
     crate::lt::create_torrent(archive, piece_size).map_err(|e| TorrentError::Backend(e.to_string()))
 }
 
-pub struct TorrentReader {
+/// Downloads selected pieces of an open torrent and caches their bytes.
+/// Callers only name piece indices; priorities, reconnects, waiting, and
+/// storage reads stay in this module.
+pub struct PieceFetcher {
     session: LtSession,
+    piece_length: u64,
+    num_pieces: usize,
+    total_size: u64,
+    have: Vec<bool>,
+    requested: Vec<bool>,
+    priorities: Vec<u8>,
+    cache: HashMap<usize, Vec<u8>>,
+    timeout: Duration,
+    pieces_requested: usize,
+    requested_bytes: u64,
+    error: Option<String>,
+}
+
+impl PieceFetcher {
+    pub fn new(
+        session: LtSession,
+        piece_length: u64,
+        num_pieces: usize,
+        total_size: u64,
+        timeout: Duration,
+    ) -> Self {
+        Self {
+            session,
+            piece_length,
+            num_pieces,
+            total_size,
+            have: vec![false; num_pieces],
+            requested: vec![false; num_pieces],
+            priorities: vec![0u8; num_pieces],
+            cache: HashMap::new(),
+            timeout,
+            pieces_requested: 0,
+            requested_bytes: 0,
+            error: None,
+        }
+    }
+
+    pub fn pieces_requested(&self) -> usize {
+        self.pieces_requested
+    }
+
+    pub fn requested_bytes(&self) -> u64 {
+        self.requested_bytes
+    }
+
+    fn piece_size_at(&self, piece: usize) -> u64 {
+        let start = piece as u64 * self.piece_length;
+        (self.total_size - start).min(self.piece_length)
+    }
+
+    fn mark_have(&mut self, piece: usize) {
+        if piece < self.num_pieces {
+            self.have[piece] = true;
+        }
+    }
+
+    /// Drain libtorrent alerts, updating the `have` set.
+    fn pump(&mut self) {
+        self.session.tick();
+        while let Some(ev) = self.session.pop_event() {
+            match ev {
+                LtEvent::PieceFinished(p) => self.mark_have(p),
+                LtEvent::TorrentError(code) | LtEvent::FileError(code) => {
+                    let msg = self.session.status().error_msg;
+                    self.error = Some(format!(
+                        "torrent error{}: {}",
+                        if code != 0 {
+                            format!(" (code {code})")
+                        } else {
+                            String::new()
+                        },
+                        if msg.is_empty() {
+                            "unknown error".to_string()
+                        } else {
+                            msg
+                        }
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Select exactly `pieces` and leave every other piece at priority 0.
+    fn request_pieces(&mut self, pieces: &[usize]) -> Result<(), TorrentError> {
+        let mut newly_requested = false;
+        for &p in pieces {
+            if p >= self.num_pieces {
+                return Err(TorrentError::Torrent(format!(
+                    "piece {p} out of range ({})",
+                    self.num_pieces
+                )));
+            }
+            if !self.requested[p] && !self.have[p] {
+                self.requested[p] = true;
+                self.pieces_requested += 1;
+                self.requested_bytes += self.piece_size_at(p);
+                newly_requested = true;
+            }
+        }
+        if newly_requested {
+            // Rebuild the full priority vector: only still-missing requested
+            // pieces are selected; everything else is explicitly unselected.
+            for i in 0..self.num_pieces {
+                self.priorities[i] = if self.requested[i] && !self.have[i] {
+                    4
+                } else {
+                    0
+                };
+            }
+            self.session
+                .set_piece_priorities(&self.priorities)
+                .map_err(|e| TorrentError::Torrent(format!("failed to select pieces: {e}")))?;
+        }
+        Ok(())
+    }
+
+    fn wait_for_piece(&mut self, piece: usize) -> Result<(), TorrentError> {
+        if self.have[piece] {
+            return Ok(());
+        }
+        if self.session.have_piece(piece) {
+            self.have[piece] = true;
+            return Ok(());
+        }
+
+        let deadline = Instant::now() + self.timeout;
+        let mut last_reconnect = Instant::now();
+        loop {
+            self.pump();
+            if self.have[piece] || self.session.have_piece(piece) {
+                self.have[piece] = true;
+                return Ok(());
+            }
+            if let Some(err) = &self.error {
+                return Err(TorrentError::Torrent(err.clone()));
+            }
+            let st = self.session.status();
+            if st.error_code != 0 {
+                return Err(TorrentError::Torrent(format!(
+                    "torrent error: {} (code {})",
+                    st.error_msg, st.error_code
+                )));
+            }
+            if st.num_peers == 0 && last_reconnect.elapsed() >= Duration::from_millis(1000) {
+                self.session.reconnect_peers();
+                last_reconnect = Instant::now();
+            }
+            if Instant::now() >= deadline {
+                return Err(TorrentError::Timeout(
+                    self.timeout,
+                    format!("piece {piece} (peers: {})", st.num_peers),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Make sure `piece` is downloaded, requesting it if needed.
+    fn ensure_piece(&mut self, piece: usize) -> Result<(), TorrentError> {
+        self.request_pieces(&[piece])?;
+        self.wait_for_piece(piece)
+    }
+
+    /// Select and download all `pieces`, leaving all other pieces unselected.
+    pub fn download_pieces(&mut self, pieces: &[usize]) -> Result<(), TorrentError> {
+        if pieces.is_empty() {
+            return Ok(());
+        }
+        self.request_pieces(pieces)?;
+        for &piece in pieces {
+            self.wait_for_piece(piece)?;
+        }
+        Ok(())
+    }
+
+    fn get_piece(&mut self, piece: usize) -> Result<&[u8], TorrentError> {
+        if !self.cache.contains_key(&piece) {
+            self.ensure_piece(piece)?;
+            let data = self
+                .session
+                .read_piece(piece)
+                .map_err(|e| TorrentError::Torrent(format!("failed to read piece {piece}: {e}")))?;
+            let expected = self.piece_size_at(piece) as usize;
+            if data.len() != expected {
+                return Err(TorrentError::Torrent(format!(
+                    "piece {piece} has {} bytes from storage, expected {expected}",
+                    data.len()
+                )));
+            }
+            self.cache.insert(piece, data);
+            // Bounded cache: reads are mostly sequential, so drop pieces well
+            // behind the current one.
+            if self.cache.len() > 16 {
+                let cutoff = piece.saturating_sub(8);
+                self.cache.retain(|&idx, _| idx >= cutoff);
+            }
+        }
+        Ok(self.cache.get(&piece).expect("piece cached"))
+    }
+
+    /// Read one downloaded piece's bytes (requesting and waiting for it if
+    /// necessary), verifying its stored length.
+    pub fn read_piece(&mut self, piece: usize) -> Result<&[u8], TorrentError> {
+        self.get_piece(piece)
+    }
+
+    pub fn status(&mut self) -> LtStatus {
+        self.session.status()
+    }
+}
+
+pub struct TorrentReader {
+    fetcher: PieceFetcher,
     pub save_dir: PathBuf,
     pub piece_length: u64,
     pub num_pieces: usize,
     pub total_size: u64,
     pub file_name: String,
-    have: Vec<bool>,
-    requested: Vec<bool>,
-    priorities: Vec<u8>,
-    cache: HashMap<usize, Vec<u8>>,
     pos: u64,
-    timeout: Duration,
-    /// Number of distinct pieces requested from the swarm so far.
-    pub pieces_requested: usize,
-    /// Sum of the on-wire sizes of all requested pieces.
-    pub requested_bytes: u64,
-    error: Option<String>,
 }
 
 impl TorrentReader {
@@ -168,181 +375,40 @@ impl TorrentReader {
             ));
         }
 
-        let mut reader = Self {
+        let mut fetcher = PieceFetcher::new(
             session,
+            meta.piece_length,
+            meta.num_pieces,
+            meta.total_size,
+            config.timeout,
+        );
+        for p in have_events {
+            fetcher.mark_have(p);
+        }
+        Ok(Self {
+            fetcher,
             save_dir: config.save_dir,
             piece_length: meta.piece_length,
             num_pieces: meta.num_pieces,
             total_size: meta.total_size,
             file_name,
-            have: vec![false; meta.num_pieces],
-            requested: vec![false; meta.num_pieces],
-            priorities: vec![0u8; meta.num_pieces],
-            cache: HashMap::new(),
             pos: 0,
-            timeout: config.timeout,
-            pieces_requested: 0,
-            requested_bytes: 0,
-            error: None,
-        };
-        for p in have_events {
-            if p < reader.num_pieces {
-                reader.have[p] = true;
-            }
-        }
-        Ok(reader)
+        })
     }
 
-    fn piece_size_at(&self, piece: usize) -> u64 {
-        let start = piece as u64 * self.piece_length;
-        (self.total_size - start).min(self.piece_length)
+    /// Number of distinct pieces requested from the swarm so far.
+    pub fn pieces_requested(&self) -> usize {
+        self.fetcher.pieces_requested()
     }
 
-    /// Drain libtorrent alerts, updating the `have` set.
-    fn pump(&mut self) {
-        self.session.tick();
-        while let Some(ev) = self.session.pop_event() {
-            match ev {
-                LtEvent::PieceFinished(p) => {
-                    if p < self.num_pieces {
-                        self.have[p] = true;
-                    }
-                }
-                LtEvent::TorrentError(code) | LtEvent::FileError(code) => {
-                    let msg = self.session.status().error_msg;
-                    self.error = Some(format!(
-                        "torrent error{}: {}",
-                        if code != 0 {
-                            format!(" (code {code})")
-                        } else {
-                            String::new()
-                        },
-                        if msg.is_empty() {
-                            "unknown error".to_string()
-                        } else {
-                            msg
-                        }
-                    ));
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// Select exactly `pieces` (the pieces overlapping the bytes the caller is
-    /// about to read) and leave every other piece at priority 0.
-    fn request_pieces(&mut self, pieces: &[usize]) -> io::Result<()> {
-        let mut newly_requested = false;
-        for &p in pieces {
-            if p >= self.num_pieces {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("piece {p} out of range ({})", self.num_pieces),
-                ));
-            }
-            if !self.requested[p] && !self.have[p] {
-                self.requested[p] = true;
-                self.pieces_requested += 1;
-                self.requested_bytes += self.piece_size_at(p);
-                newly_requested = true;
-            }
-        }
-        if newly_requested {
-            // Rebuild the full priority vector: only still-missing requested
-            // pieces are selected; everything else is explicitly unselected.
-            for i in 0..self.num_pieces {
-                self.priorities[i] = if self.requested[i] && !self.have[i] {
-                    4
-                } else {
-                    0
-                };
-            }
-            self.session
-                .set_piece_priorities(&self.priorities)
-                .map_err(|e| io::Error::other(format!("failed to select pieces: {e}")))?;
-        }
-        Ok(())
-    }
-
-    /// Make sure `piece` is downloaded, requesting it from the swarm if the
-    /// current read range did not already do so.
-    fn ensure_piece(&mut self, piece: usize) -> io::Result<()> {
-        self.request_pieces(&[piece])?;
-
-        if self.have[piece] {
-            return Ok(());
-        }
-        if self.session.have_piece(piece) {
-            self.have[piece] = true;
-            return Ok(());
-        }
-
-        let deadline = Instant::now() + self.timeout;
-        let mut last_reconnect = Instant::now();
-        loop {
-            self.pump();
-            if self.have[piece] || self.session.have_piece(piece) {
-                self.have[piece] = true;
-                return Ok(());
-            }
-            if let Some(err) = &self.error {
-                return Err(io::Error::other(err.clone()));
-            }
-            let st = self.session.status();
-            if st.error_code != 0 {
-                return Err(io::Error::other(format!(
-                    "torrent error: {} (code {})",
-                    st.error_msg, st.error_code
-                )));
-            }
-            if st.num_peers == 0 && last_reconnect.elapsed() >= Duration::from_millis(1000) {
-                self.session.reconnect_peers();
-                last_reconnect = Instant::now();
-            }
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!(
-                        "timed out after {:?} waiting for piece {} (peers: {})",
-                        self.timeout, piece, st.num_peers
-                    ),
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    fn get_piece(&mut self, piece: usize) -> io::Result<&[u8]> {
-        if !self.cache.contains_key(&piece) {
-            self.ensure_piece(piece)?;
-            let data = self
-                .session
-                .read_piece(piece)
-                .map_err(|e| io::Error::other(format!("failed to read piece {piece}: {e}")))?;
-            let expected = self.piece_size_at(piece) as usize;
-            if data.len() != expected {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "piece {piece} has {} bytes from storage, expected {expected}",
-                        data.len()
-                    ),
-                ));
-            }
-            self.cache.insert(piece, data);
-            // Bounded cache: reads are mostly sequential, so drop pieces well
-            // behind the current one.
-            if self.cache.len() > 16 {
-                let cutoff = piece.saturating_sub(8);
-                self.cache.retain(|&idx, _| idx >= cutoff);
-            }
-        }
-        Ok(self.cache.get(&piece).expect("piece cached"))
+    /// Sum of the on-wire sizes of all requested pieces.
+    pub fn requested_bytes(&self) -> u64 {
+        self.fetcher.requested_bytes()
     }
 
     /// Current libtorrent status (downloaded bytes, peers, speed, ...).
     pub fn status(&mut self) -> LtStatus {
-        self.session.status()
+        self.fetcher.status()
     }
 
     /// The sparse archive file libtorrent writes in `save_dir` (if present).
@@ -364,13 +430,15 @@ impl Read for TorrentReader {
             self.piece_length,
             self.num_pieces,
         );
-        self.request_pieces(&read_pieces)?;
+        self.fetcher
+            .request_pieces(&read_pieces)
+            .map_err(io::Error::other)?;
         let mut done = 0usize;
         while done < want {
             let piece = (self.pos / self.piece_length) as usize;
             let within = (self.pos % self.piece_length) as usize;
             let (copied, advance) = {
-                let data = self.get_piece(piece)?;
+                let data = self.fetcher.get_piece(piece).map_err(io::Error::other)?;
                 if within >= data.len() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
