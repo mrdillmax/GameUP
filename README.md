@@ -22,8 +22,12 @@ UI; the CLI subcommands below cover the same operations.
   replaced. On extraction failure the old install is untouched.
 - RAR support delegates extraction to the system `7z` process (7-Zip); GameUP
   does not link or bundle UnRAR code, so there are no UnRAR licensing issues.
-- Plans and progress are UI-agnostic events (`UpdateEvent`) so a TUI/GUI can be
-  added later.
+- **Folder sharing between people** builds one multi-file torrent directly from
+  the selected files (no temporary archive), prints a single copyable share
+  code, and lets the receiver compare local piece hashes, download only
+  differing pieces, write changed files atomically, and apply the deletion
+  warning/keep-selection flow. Plans and progress are UI-agnostic events shared
+  by the TUI and GUI.
 
 ## Commands
 
@@ -48,6 +52,13 @@ gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/pat
 gameup install --archive app.zip --target-dir "/path/to/App"
 gameup install --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/to/App"
 
+# Share a folder directly and print a one-line `gameup://share/1/...` code
+gameup share "/path/to/Folder" --exclude "cache" --peer-ip 192.168.1.10 --port 6881
+
+# Receive a folder share code (plan first; confirm deletions explicitly)
+gameup plan --share-code 'gameup://share/1/...' --target-dir "/path/to/Target"
+gameup update --share-code 'gameup://share/1/...' --target-dir "/path/to/Target" --confirm-delete
+
 # Share an archive over BitTorrent
 gameup create-torrent game.zip
 gameup seed game.zip --port 6881
@@ -56,7 +67,12 @@ gameup seed game.zip --port 6881
 `plan` prints archive size and piece count, changed compressed vs uncompressed
 totals, free/total disk space on the target filesystem, and whether the plan
 fits. `update` additionally reports actual transfer/payload stats for torrents
-and how much was saved versus downloading the full archive.
+and how much was saved versus downloading the full archive. The share code is
+a single `gameup://share/1/<base64url>` line carrying the share name, v1
+info-hash, sender `IP:port`, and the SHA-256 fingerprint of the bencoded info
+dictionary; the receiver verifies the fingerprint before touching the target.
+See [docs/zerotier-walkthrough.md](docs/zerotier-walkthrough.md) for a
+two-machine ZeroTier walkthrough with firewall and address instructions.
 
 ## Build requirements
 

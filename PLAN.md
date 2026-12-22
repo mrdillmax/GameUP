@@ -1,6 +1,6 @@
 # GameUP PLAN
 
-Status: Active — P0.1, T1, T2, T3, and T4 are complete; task ordering and dependencies
+Status: Active — P0.1, T1–T7 are complete; task ordering and dependencies
 continue in [`PROGRESS.md`](PROGRESS.md), with acceptance criteria in
 [`SPEC.md`](SPEC.md).
 
@@ -67,7 +67,7 @@ Implementation proceeds task by task in dependency order; tests come first.
   removes work/temp and deferred cleanup removes only declared items later;
   settings round-trip; architecture check no UI shelling to CLI.
 
-### T5 — TUI, primary interface (C6)
+### T5 — TUI, primary interface (C6) ✅
 
 - Dependencies: T4.
 - Scope: `ratatui` + `crossterm` interactive terminal flow for plan/update/
@@ -111,7 +111,7 @@ Implementation proceeds task by task in dependency order; tests come first.
   documented manual checklist against local archive and torrent.
 - Independent of: T5, T7.
 
-### T7 — P2P update sharing between people (C8)
+### T7 — P2P update sharing between people (C8) ✅
 
 - Dependencies: P0.1 P2P transport and folder-sharing mode decisions (resolved);
   core torrent support already exists.

@@ -12,7 +12,8 @@ The GUI has no in-app help screen by design (SPEC C7): this document is the
 procedure reference for controls and confirmations. The automated equivalents
 live in `tests/gui_state.rs`, `tests/gui_app.rs` (headless state/glue, including
 a loopback torrent plan+run), and `tests/gui_view.rs` (the real egui view
-driven headlessly with keyboard and mouse events).
+driven headlessly with keyboard and mouse events). For two-machine VPN sharing
+see [zerotier-walkthrough.md](zerotier-walkthrough.md).
 
 ## Mouse and keyboard controls
 
@@ -30,8 +31,16 @@ driven headlessly with keyboard and mouse events).
   order (tabs, text fields, checkboxes, buttons). Type into a focused text
   field, or click it first. `Space` or `Enter` activates the focused button or
   toggles the focused checkbox.
-- **Back:** `Esc` goes back from Setup, Options, Plan, Error, and Cleanup to
-  the previous screen, the same as the **Back** button.
+- **Back:** `Esc` goes back from Setup, Options, Plan, Error, Cleanup, and the
+  Share folder pages to the previous screen, the same as the **Back** button.
+  On Share status, `Esc` or **Stop sharing** stops seeding and returns to the
+  main menu.
+- **Share pages:** choose **Share** in the main menu, type the folder and use
+  **List files**; on the exclusion tree every entry is checked by default and
+  clicking a checkbox (or `Tab`+`Space`) unchecks it to exclude that file or
+  folder subtree. **Start sharing** opens the status page with **Copy**
+  buttons for the one-line share code, name, info-hash, peer address, and
+  SHA-256 fingerprint, plus live seeding status.
 - **Confirmation dialogs:** the confirm button has keyboard focus when the
   dialog opens; `Enter` accepts it, `Tab` moves to **Cancel**, and `Esc` or a
   click on the backdrop cancels. Clicking a button works as expected.
@@ -100,6 +109,35 @@ its checkbox once enabled.
    piece progress, and the log; the result screen matches the local-archive
    result. Verify both files in the target directory and that the work
    directory is removed after dismissing the result.
+
+## Check folder sharing and receiving a share code
+
+1. Create a small folder fixture:
+
+   ```sh
+   mkdir -p SHARE_DIR/sub && echo alpha > SHARE_DIR/a.txt \
+     && echo skip > SHARE_DIR/skip.txt && echo beta > SHARE_DIR/sub/b.txt
+   ```
+
+2. In a terminal seed it locally and copy the printed `Share code:` line:
+
+   ```sh
+   gameup share SHARE_DIR --exclude skip.txt --peer-ip 127.0.0.1 --port 6882
+   ```
+
+3. Run `gameup-gui` and choose **Share**. Type the path to `SHARE_DIR`, click
+   **List files**, uncheck `skip.txt` (and optionally `sub` to check whole-folder
+   exclusion), then click **Start sharing**. Verify the status page shows the
+   share code, info-hash, peer address, SHA-256 fingerprint, content summary,
+   **Copy** buttons, and live seeding status. Click **Stop sharing** to return
+   to the menu.
+
+4. Choose **Update**, click the **Share code** source-type tab, and paste the
+   share code from step 2. Enter a new target directory, continue to Options,
+   and choose **Plan**. Check the plan lists 2 new files, no `skip.txt`, piece
+   counts, and disk impact. Choose **Run update**; after the result screen
+   verify `a.txt` and `sub/b.txt` exist and `skip.txt` does not. Stop the CLI
+   sender with `Ctrl+C`.
 
 ## Check the completion prompt and cleanup
 

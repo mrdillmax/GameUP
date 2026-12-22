@@ -260,11 +260,17 @@ Updated: 2026-12-22
   field separately; receiver validates the fingerprint before changing the
   target.
 
+- [x] T7 slice 4 — sharing docs: `docs/zerotier-walkthrough.md` covers the
+  two-machine ZeroTier setup, managed IPs, host-firewall rules for TCP 6881,
+  CLI/TUI/GUI sender and receiver steps, single-archive sharing, and
+  troubleshooting; TUI/GUI checklists gained folder-share and share-code
+  receiver checks; README documents `share`, `--share-code`, the share-code
+  payload/fingerprint behavior, and links the walkthrough. T7 (C8) complete.
+
 ## In progress
 
-- T7 next: slice 4 — docs (two-machine ZeroTier walkthrough with firewall and
-  address instructions, TUI/GUI manual share checklists, README sharing
-  section).
+- None; T7 is complete. Next task: T8 (`verify`, C12) or other independent
+  tasks from `PLAN.md`.
 
 ## Next
 
