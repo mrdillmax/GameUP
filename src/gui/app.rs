@@ -9,12 +9,13 @@
 
 use crate::flow::{
     self, PlanOutcome, RunOutcome, RunRequest, ShareRequest, ShareSessionEvent, ShareStatus,
-    SourceMode, check_target, plan_work, run_work,
+    SourceMode, check_target, plan_work, repair_verify_work, run_work, verify_work,
 };
 use crate::gui::state::{GuiCommand, GuiScreen, GuiState};
 use crate::lifecycle::{self, CleanupReport, WorkDir};
 use crate::share::{self, ShareEntry, ShareInfo};
 use crate::updater::{Progress, UpdateEvent};
+use crate::verify::VerificationReport;
 use crate::worker::guard_worker;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -41,6 +42,10 @@ enum WorkerMsg {
     ShareReady(Result<ShareInfo, String>),
     /// Periodic seeding status update.
     ShareStatus(ShareStatus),
+    /// Verify check finished.
+    Verify(Result<VerificationReport, String>),
+    /// Repair-plus-verify finished.
+    VerifyRepair(Result<VerificationReport, String>),
 }
 
 /// Keeps the app's pending-worker counter accurate even if a handler panics.
@@ -143,6 +148,8 @@ impl GuiApp {
                 Err(message) => self.state.apply_error(message),
             },
             WorkerMsg::ShareStatus(status) => self.state.apply_share_status(status),
+            WorkerMsg::Verify(result) => self.state.apply_verify_result(result),
+            WorkerMsg::VerifyRepair(result) => self.state.apply_verify_repair_result(result),
         }
     }
 
@@ -165,6 +172,8 @@ impl GuiApp {
             GuiCommand::ListShareEntries { folder } => self.spawn_share_list(folder),
             GuiCommand::Share(req) => self.spawn_share(req),
             GuiCommand::StopShare => self.stop_share(),
+            GuiCommand::Verify(req) => self.spawn_verify(req, false),
+            GuiCommand::RepairVerify(req) => self.spawn_verify(req, true),
         }
     }
 
@@ -233,6 +242,43 @@ impl GuiApp {
             move |result| {
                 let _guard = guard;
                 let _ = tx.send(WorkerMsg::Run(result));
+            },
+        );
+    }
+
+    fn spawn_verify(&mut self, req: RunRequest, repair: bool) {
+        if matches!(req.source_mode, SourceMode::Torrent | SourceMode::ShareCode)
+            && self.work.is_none()
+        {
+            match WorkDir::create_default() {
+                Ok(work) => self.work = Some(work),
+                Err(err) => {
+                    self.state
+                        .apply_error(format!("cannot create work directory: {err}"));
+                    return;
+                }
+            }
+        }
+        let save_dir = self.work.as_ref().map(|work| work.path().to_path_buf());
+        let progress = self.progress();
+        let tx = self.tx.clone();
+        let guard = self.pending_guard();
+        spawn_worker(
+            move || {
+                let result = if repair {
+                    repair_verify_work(&req, save_dir.as_deref(), &progress)
+                } else {
+                    verify_work(&req, save_dir.as_deref(), &progress)
+                };
+                result.map_err(|err| err.to_string())
+            },
+            move |result| {
+                let _guard = guard;
+                let _ = tx.send(if repair {
+                    WorkerMsg::VerifyRepair(result)
+                } else {
+                    WorkerMsg::Verify(result)
+                });
             },
         );
     }

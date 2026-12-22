@@ -11,6 +11,7 @@ use crate::lifecycle::CleanupReport;
 pub use crate::progress::{ResultView, WorkPhase, WorkingState};
 use crate::share::{ShareEntry, ShareInfo};
 use crate::updater::UpdateEvent;
+use crate::verify::VerificationReport;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -21,6 +22,8 @@ pub enum MenuItem {
     Update,
     /// Install into a new or empty directory.
     Install,
+    /// Verify an installed target and optionally repair affected files.
+    Verify,
     /// Share a folder with another person (copyable share code).
     Share,
     /// Deferred-cleanup screen.
@@ -31,9 +34,10 @@ pub enum MenuItem {
 
 impl MenuItem {
     /// Menu rows in display order.
-    pub const ALL: [MenuItem; 5] = [
+    pub const ALL: [MenuItem; 6] = [
         MenuItem::Update,
         MenuItem::Install,
+        MenuItem::Verify,
         MenuItem::Share,
         MenuItem::Cleanup,
         MenuItem::Quit,
@@ -44,6 +48,7 @@ impl MenuItem {
         match self {
             MenuItem::Update => "Update",
             MenuItem::Install => "Install",
+            MenuItem::Verify => "Verify",
             MenuItem::Share => "Share",
             MenuItem::Cleanup => "Cleanup",
             MenuItem::Quit => "Quit",
@@ -52,7 +57,7 @@ impl MenuItem {
 }
 
 /// Main-menu rows in display order.
-pub const MENU_ITEMS: [MenuItem; 5] = MenuItem::ALL;
+pub const MENU_ITEMS: [MenuItem; 6] = MenuItem::ALL;
 
 /// Screens of the GUI flow. One window: screens are pages within it and
 /// confirmations are modal dialogs over the same window.
@@ -82,6 +87,8 @@ pub enum GuiScreen {
     ShareTree,
     /// Folder share: share code, fingerprint, and live seeding status.
     ShareStatus,
+    /// Verification report with optional repair.
+    VerifyResult,
 }
 
 /// Action chosen from the main menu.
@@ -91,6 +98,8 @@ pub enum GuiAction {
     Update,
     /// Install into a new or empty directory.
     Install,
+    /// Verify an installed target and optionally repair affected files.
+    Verify,
 }
 
 /// Work the state asks the front-end to perform. The state itself never does
@@ -123,6 +132,10 @@ pub enum GuiCommand {
     Share(ShareRequest),
     /// Stop seeding and release the share session.
     StopShare,
+    /// Check the installed target against the selected source.
+    Verify(RunRequest),
+    /// Repair affected files and verify again.
+    RepairVerify(RunRequest),
 }
 
 /// Open confirmation modal dialog.
@@ -207,6 +220,8 @@ pub struct GuiState {
     share_excluded: BTreeSet<PathBuf>,
     share_info: Option<ShareInfo>,
     share_status: Option<ShareStatus>,
+    verify_report: Option<VerificationReport>,
+    verify_repaired: bool,
 }
 
 impl GuiState {
@@ -234,6 +249,8 @@ impl GuiState {
             share_excluded: BTreeSet::new(),
             share_info: None,
             share_status: None,
+            verify_report: None,
+            verify_repaired: false,
         }
     }
 
@@ -275,6 +292,12 @@ impl GuiState {
             }
             MenuItem::Install => {
                 self.action = Some(GuiAction::Install);
+                self.reset_form();
+                self.screen = GuiScreen::Setup;
+                None
+            }
+            MenuItem::Verify => {
+                self.action = Some(GuiAction::Verify);
                 self.reset_form();
                 self.screen = GuiScreen::Setup;
                 None
@@ -418,6 +441,7 @@ impl GuiState {
                 self.confirm = None;
             }
             GuiScreen::Plan => self.screen = GuiScreen::Options,
+            GuiScreen::VerifyResult => self.finish_flow(),
             GuiScreen::Error => {
                 self.error = None;
                 self.finish_flow();
@@ -708,6 +732,80 @@ impl GuiState {
         self.finish_flow();
     }
 
+    /// Ask for a verification check from the setup form.
+    pub fn request_verify(&mut self) -> Option<GuiCommand> {
+        if self.source_text.trim().is_empty() {
+            self.status = Some("Source path is required".into());
+            return None;
+        }
+        if self.target_text.trim().is_empty() {
+            self.status = Some("Target directory is required".into());
+            return None;
+        }
+        self.status = None;
+        self.verify_report = None;
+        self.verify_repaired = false;
+        self.working.reset(WorkPhase::Planning);
+        self.screen = GuiScreen::Working;
+        let req = self.build_run_request(false);
+        Some(GuiCommand::Verify(req))
+    }
+
+    /// Feed the verify check result.
+    pub fn apply_verify_result(&mut self, result: Result<VerificationReport, String>) {
+        match result {
+            Ok(report) => {
+                self.verify_report = Some(report);
+                self.verify_repaired = false;
+                self.screen = GuiScreen::VerifyResult;
+            }
+            Err(message) => self.fail(message),
+        }
+    }
+
+    /// Feed the post-repair verification result.
+    pub fn apply_verify_repair_result(&mut self, result: Result<VerificationReport, String>) {
+        match result {
+            Ok(report) => {
+                self.verify_report = Some(report);
+                self.verify_repaired = true;
+                self.screen = GuiScreen::VerifyResult;
+            }
+            Err(message) => self.fail(message),
+        }
+    }
+
+    pub fn verify_report(&self) -> Option<&VerificationReport> {
+        self.verify_report.as_ref()
+    }
+
+    pub fn verify_repaired(&self) -> bool {
+        self.verify_repaired
+    }
+
+    /// Whether the report has unresolved problems that repair can address.
+    pub fn verify_can_repair(&self) -> bool {
+        self.verify_report
+            .as_ref()
+            .is_some_and(|report| !report.is_clean())
+    }
+
+    /// Ask to repair detected problems and verify again.
+    pub fn request_repair_verify(&mut self) -> Option<GuiCommand> {
+        if !self.verify_can_repair() {
+            return None;
+        }
+        self.working.reset(WorkPhase::Running);
+        self.status = None;
+        self.screen = GuiScreen::Working;
+        Some(GuiCommand::RepairVerify(self.build_run_request(false)))
+    }
+
+    /// Dismiss the verify result and return to the main menu.
+    pub fn dismiss_verify_result(&mut self) {
+        self.finish_flow();
+    }
+
     /// Report an asynchronous front-end failure as a plain display string on
     /// the error screen.
     pub fn apply_error(&mut self, message: String) {
@@ -779,6 +877,8 @@ impl GuiState {
     fn finish_flow(&mut self) {
         self.plan = None;
         self.result = None;
+        self.verify_report = None;
+        self.verify_repaired = false;
         self.working.reset(WorkPhase::Planning);
         self.work_data = false;
         self.action = None;
@@ -812,6 +912,7 @@ impl GuiState {
         RunRequest {
             action: match self.action {
                 Some(GuiAction::Install) => Action::Install,
+                Some(GuiAction::Verify) => Action::Verify,
                 _ => Action::Update,
             },
             source_mode: self.source_mode,

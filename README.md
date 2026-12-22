@@ -52,6 +52,11 @@ gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/pat
 gameup install --archive app.zip --target-dir "/path/to/App"
 gameup install --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/to/App"
 
+# Verify an installed directory and repair only affected files
+gameup verify --archive app.zip --target-dir "/path/to/App"
+gameup verify --repair --archive app.zip --target-dir "/path/to/App"
+# Also works with --torrent/--peer, --share-code, and --prefix
+
 # Share a folder directly and print a one-line `gameup://share/1/...` code
 gameup share "/path/to/Folder" --exclude "cache" --peer-ip 192.168.1.10 --port 6881
 

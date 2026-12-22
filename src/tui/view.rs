@@ -49,6 +49,7 @@ pub fn draw(model: &Model, frame: &mut Frame<'_>) {
         Screen::ShareFolder => draw_share_folder(model, frame, &regions, width),
         Screen::ShareTree => draw_share_tree(model, frame, &regions, width),
         Screen::ShareStatus => draw_share_status(model, frame, width, height),
+        Screen::VerifyResult => draw_verify_result(model, frame, width, height),
         Screen::Error => draw_error(model, frame, width, height),
     }
 
@@ -64,6 +65,7 @@ fn title(model: &Model) -> String {
     let action = match model.action() {
         Some(Action::Update) => "Update",
         Some(Action::Install) => "Install",
+        Some(Action::Verify) => "Verify",
         None => "",
     };
     let screen = match model.screen() {
@@ -87,6 +89,7 @@ fn title(model: &Model) -> String {
         Screen::ShareFolder => "Share folder",
         Screen::ShareTree => "Share folder - exclusions",
         Screen::ShareStatus => "Share status",
+        Screen::VerifyResult => "Verify result",
         Screen::Error => "Error",
     };
     format!("GameUP - {screen}")
@@ -625,6 +628,59 @@ fn draw_share_status(model: &Model, frame: &mut Frame<'_>, width: u16, height: u
         area,
     );
 }
+fn draw_verify_result(model: &Model, frame: &mut Frame<'_>, width: u16, height: u16) {
+    let Some(report) = model.verify_report() else {
+        return;
+    };
+    let body_width = width.saturating_sub(4);
+    let header = if report.is_clean() {
+        if model.verify_repaired() {
+            format!(
+                "Repaired: {} file(s) verified, target is clean.",
+                report.checked_files
+            )
+        } else {
+            format!(
+                "OK: {} file(s) verified, target is clean.",
+                report.checked_files
+            )
+        }
+    } else if model.verify_repaired() {
+        format!(
+            "Repair left {} problem(s) in {} checked file(s):",
+            report.problem_count(),
+            report.checked_files
+        )
+    } else {
+        format!(
+            "Verification found {} problem(s) in {} checked file(s):",
+            report.problem_count(),
+            report.checked_files
+        )
+    };
+    render_row(frame, Rect::new(2, 1, body_width, 1), &header, HEADER_STYLE);
+    let problems: Vec<String> = report
+        .problems
+        .iter()
+        .map(|problem| {
+            format!(
+                "{:<7} {} ({})",
+                problem.label(),
+                problem.path().display(),
+                problem.detail()
+            )
+        })
+        .collect();
+    render_list(
+        frame,
+        Rect::new(2, 3, body_width, height.saturating_sub(5)),
+        "Problems - Enter: repair",
+        &problems,
+        None,
+        0,
+    );
+}
+
 fn draw_result(model: &Model, frame: &mut Frame<'_>, width: u16, height: u16) {
     let Some(result) = model.result() else { return };
     render_row(
@@ -731,6 +787,13 @@ fn draw_buttons(model: &Model, frame: &mut Frame<'_>, regions: &Regions) {
         Screen::ShareFolder => (Some("List files"), Some("Back")),
         Screen::ShareTree => (Some("Start sharing"), Some("Back")),
         Screen::ShareStatus => (None, Some("Stop")),
+        Screen::VerifyResult => {
+            if model.verify_can_repair() {
+                (Some("Repair"), Some("Back"))
+            } else {
+                (Some("OK"), None)
+            }
+        }
         _ => (None, None),
     };
     if let Some(label) = primary {
@@ -745,11 +808,13 @@ fn draw_status(model: &Model, frame: &mut Frame<'_>, width: u16, height: u16) {
     if height == 0 {
         return;
     }
-    let text = model.status().unwrap_or_else(|| hint(model.screen()));
+    let text = model
+        .status()
+        .unwrap_or_else(|| hint(model.screen(), model.verify_can_repair()));
     render_row(frame, Rect::new(0, height - 1, width, 1), text, PLAIN);
 }
 
-fn hint(screen: Screen) -> &'static str {
+fn hint(screen: Screen, verify_can_repair: bool) -> &'static str {
     match screen {
         Screen::Main => "Enter: open   q: quit   Up/Down or j/k: move   mouse: click a row",
         Screen::Source => "Enter: continue   Esc: back   Tab: mode   mouse: click tabs/input",
@@ -764,6 +829,10 @@ fn hint(screen: Screen) -> &'static str {
         Screen::ShareFolder => "Enter: list files   Esc: back",
         Screen::ShareTree => "Space: exclude/include   Enter: start sharing   Esc: back",
         Screen::ShareStatus => "c: copy share code   Esc: stop sharing",
+        Screen::VerifyResult if verify_can_repair => {
+            "Enter/r: repair   Esc: back   mouse: click buttons"
+        }
+        Screen::VerifyResult => "Enter/Esc: close   mouse: click button",
         Screen::Error => "Enter/Esc/q: close",
     }
 }

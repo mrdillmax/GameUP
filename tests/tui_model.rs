@@ -104,14 +104,21 @@ fn menu_items_open_their_screens() {
     assert_eq!(model.action(), Some(Action::Install));
     model.handle_key(key(KeyCode::Esc));
 
-    // Share (item 2) opens the folder-share form.
+    // Verify (item 2) opens the source form with action Verify.
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Enter));
+    assert_eq!(model.screen(), Screen::Source);
+    assert_eq!(model.action(), Some(Action::Verify));
+    model.handle_key(key(KeyCode::Esc));
+
+    // Share (item 3) opens the folder-share form.
     model.handle_key(key(KeyCode::Down));
     assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(model.screen(), Screen::ShareFolder);
     model.handle_key(key(KeyCode::Esc));
     assert_eq!(model.screen(), Screen::Main);
 
-    // Cleanup (item 3) opens the cleanup screen and asks the front-end to
+    // Cleanup (item 4) opens the cleanup screen and asks the front-end to
     // load the deferred-cleanup registry.
     model.handle_key(key(KeyCode::Down));
     assert_eq!(
@@ -122,14 +129,14 @@ fn menu_items_open_their_screens() {
     model.handle_key(key(KeyCode::Esc));
     assert_eq!(model.screen(), Screen::Main);
 
-    // Help (item 4) opens the help screen.
+    // Help (item 5) opens the help screen.
     model.handle_key(key(KeyCode::Down));
     assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(model.screen(), Screen::Help);
     model.handle_key(key(KeyCode::Esc));
     assert_eq!(model.screen(), Screen::Main);
 
-    // Quit (item 5) emits the Quit command.
+    // Quit (item 6) emits the Quit command.
     model.handle_key(key(KeyCode::Down));
     assert_eq!(model.handle_key(key(KeyCode::Enter)), Some(Command::Quit));
 }
@@ -653,7 +660,8 @@ fn cleanup_screen_lists_items_and_confirms_removal() {
     let mut model = Model::new();
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
-    model.handle_key(key(KeyCode::Down)); // Cleanup (item 3)
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Cleanup (item 4)
     model.handle_key(key(KeyCode::Enter)); // -> Cleanup + LoadCleanup
     assert_eq!(model.screen(), Screen::Cleanup);
     assert!(model.cleanup_items().is_empty());
@@ -683,12 +691,12 @@ fn mouse_clicks_map_to_menu_tabs_rows_and_buttons() {
     let mut model = Model::new();
     model.set_size(80, 24);
 
-    // Clicking the third menu row (Cleanup) selects and activates it.
+    // Clicking the Cleanup menu row selects and activates it.
     let r = model.regions();
-    let cmd = model.handle_mouse(&click(r.menu[3]));
+    let cmd = model.handle_mouse(&click(r.menu[4]));
     assert_eq!(cmd, Some(Command::LoadCleanup));
     assert_eq!(model.screen(), Screen::Cleanup);
-    assert_eq!(model.main_selection(), 3);
+    assert_eq!(model.main_selection(), 4);
     model.handle_key(key(KeyCode::Esc));
     assert_eq!(model.screen(), Screen::Main);
 
@@ -824,7 +832,7 @@ fn mouse_clicks_drive_cleanup_and_error_screens() {
 
     // Cleanup screen: primary opens the confirmation, Yes removes now.
     let r = model.regions();
-    let cmd = model.handle_mouse(&click(r.menu[3]));
+    let cmd = model.handle_mouse(&click(r.menu[4]));
     assert_eq!(cmd, Some(Command::LoadCleanup));
     model.apply_cleanup_list(vec!["/tmp/gameup/work-1".into()]);
     let r = model.regions();
@@ -1068,7 +1076,8 @@ fn help_screen_scrolls_with_page_keys_and_wheel() {
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
-    model.handle_key(key(KeyCode::Down)); // Help (item 4)
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Help (item 5)
     model.handle_key(key(KeyCode::Enter));
     assert_eq!(model.screen(), Screen::Help);
 
@@ -1149,7 +1158,8 @@ fn tui_share_flow_lists_tree_excludes_and_reports_share_code() {
 
     let mut model = Model::new();
     model.handle_key(key(KeyCode::Down)); // Install
-    model.handle_key(key(KeyCode::Down)); // Share (item 2)
+    model.handle_key(key(KeyCode::Down)); // Verify
+    model.handle_key(key(KeyCode::Down)); // Share (item 3)
     assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(model.screen(), Screen::ShareFolder);
 
@@ -1247,6 +1257,7 @@ fn tui_share_flow_lists_tree_excludes_and_reports_share_code() {
     let mut failing = Model::new();
     failing.handle_key(key(KeyCode::Down));
     failing.handle_key(key(KeyCode::Down));
+    failing.handle_key(key(KeyCode::Down));
     failing.handle_key(key(KeyCode::Enter));
     type_text(&mut failing, "/missing");
     failing.handle_key(key(KeyCode::Enter));
@@ -1255,6 +1266,7 @@ fn tui_share_flow_lists_tree_excludes_and_reports_share_code() {
     assert!(failing.error_text().unwrap().contains("missing"));
     // Empty folders are rejected explicitly.
     let mut empty = Model::new();
+    empty.handle_key(key(KeyCode::Down));
     empty.handle_key(key(KeyCode::Down));
     empty.handle_key(key(KeyCode::Down));
     empty.handle_key(key(KeyCode::Enter));
@@ -1307,6 +1319,7 @@ fn tui_share_tree_scrolls_and_mouse_clicks_visible_entries() {
     model.set_size(80, 10); // 4 visible share-tree rows (height - 6).
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Enter));
     type_text(&mut model, "/tmp/pack");
     model.handle_key(key(KeyCode::Enter));
@@ -1343,4 +1356,86 @@ fn tui_share_tree_scrolls_and_mouse_clicks_visible_entries() {
     }
     assert_eq!(model.share_selection(), 0);
     assert_eq!(model.share_scroll(), 0);
+}
+
+#[test]
+fn verify_flow_checks_reports_and_repairs_through_keyboard_and_mouse() {
+    use gameup::verify::{VerificationReport, VerifyProblem};
+
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    model.handle_key(key(KeyCode::Down)); // Install
+    model.handle_key(key(KeyCode::Down)); // Verify (item 2)
+    model.handle_key(key(KeyCode::Enter));
+    assert_eq!(model.screen(), Screen::Source);
+    assert_eq!(model.action(), Some(Action::Verify));
+    type_text(&mut model, "/tmp/game.zip");
+    model.handle_key(key(KeyCode::Enter)); // -> Target
+    type_text(&mut model, "/tmp/target");
+    model.handle_key(key(KeyCode::Enter)); // -> Prefix
+    model.handle_key(key(KeyCode::Enter)); // -> Options
+    assert_eq!(model.screen(), Screen::Options);
+    let cmd = model.handle_key(key(KeyCode::Enter)); // -> Verify worker
+    let req = match cmd {
+        Some(Command::Verify(req)) => req,
+        other => panic!("expected a Verify command, got {other:?}"),
+    };
+    assert_eq!(req.action, Action::Verify);
+    assert_eq!(req.target, PathBuf::from("/tmp/target"));
+    assert_eq!(model.screen(), Screen::Working);
+    assert_eq!(model.working().phase, WorkPhase::Planning);
+
+    let report = VerificationReport {
+        checked_files: 3,
+        problems: vec![VerifyProblem::Missing {
+            path: PathBuf::from("b.txt"),
+        }],
+    };
+    model.apply_verify_result(Ok(report));
+    assert_eq!(model.screen(), Screen::VerifyResult);
+    assert!(model.verify_can_repair());
+
+    // Enter starts repair; the post-repair report is clean and dismisses with
+    // Enter back to the main menu.
+    let cmd = model.handle_key(key(KeyCode::Enter));
+    assert!(matches!(cmd, Some(Command::RepairVerify(_))));
+    assert_eq!(model.screen(), Screen::Working);
+    assert_eq!(model.working().phase, WorkPhase::Running);
+    model.apply_verify_repair_result(Ok(VerificationReport {
+        checked_files: 3,
+        problems: vec![],
+    }));
+    assert_eq!(model.screen(), Screen::VerifyResult);
+    assert!(model.verify_repaired());
+    assert!(!model.verify_can_repair());
+    assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(model.screen(), Screen::Main);
+
+    // Mouse: primary repairs, secondary backs out without repairing.
+    let mut mouse_model = Model::new();
+    mouse_model.set_size(80, 24);
+    mouse_model.apply_verify_result(Ok(VerificationReport {
+        checked_files: 1,
+        problems: vec![VerifyProblem::CrcMismatch {
+            path: PathBuf::from("c.txt"),
+            expected_crc32: 1,
+            local_crc32: 2,
+        }],
+    }));
+    let r = mouse_model.regions();
+    let cmd = mouse_model.handle_mouse(&click(r.primary));
+    assert!(matches!(cmd, Some(Command::RepairVerify(_))));
+    assert_eq!(mouse_model.screen(), Screen::Working);
+
+    let mut back_model = Model::new();
+    back_model.set_size(80, 24);
+    back_model.apply_verify_result(Ok(VerificationReport {
+        checked_files: 1,
+        problems: vec![VerifyProblem::Missing {
+            path: PathBuf::from("b.txt"),
+        }],
+    }));
+    let r = back_model.regions();
+    assert_eq!(back_model.handle_mouse(&click(r.secondary)), None);
+    assert_eq!(back_model.screen(), Screen::Main);
 }

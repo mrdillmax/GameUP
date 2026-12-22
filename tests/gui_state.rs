@@ -664,7 +664,12 @@ fn share_flow_lists_tree_excludes_starts_and_stops() {
 
     // Scan errors and empty folders fail loudly.
     let mut failing = GuiState::new();
-    failing.select(2);
+    failing.select(
+        MenuItem::ALL
+            .iter()
+            .position(|&item| item == MenuItem::Share)
+            .unwrap(),
+    );
     failing.activate();
     failing.set_share_folder_text("/missing");
     failing.request_share_list();
@@ -672,7 +677,12 @@ fn share_flow_lists_tree_excludes_starts_and_stops() {
     assert_eq!(failing.screen(), GuiScreen::Error);
     assert!(failing.error_text().unwrap().contains("missing"));
     let mut empty = GuiState::new();
-    empty.select(2);
+    empty.select(
+        MenuItem::ALL
+            .iter()
+            .position(|&item| item == MenuItem::Share)
+            .unwrap(),
+    );
     empty.activate();
     empty.set_share_folder_text("/empty");
     empty.request_share_list();
@@ -701,4 +711,72 @@ fn share_code_source_mode_feeds_the_plan_request() {
     assert_eq!(req.source, "gameup://share/1/abc");
     // Share-code sources use torrent work data for the completion prompt.
     assert_eq!(state.screen(), GuiScreen::Working);
+}
+
+#[test]
+fn verify_flow_requests_check_repairs_and_returns_to_menu() {
+    use gameup::verify::{VerificationReport, VerifyProblem};
+
+    let mut state = GuiState::new();
+    state.select(
+        MenuItem::ALL
+            .iter()
+            .position(|&item| item == MenuItem::Verify)
+            .expect("the menu has a Verify item"),
+    );
+    assert_eq!(state.activate(), None);
+    assert_eq!(state.action(), Some(GuiAction::Verify));
+    assert_eq!(state.screen(), GuiScreen::Setup);
+    assert_eq!(state.request_verify(), None);
+    assert_eq!(state.status(), Some("Source path is required"));
+
+    state.set_source_text("/tmp/game.zip");
+    assert_eq!(state.request_verify(), None);
+    assert_eq!(state.status(), Some("Target directory is required"));
+
+    state.set_target_text("/tmp/target");
+    let Some(GuiCommand::Verify(req)) = state.request_verify() else {
+        panic!("expected a Verify command");
+    };
+    assert_eq!(req.action, Action::Verify);
+    assert_eq!(req.source, "/tmp/game.zip");
+    assert_eq!(req.target, PathBuf::from("/tmp/target"));
+    assert_eq!(state.screen(), GuiScreen::Working);
+
+    state.apply_verify_result(Ok(VerificationReport {
+        checked_files: 2,
+        problems: vec![VerifyProblem::Missing {
+            path: PathBuf::from("b.txt"),
+        }],
+    }));
+    assert_eq!(state.screen(), GuiScreen::VerifyResult);
+    assert!(state.verify_can_repair());
+
+    let Some(GuiCommand::RepairVerify(req)) = state.request_repair_verify() else {
+        panic!("expected a RepairVerify command");
+    };
+    assert_eq!(req.target, PathBuf::from("/tmp/target"));
+    assert_eq!(state.screen(), GuiScreen::Working);
+    state.apply_verify_repair_result(Ok(VerificationReport {
+        checked_files: 2,
+        problems: vec![],
+    }));
+    assert_eq!(state.screen(), GuiScreen::VerifyResult);
+    assert!(state.verify_repaired());
+    assert!(!state.verify_can_repair());
+    assert_eq!(state.request_repair_verify(), None);
+    state.dismiss_verify_result();
+    assert_eq!(state.screen(), GuiScreen::Main);
+
+    // Back from a problem report abandons the flow.
+    state.apply_verify_result(Ok(VerificationReport {
+        checked_files: 1,
+        problems: vec![VerifyProblem::Missing {
+            path: PathBuf::from("x.txt"),
+        }],
+    }));
+    assert_eq!(state.screen(), GuiScreen::VerifyResult);
+    state.back();
+    assert_eq!(state.screen(), GuiScreen::Main);
+    assert!(state.verify_report().is_none());
 }

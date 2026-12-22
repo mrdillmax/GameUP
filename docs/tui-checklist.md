@@ -99,3 +99,19 @@ confirmation removes them.
 
 5. Press `Enter` to run, confirm the result screen, and verify the target has
    `a.txt` and `sub/b.txt` but no `skip.txt`. Exit the sender with `Ctrl+C`.
+
+## Check verification and repair
+
+1. Install or update a target from a small archive as above.
+2. Modify one file in the target, delete another, and add an unrelated user
+   file that is not in the archive.
+3. Run `gameup`, choose **Verify**, enter the archive path, target directory,
+   skip the prefix with `Enter`, and press `Enter` on the Options screen (for
+   torrent/share-code sources this is where peers, DHT, and LSD are set). The
+   **Verify result** screen lists exactly the modified and missing files (no
+   entry for the extra user file).
+4. Press `Enter` or `r` (or click **Repair**). After repair the screen reports
+   that the target is clean; confirm the two archive files are restored and the
+   extra user file is still present.
+5. Run **Verify** again and confirm it reports `OK` with no problems; `Enter`
+   or `Esc` returns to the main menu.

@@ -1,6 +1,6 @@
 # GameUP PROGRESS
 
-Updated: 2026-12-22
+Updated: 2026-12-23
 
 ## Done
 
@@ -267,10 +267,20 @@ Updated: 2026-12-22
   receiver checks; README documents `share`, `--share-code`, the share-code
   payload/fingerprint behavior, and links the walkthrough. T7 (C8) complete.
 
+- [x] T8 — integrity verification and repair (C12): `verify` compares the
+  installed target against a local archive, torrent, or share code and reports
+  missing/size/CRC/content mismatches without modifying files. `--repair`
+  applies only missing/modified files through the existing selective ZIP or
+  7z/RAR fallback pipeline (fallback keeps unrelated local files), then
+  verifies again. CLI `verify [--repair]`, TUI **Verify** flow, and GUI
+  **Verify** flow expose it with tests covering detection, selective repair,
+  clean reports, and UI state/view glue.
+
 ## In progress
 
-- None; T7 is complete. Next task: T8 (`verify`, C12) or other independent
-  tasks from `PLAN.md`.
+- None; T8 (`verify`, C12) is complete: core verification/repair, CLI
+  `verify [--repair]`, TUI/GUI verify flows and result screens, and tests for
+  local ZIP/7z detection, repair preserving unrelated files, and clean reports.
 
 ## Next
 

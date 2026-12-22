@@ -6,7 +6,8 @@
 //! channel, so the UI stays responsive while planning or running.
 
 use crate::flow::{
-    self, ShareRequest, ShareSessionEvent, ShareStatus, check_target, plan_work, run_work,
+    self, ShareRequest, ShareSessionEvent, ShareStatus, check_target, plan_work,
+    repair_verify_work, run_work, verify_work,
 };
 use crate::lifecycle::{self, CleanupReport, WorkDir};
 use crate::settings::AppSettings;
@@ -14,6 +15,7 @@ use crate::share::{self, ShareEntry, ShareInfo};
 use crate::tui::model::{Command, Model, PlanOutcome, RunOutcome, RunRequest, Screen, SourceMode};
 use crate::tui::view;
 use crate::updater::{Progress, UpdateEvent};
+use crate::verify::VerificationReport;
 use crate::worker::guard_worker;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers,
@@ -52,6 +54,10 @@ enum WorkerMsg {
     ShareReady(Result<ShareInfo, String>),
     /// Periodic seeding status update.
     ShareStatus(ShareStatus),
+    /// Verify check finished.
+    Verify(Result<VerificationReport, String>),
+    /// Repair-plus-verify finished.
+    VerifyRepair(Result<VerificationReport, String>),
 }
 
 type TuiTerminal = Terminal<CrosstermBackend<std::io::Stdout>>;
@@ -211,6 +217,8 @@ impl App {
                 Err(message) => self.model.apply_error(message),
             },
             WorkerMsg::ShareStatus(status) => self.model.apply_share_status(status),
+            WorkerMsg::Verify(result) => self.model.apply_verify_result(result),
+            WorkerMsg::VerifyRepair(result) => self.model.apply_verify_repair_result(result),
         }
     }
 
@@ -266,6 +274,14 @@ impl App {
             }
             Command::StopShare => {
                 self.stop_share();
+                true
+            }
+            Command::Verify(req) => {
+                self.spawn_verify(&req, false);
+                true
+            }
+            Command::RepairVerify(req) => {
+                self.spawn_verify(&req, true);
                 true
             }
             Command::CopyShareCode(code) => {
@@ -358,6 +374,40 @@ impl App {
                 run_work(&req, save_dir.as_deref(), &progress).map_err(|err| err.to_string())
             });
             let _ = tx.send(WorkerMsg::Run(result));
+        });
+    }
+
+    fn spawn_verify(&mut self, req: &RunRequest, repair: bool) {
+        if matches!(req.source_mode, SourceMode::Torrent | SourceMode::ShareCode)
+            && self.work.is_none()
+        {
+            match WorkDir::create_default() {
+                Ok(work) => self.work = Some(work),
+                Err(err) => {
+                    self.model
+                        .apply_error(format!("cannot create work directory: {err}"));
+                    return;
+                }
+            }
+        }
+        let save_dir = self.work_dir_path();
+        let progress = self.progress();
+        let tx = self.tx.clone();
+        let req = req.clone();
+        thread::spawn(move || {
+            let result = guard_worker(|| {
+                let report = if repair {
+                    repair_verify_work(&req, save_dir.as_deref(), &progress)
+                } else {
+                    verify_work(&req, save_dir.as_deref(), &progress)
+                };
+                report.map_err(|err| err.to_string())
+            });
+            let _ = tx.send(if repair {
+                WorkerMsg::VerifyRepair(result)
+            } else {
+                WorkerMsg::Verify(result)
+            });
         });
     }
 

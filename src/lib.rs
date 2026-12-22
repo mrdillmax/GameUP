@@ -12,6 +12,7 @@
 //! * [`settings`] — persisted app/network settings.
 //! * [`share`] — P2P folder-share primitives: multi-file torrent creation
 //!   with exclusions, copyable share code, and receiver metadata fetch.
+//! * [`verify`] — integrity verification and repair (SPEC C12).
 //! * [`lifecycle`] — declared deferred cleanup for work and optional data.
 //! * [`flow`] — front-end-agnostic update/install flow: request/outcome
 //!   types and the plan/run worker bodies shared by the TUI and the GUI.
@@ -36,5 +37,6 @@ pub mod share;
 pub mod torrent;
 pub mod tui;
 pub mod updater;
+pub mod verify;
 pub mod worker;
 pub mod ziparch;

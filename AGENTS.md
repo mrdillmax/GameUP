@@ -84,7 +84,7 @@ headers (`BOOST_ROOT`, system, or `~/.local`), and optionally `7z`
   .githooks`; the hook runs `cargo clippy --all-targets -- -D warnings`
   and `cargo test`. Clippy is a hard gate: keep `--all-targets` warning-free.
 - Integration tests use temp directories and a local loopback seeder; they
-  require no external network. The 7z reinstall test skips green when `7z` is
+  require no external network. The 7z reinstall and verify tests skip green when `7z` is
   absent.
 - Keep tests genuine: investigate failures rather than weakening or faking
   checks. Test ZIP parsing, diffing, pieces, and updater behavior without live

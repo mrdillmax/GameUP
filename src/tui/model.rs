@@ -16,6 +16,7 @@ use crate::lifecycle::CleanupReport;
 pub use crate::progress::{ResultView, WorkPhase, WorkingState};
 use crate::share::{ShareEntry, ShareInfo};
 use crate::updater::UpdateEvent;
+use crate::verify::VerificationReport;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 use std::collections::BTreeSet;
@@ -52,6 +53,8 @@ pub enum Screen {
     ShareTree,
     /// Folder share: live share code, fingerprint, and seeding status.
     ShareStatus,
+    /// Verification report with optional repair.
+    VerifyResult,
     /// Error message.
     Error,
 }
@@ -172,6 +175,10 @@ pub enum Command {
     StopShare,
     /// Copy the one-line share code to the terminal clipboard (OSC 52).
     CopyShareCode(String),
+    /// Check the installed target against the selected source.
+    Verify(RunRequest),
+    /// Repair affected files and verify again.
+    RepairVerify(RunRequest),
 }
 
 /// Sections of the plan screen list.
@@ -193,7 +200,9 @@ pub struct PlanView {
 }
 
 /// Main-menu entries, in order.
-pub const MENU_ITEMS: [&str; 6] = ["Update", "Install", "Share", "Cleanup", "Help", "Quit"];
+pub const MENU_ITEMS: [&str; 7] = [
+    "Update", "Install", "Verify", "Share", "Cleanup", "Help", "Quit",
+];
 
 /// Help-screen content: the single source of truth for the documented keys,
 /// mouse controls, and confirmations (SPEC C6 requires them documented).
@@ -207,6 +216,7 @@ pub const HELP_LINES: &[&str] = &[
     "  Tab              source mode (Archive/Torrent/Share code); plan section",
     "  Space            toggle checkboxes; keep a deletion row; exclude a share entry",
     "  c                copy the one-line share code (Share status screen)",
+    "  r                repair problems from the Verify result screen",
     "  PageUp/PageDown  scroll lists (mouse-wheel equivalent)",
     "  Left/Right/Home/End  move the text cursor",
     "  Backspace/Delete edit the text at the cursor",
@@ -222,7 +232,8 @@ pub const HELP_LINES: &[&str] = &[
     "Notes",
     "  A run cannot be cancelled mid-flight; wait for it to finish.",
     "  Ctrl+C quits when nothing is running (ignored during a run).",
-    "  Results and errors close with Enter/Esc/q or the OK button.",
+    "  Results and errors close with Enter/Esc/q or the OK button; on a",
+    "  Verify result with problems, Enter/r repairs and Esc goes back.",
     "  Help scrolls with PageUp/PageDown or the wheel; Esc goes back.",
 ];
 
@@ -292,6 +303,8 @@ pub struct Model {
     share_scroll: usize,
     share_info: Option<ShareInfo>,
     share_status: Option<ShareStatus>,
+    verify_report: Option<VerificationReport>,
+    verify_repaired: bool,
 }
 
 impl Default for Model {
@@ -335,6 +348,8 @@ impl Model {
             share_scroll: 0,
             share_info: None,
             share_status: None,
+            verify_report: None,
+            verify_repaired: false,
         }
     }
 
@@ -470,6 +485,14 @@ impl Model {
         self.share_status.as_ref()
     }
 
+    pub fn verify_report(&self) -> Option<&VerificationReport> {
+        self.verify_report.as_ref()
+    }
+
+    pub fn verify_repaired(&self) -> bool {
+        self.verify_repaired
+    }
+
     /// Entry path under the tree cursor, if any.
     pub fn share_selected_entry(&self) -> Option<&ShareEntry> {
         self.share_entries.get(self.share_selection)
@@ -558,6 +581,7 @@ impl Model {
             Screen::ShareFolder => self.share_folder_key(key),
             Screen::ShareTree => self.share_tree_key(key),
             Screen::ShareStatus => self.share_status_key(key),
+            Screen::VerifyResult => self.verify_result_key(key),
             Screen::Result
                 if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) =>
             {
@@ -767,6 +791,8 @@ impl Model {
     fn finish_flow(&mut self) {
         self.plan = None;
         self.keep.clear();
+        self.verify_report = None;
+        self.verify_repaired = false;
         self.working.reset(WorkPhase::Planning);
         self.work_data = false;
         self.screen = Screen::Main;
@@ -868,6 +894,64 @@ impl Model {
                 self.screen = Screen::Plan;
             }
             Err(message) => self.fail(message),
+        }
+    }
+
+    /// Feed the result of the verify check phase.
+    pub fn apply_verify_result(&mut self, result: Result<VerificationReport, String>) {
+        match result {
+            Ok(report) => {
+                self.verify_report = Some(report);
+                self.verify_repaired = false;
+                self.screen = Screen::VerifyResult;
+            }
+            Err(message) => self.fail(message),
+        }
+    }
+
+    /// Feed the post-repair verification result.
+    pub fn apply_verify_repair_result(&mut self, result: Result<VerificationReport, String>) {
+        match result {
+            Ok(report) => {
+                self.verify_report = Some(report);
+                self.verify_repaired = true;
+                self.screen = Screen::VerifyResult;
+            }
+            Err(message) => self.fail(message),
+        }
+    }
+
+    /// Whether the current verification report has unresolved problems.
+    pub fn verify_can_repair(&self) -> bool {
+        self.verify_report
+            .as_ref()
+            .is_some_and(|report| !report.is_clean())
+    }
+
+    fn begin_verify(&mut self) -> Option<Command> {
+        self.working.reset(WorkPhase::Planning);
+        self.verify_report = None;
+        self.verify_repaired = false;
+        self.status = None;
+        self.screen = Screen::Working;
+        Some(Command::Verify(self.build_run_request(false)))
+    }
+
+    /// Enter on the verify report starts repair when needed; Esc/Enter on a
+    /// clean (or repaired) report returns to the menu.
+    fn verify_result_key(&mut self, key: KeyEvent) -> Option<Command> {
+        match key.code {
+            KeyCode::Char('r') | KeyCode::Enter if self.verify_can_repair() => {
+                self.working.reset(WorkPhase::Running);
+                self.status = None;
+                self.screen = Screen::Working;
+                Some(Command::RepairVerify(self.build_run_request(false)))
+            }
+            KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('r') => {
+                self.finish_flow();
+                None
+            }
+            _ => None,
         }
     }
 
@@ -1089,6 +1173,15 @@ impl Model {
                 }
                 _ => None,
             },
+            Screen::VerifyResult => {
+                if clicked && regions.primary.contains(at) {
+                    self.verify_result_key(enter_key())
+                } else if clicked && regions.secondary.contains(at) {
+                    self.verify_result_key(esc_key())
+                } else {
+                    None
+                }
+            }
             Screen::Result => {
                 if clicked && regions.primary.contains(at) {
                     self.dismiss_result();
@@ -1384,8 +1477,8 @@ impl Model {
                 None
             }
             KeyCode::Enter => {
-                self.screen = Screen::Options;
                 self.status = None;
+                self.screen = Screen::Options;
                 None
             }
             _ => {
@@ -1494,6 +1587,8 @@ impl Model {
         if self.action == Some(Action::Install) {
             let req = self.build_run_request(false);
             Some(Command::TargetCheck { target: req.target })
+        } else if self.action == Some(Action::Verify) {
+            self.begin_verify()
         } else {
             self.begin_plan()
         }
@@ -1541,6 +1636,8 @@ impl Model {
         self.peers_input = TextInput::new();
         self.confirm = None;
         self.status = None;
+        self.verify_report = None;
+        self.verify_repaired = false;
     }
 
     fn main_key(&mut self, key: KeyEvent) -> Option<Command> {
@@ -1565,17 +1662,17 @@ impl Model {
 
     fn activate_main(&mut self) -> Option<Command> {
         match self.main_selection {
-            0 | 1 => {
-                self.action = Some(if self.main_selection == 0 {
-                    Action::Update
-                } else {
-                    Action::Install
+            0..=2 => {
+                self.action = Some(match self.main_selection {
+                    0 => Action::Update,
+                    1 => Action::Install,
+                    _ => Action::Verify,
                 });
                 self.reset_form();
                 self.screen = Screen::Source;
                 None
             }
-            2 => {
+            3 => {
                 self.share_folder = TextInput::new();
                 self.share_entries.clear();
                 self.share_excluded.clear();
@@ -1587,11 +1684,11 @@ impl Model {
                 self.screen = Screen::ShareFolder;
                 None
             }
-            3 => {
+            4 => {
                 self.screen = Screen::Cleanup;
                 Some(Command::LoadCleanup)
             }
-            4 => {
+            5 => {
                 self.screen = Screen::Help;
                 None
             }

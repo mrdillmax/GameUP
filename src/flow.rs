@@ -15,6 +15,7 @@ use crate::torrent::{self, Seeder, TorrentConfig, TorrentReader, TorrentSourceSp
 use crate::updater::{
     self, PlanSummary, Progress, SelectiveOptions, UpdateEvent, UpdateOutcome, UpdateReport,
 };
+use crate::verify::{self, VerificationReport};
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -39,6 +40,8 @@ pub enum FlowError {
     Update(#[from] crate::updater::UpdateError),
     #[error(transparent)]
     Share(#[from] crate::share::ShareError),
+    #[error(transparent)]
+    Verify(#[from] crate::verify::VerifyError),
     #[error("http(s) URLs are not fetched directly; use a .torrent file or a magnet URI")]
     HttpUrlNotSupported,
     #[error("cannot read torrent file '{path}': {source}")]
@@ -64,6 +67,8 @@ pub enum Action {
     Update,
     /// Install into a new or empty directory.
     Install,
+    /// Verify an installed directory and optionally repair affected files.
+    Verify,
 }
 
 /// Source kind selected on the source screen.
@@ -615,4 +620,104 @@ fn non_zip_message(format: Option<&ArchiveFormat>, req: &RunRequest, archive_siz
         ));
     }
     message
+}
+
+/// The verify phase: check the target against the selected source, reported
+/// as a [`VerificationReport`]. No files are modified.
+pub fn verify_work(
+    req: &RunRequest,
+    save_dir: Option<&Path>,
+    progress: &Progress,
+) -> Result<VerificationReport, FlowError> {
+    let selective = selective_options(req);
+    let reinstall = reinstall_options(req);
+    let source = PathBuf::from(&req.source);
+    match req.source_mode {
+        SourceMode::Archive => Ok(verify::verify_local_archive(
+            &source,
+            &req.target,
+            &selective,
+            &reinstall,
+            progress,
+        )?),
+        SourceMode::Torrent => {
+            let spec = torrent_spec(&req.source)?;
+            let config = torrent_config(
+                req,
+                save_dir.ok_or(FlowError::MissingWorkDir {
+                    phase: "torrent verify",
+                })?,
+            )?;
+            Ok(verify::verify_torrent(
+                spec,
+                config,
+                &req.target,
+                &selective,
+                &reinstall,
+                progress,
+            )?)
+        }
+        SourceMode::ShareCode => {
+            let code = ShareCode::decode(&req.source)?;
+            let config = torrent_config(
+                req,
+                save_dir.ok_or(FlowError::MissingWorkDir {
+                    phase: "share verify",
+                })?,
+            )?;
+            let share_progress = share_progress(progress);
+            Ok(verify::verify_share_code(
+                &code,
+                config,
+                &req.target,
+                &share_options(req),
+                &share_progress,
+            )?)
+        }
+    }
+}
+
+/// Repair missing/modified files through the selective/fallback pipeline and
+/// then verify again, returning the post-repair report.
+pub fn repair_verify_work(
+    req: &RunRequest,
+    save_dir: Option<&Path>,
+    progress: &Progress,
+) -> Result<VerificationReport, FlowError> {
+    let selective = selective_options(req);
+    let reinstall = reinstall_options(req);
+    let source = PathBuf::from(&req.source);
+    match req.source_mode {
+        SourceMode::Archive => {
+            verify::repair_local_archive(&source, &req.target, &selective, &reinstall, progress)?;
+        }
+        SourceMode::Torrent => {
+            let spec = torrent_spec(&req.source)?;
+            let config = torrent_config(
+                req,
+                save_dir.ok_or(FlowError::MissingWorkDir {
+                    phase: "torrent repair",
+                })?,
+            )?;
+            verify::repair_torrent(spec, config, &req.target, &selective, &reinstall, progress)?;
+        }
+        SourceMode::ShareCode => {
+            let code = ShareCode::decode(&req.source)?;
+            let config = torrent_config(
+                req,
+                save_dir.ok_or(FlowError::MissingWorkDir {
+                    phase: "share repair",
+                })?,
+            )?;
+            let share_progress = share_progress(progress);
+            verify::repair_share_code(
+                &code,
+                config,
+                &req.target,
+                &share_options(req),
+                &share_progress,
+            )?;
+        }
+    }
+    verify_work(req, save_dir, progress)
 }

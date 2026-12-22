@@ -12,6 +12,7 @@ use gameup::share::{
 };
 use gameup::torrent::{self, Seeder, TorrentConfig, TorrentReader, TorrentSourceSpec};
 use gameup::updater::{self, PlanSummary, Progress, SelectiveOptions, UpdateEvent, UpdateReport};
+use gameup::verify::{self, VerificationReport};
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -43,6 +44,9 @@ enum Command {
     CreateTorrent(CreateTorrentArgs),
     /// Seed an archive to peers (long-running; Ctrl+C to stop)
     Seed(SeedArgs),
+    /// Verify an installed target against an archive, torrent, or share code
+    /// and optionally repair missing/modified files
+    Verify(VerifyArgs),
     /// Share a folder with another person (prints a copyable share code)
     Share(ShareArgs),
     /// Clean temporary work data deferred by a previous operation
@@ -152,6 +156,17 @@ struct InstallArgs {
 }
 
 #[derive(Args)]
+struct VerifyArgs {
+    #[command(flatten)]
+    target: TargetArgs,
+
+    /// Repair detected missing/modified files through the existing
+    /// selective/fallback pipeline, then verify again
+    #[arg(long)]
+    repair: bool,
+}
+
+#[derive(Args)]
 struct CreateTorrentArgs {
     /// Single-file archive to share (e.g. game.zip)
     archive: PathBuf,
@@ -236,6 +251,7 @@ fn main() -> Result<()> {
         Some(Command::Plan(args)) => cmd_plan(args.target)?,
         Some(Command::Update(args)) => cmd_update(args)?,
         Some(Command::Install(args)) => cmd_install(args)?,
+        Some(Command::Verify(args)) => cmd_verify(args)?,
         Some(Command::CreateTorrent(args)) => cmd_create_torrent(args)?,
         Some(Command::Seed(args)) => cmd_seed(args)?,
         Some(Command::Share(args)) => cmd_share(args)?,
@@ -676,6 +692,131 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
     }
     work.finish()?;
     Ok(())
+}
+
+fn cmd_verify(args: VerifyArgs) -> Result<()> {
+    let target = args.target;
+    require_source(&target)?;
+    let report = verify_target(&target)?;
+    print_verification(&report);
+    if args.repair && !report.is_clean() {
+        println!(
+            "Repairing {} file(s) through the update pipeline...",
+            report.problem_count()
+        );
+        repair_target(&target)?;
+        let after = verify_target(&target)?;
+        print_verification(&after);
+        if !after.is_clean() {
+            bail!(
+                "verification still reports {} problem(s) after repair",
+                after.problem_count()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn verify_target(target: &TargetArgs) -> Result<VerificationReport> {
+    if let Some(code_text) = &target.share_code {
+        let code = ShareCode::decode(code_text)?;
+        let work = WorkDir::create(target)?;
+        let config = torrent_config(target, &work)?;
+        let report = verify::verify_share_code(
+            &code,
+            config,
+            &target.target_dir,
+            &share_options(target),
+            &ShareProgress::silent(),
+        )?;
+        return Ok(report);
+    }
+    let progress = Progress::silent();
+    if let Some(archive) = &target.archive {
+        return Ok(verify::verify_local_archive(
+            archive,
+            &target.target_dir,
+            &selective_options(target),
+            &reinstall_options(target),
+            &progress,
+        )?);
+    }
+    let spec = resolve_torrent_spec(target)?;
+    let work = WorkDir::create(target)?;
+    let config = torrent_config(target, &work)?;
+    Ok(verify::verify_torrent(
+        spec,
+        config,
+        &target.target_dir,
+        &selective_options(target),
+        &reinstall_options(target),
+        &progress,
+    )?)
+}
+
+fn repair_target(target: &TargetArgs) -> Result<()> {
+    if let Some(code_text) = &target.share_code {
+        let code = ShareCode::decode(code_text)?;
+        let mut work = WorkDir::create(target)?;
+        let config = torrent_config(target, &work)?;
+        let progress = share_progress();
+        verify::repair_share_code(
+            &code,
+            config,
+            &target.target_dir,
+            &share_options(target),
+            &progress,
+        )?;
+        work.finish()?;
+        return Ok(());
+    }
+    let progress = make_progress(false);
+    if let Some(archive) = &target.archive {
+        verify::repair_local_archive(
+            archive,
+            &target.target_dir,
+            &selective_options(target),
+            &reinstall_options(target),
+            &progress,
+        )?;
+        return Ok(());
+    }
+    let spec = resolve_torrent_spec(target)?;
+    let mut work = WorkDir::create(target)?;
+    let config = torrent_config(target, &work)?;
+    verify::repair_torrent(
+        spec,
+        config,
+        &target.target_dir,
+        &selective_options(target),
+        &reinstall_options(target),
+        &progress,
+    )?;
+    work.finish()?;
+    Ok(())
+}
+
+fn print_verification(report: &VerificationReport) {
+    if report.is_clean() {
+        println!(
+            "OK: {} file(s) verified, target is clean.",
+            report.checked_files
+        );
+        return;
+    }
+    println!(
+        "Verification found {} problem(s) in {} checked file(s):",
+        report.problem_count(),
+        report.checked_files
+    );
+    for problem in &report.problems {
+        println!(
+            "  {:<7} {} ({})",
+            problem.label(),
+            problem.path().display(),
+            problem.detail()
+        );
+    }
 }
 
 fn cmd_create_torrent(args: CreateTorrentArgs) -> Result<()> {

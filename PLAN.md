@@ -1,6 +1,6 @@
 # GameUP PLAN
 
-Status: Active — P0.1, T1–T7 are complete; task ordering and dependencies
+Status: Active — P0.1, T1–T8 are complete; task ordering and dependencies
 continue in [`PROGRESS.md`](PROGRESS.md), with acceptance criteria in
 [`SPEC.md`](SPEC.md).
 
@@ -145,7 +145,7 @@ Implementation proceeds task by task in dependency order; tests come first.
 - Independent of: T1, T2, T4, T5, T6 for core sharing; exposing share status in
   TUI/GUI comes after their foundations.
 
-### T8 — Integrity verification and repair (`verify`) (C12)
+### T8 — Integrity verification and repair (`verify`) (C12) ✅
 
 - Dependencies: core diff/torrent already exists; no dependency on T4/T5/T6/T7.
 - Scope: check installed target, report missing/size/CRC mismatches, repair only

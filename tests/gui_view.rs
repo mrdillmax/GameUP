@@ -734,3 +734,71 @@ fn share_pages_render_folder_tree_code_fingerprint_and_copy_controls() {
     harness.find_text("Share code");
     harness.find_text("Copyable share code");
 }
+
+#[test]
+fn verify_pages_show_problems_repair_and_ok_controls() {
+    use gameup::verify::{VerificationReport, VerifyProblem};
+
+    let mut state = GuiState::new();
+    state.select(
+        MenuItem::ALL
+            .iter()
+            .position(|&item| item == MenuItem::Verify)
+            .unwrap(),
+    );
+    state.activate();
+    let mut harness = Harness::new(state);
+    assert_eq!(harness.state().action(), Some(GuiAction::Verify));
+    harness.find_text("Next: Options");
+    harness.click_label("Next: Options");
+    assert_eq!(harness.state().screen(), GuiScreen::Options);
+    harness.find_text("Verify target");
+    harness.click_label("Back");
+    assert_eq!(harness.state().screen(), GuiScreen::Setup);
+    harness.click_label("Back");
+    assert_eq!(harness.state().screen(), GuiScreen::Main);
+
+    let mut state = GuiState::new();
+    state.select(
+        MenuItem::ALL
+            .iter()
+            .position(|&item| item == MenuItem::Verify)
+            .unwrap(),
+    );
+    state.activate();
+    state.set_source_text("/tmp/game.zip");
+    state.set_target_text("/tmp/target");
+    state.request_verify();
+    state.apply_verify_result(Ok(VerificationReport {
+        checked_files: 3,
+        problems: vec![VerifyProblem::Missing {
+            path: PathBuf::from("b.txt"),
+        }],
+    }));
+    let mut harness = Harness::new(state);
+    assert_eq!(harness.state().screen(), GuiScreen::VerifyResult);
+    harness.find_text("Verification found 1 problem(s)");
+    harness.find_text("MISSING b.txt");
+    harness.click_label("Back");
+    assert_eq!(harness.state().screen(), GuiScreen::Main);
+
+    let mut state = GuiState::new();
+    state.select(
+        MenuItem::ALL
+            .iter()
+            .position(|&item| item == MenuItem::Verify)
+            .unwrap(),
+    );
+    state.activate();
+    state.set_source_text("/tmp/game.zip");
+    state.set_target_text("/tmp/target");
+    state.request_verify();
+    state.apply_verify_repair_result(Ok(VerificationReport {
+        checked_files: 3,
+        problems: vec![],
+    }));
+    let mut harness = Harness::new(state);
+    harness.find_text("Repaired: 3 file(s) verified, target is clean.");
+    harness.click_label("OK");
+    assert_eq!(harness.state().screen(), GuiScreen::Main);
+}

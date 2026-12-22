@@ -341,3 +341,62 @@ fn share_commands_run_scan_and_seed_worker_and_stop_cleanly() {
     assert_eq!(app.state().screen(), GuiScreen::Main);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn verify_command_checks_and_repairs_affected_files() {
+    use gameup::gui::state::MenuItem;
+
+    let dir = std::env::temp_dir().join(format!("gameup-gui-verify-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let archive = dir.join("game.zip");
+    let file = std::fs::File::create(&archive).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    writer.start_file("a.txt", opts).unwrap();
+    writer.write_all(b"alpha").unwrap();
+    writer.start_file("b.txt", opts).unwrap();
+    writer.write_all(b"beta").unwrap();
+    writer.finish().unwrap();
+    let target = dir.join("target");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("a.txt"), b"alpha").unwrap();
+    std::fs::write(target.join("extra.txt"), b"keep me").unwrap();
+
+    let mut state = GuiState::new();
+    state.select(
+        MenuItem::ALL
+            .iter()
+            .position(|&item| item == MenuItem::Verify)
+            .unwrap(),
+    );
+    state.activate();
+    state.set_source_text(archive.to_str().unwrap());
+    state.set_target_text(target.to_str().unwrap());
+    let check = state.request_verify().expect("verify command");
+    let mut app = GuiApp::new(state);
+    app.execute(check);
+    wait_for_screen(&mut app, GuiScreen::VerifyResult);
+    let report = app.state().verify_report().expect("report");
+    assert_eq!(report.checked_files, 2);
+    assert_eq!(report.problem_count(), 1);
+    assert_eq!(report.problems[0].path(), std::path::Path::new("b.txt"));
+    assert!(app.state().verify_can_repair());
+
+    let repair = app
+        .state_mut()
+        .request_repair_verify()
+        .expect("repair command");
+    app.execute(repair);
+    wait_for_screen(&mut app, GuiScreen::VerifyResult);
+    let report = app.state().verify_report().expect("post-repair report");
+    assert!(report.is_clean(), "{:?}", report.problems);
+    assert!(app.state().verify_repaired());
+    assert_eq!(std::fs::read(target.join("b.txt")).unwrap(), b"beta");
+    assert_eq!(std::fs::read(target.join("extra.txt")).unwrap(), b"keep me");
+    app.state_mut().dismiss_verify_result();
+    assert_eq!(app.state().screen(), GuiScreen::Main);
+    app.drain();
+    let _ = std::fs::remove_dir_all(&dir);
+}

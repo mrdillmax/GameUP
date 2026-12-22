@@ -73,6 +73,7 @@ impl GuiWindow {
             GuiScreen::Share => share_page(ui, &mut self.app),
             GuiScreen::ShareTree => share_tree_page(ui, &mut self.app),
             GuiScreen::ShareStatus => share_status_page(ui, &mut self.app),
+            GuiScreen::VerifyResult => verify_result_page(ui, &mut self.app),
         }
         if let Some(confirm) = self.app.state().confirm() {
             confirm_modal(ui, &mut self.app, confirm);
@@ -143,6 +144,19 @@ fn screen_keys(ui: &mut egui::Ui, app: &mut GuiApp) {
         GuiScreen::ShareStatus => {
             if escape_pressed(ui) {
                 let command = app.state_mut().request_stop_share();
+                run_command(app, command);
+            }
+        }
+        GuiScreen::VerifyResult => {
+            if escape_pressed(ui) {
+                app.state_mut().dismiss_verify_result();
+            } else if default_activate_pressed(ui, focused) {
+                let command = if app.state().verify_can_repair() {
+                    app.state_mut().request_repair_verify()
+                } else {
+                    app.state_mut().dismiss_verify_result();
+                    None
+                };
                 run_command(app, command);
             }
         }
@@ -257,6 +271,7 @@ fn menu_page(ui: &mut egui::Ui, app: &mut GuiApp) {
 fn setup_page(ui: &mut egui::Ui, app: &mut GuiApp) {
     let title = match app.state().action() {
         Some(GuiAction::Install) => "Install",
+        Some(GuiAction::Verify) => "Verify",
         _ => "Update",
     };
     ui.heading(title);
@@ -318,29 +333,32 @@ fn options_page(ui: &mut egui::Ui, app: &mut GuiApp) {
         SourceMode::Torrent | SourceMode::ShareCode
     );
     let share_code = app.state().source_mode() == SourceMode::ShareCode;
-    {
-        let options = app.state_mut().options_mut();
-        if !share_code {
-            ui.checkbox(&mut options.force_reinstall, "Force full reinstall");
+    let verify = app.state().action() == Some(GuiAction::Verify);
+    if !verify {
+        {
+            let options = app.state_mut().options_mut();
+            if !share_code {
+                ui.checkbox(&mut options.force_reinstall, "Force full reinstall");
+            }
+            ui.checkbox(&mut options.manifest, "Record .gameup-manifest");
+            ui.checkbox(
+                &mut options.delete_orphans,
+                "Delete local files absent from the new archive",
+            );
         }
-        ui.checkbox(&mut options.manifest, "Record .gameup-manifest");
-        ui.checkbox(
-            &mut options.delete_orphans,
-            "Delete local files absent from the new archive",
-        );
-    }
-    let mut low_space = app.state().options().low_space;
-    if ui
-        .checkbox(&mut low_space, "Low-space mode (non-atomic)")
-        .changed()
-    {
-        app.state_mut().request_low_space(low_space);
-    }
-    if app.state().options().low_space {
-        ui.small(
-            "Warning: old files are removed before new ones are written; an interruption \
-             can corrupt or lose them.",
-        );
+        let mut low_space = app.state().options().low_space;
+        if ui
+            .checkbox(&mut low_space, "Low-space mode (non-atomic)")
+            .changed()
+        {
+            app.state_mut().request_low_space(low_space);
+        }
+        if app.state().options().low_space {
+            ui.small(
+                "Warning: old files are removed before new ones are written; an interruption \
+                 can corrupt or lose them.",
+            );
+        }
     }
     {
         let options = app.state_mut().options_mut();
@@ -368,12 +386,18 @@ fn options_page(ui: &mut egui::Ui, app: &mut GuiApp) {
         if ui.button("Back").clicked() {
             app.state_mut().back();
         }
+        let verify = app.state().action() == Some(GuiAction::Verify);
         let label = match app.state().action() {
             Some(GuiAction::Install) => "Check target and plan",
+            Some(GuiAction::Verify) => "Verify target",
             _ => "Plan",
         };
         if ui.button(label).clicked() {
-            let command = app.state_mut().request_plan();
+            let command = if verify {
+                app.state_mut().request_verify()
+            } else {
+                app.state_mut().request_plan()
+            };
             run_command(app, command);
         }
     });
@@ -711,6 +735,69 @@ fn share_status_page(ui: &mut egui::Ui, app: &mut GuiApp) {
         let command = app.state_mut().request_stop_share();
         run_command(app, command);
     }
+}
+
+fn verify_result_page(ui: &mut egui::Ui, app: &mut GuiApp) {
+    let Some(report) = app.state().verify_report().cloned() else {
+        ui.label("No verification report available.");
+        return;
+    };
+    ui.heading("Verification");
+    ui.add_space(8.0);
+    if report.is_clean() {
+        let prefix = if app.state().verify_repaired() {
+            "Repaired"
+        } else {
+            "OK"
+        };
+        ui.strong(format!(
+            "{prefix}: {} file(s) verified, target is clean.",
+            report.checked_files
+        ));
+    } else {
+        let prefix = if app.state().verify_repaired() {
+            "Repair left"
+        } else {
+            "Verification found"
+        };
+        ui.strong(format!(
+            "{prefix} {} problem(s) in {} checked file(s):",
+            report.problem_count(),
+            report.checked_files
+        ));
+        ui.add_space(4.0);
+        let problems: Vec<String> = report
+            .problems
+            .iter()
+            .map(|problem| {
+                format!(
+                    "{:<7} {} ({})",
+                    problem.label(),
+                    problem.path().display(),
+                    problem.detail()
+                )
+            })
+            .collect();
+        scrollable(ui, "verify_problems", 240.0, |ui| {
+            for line in &problems {
+                ui.label(line);
+            }
+        });
+    }
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        if app.state().verify_can_repair() {
+            if ui.button("Back").clicked() {
+                app.state_mut().dismiss_verify_result();
+            }
+            if ui.button("Repair").clicked() {
+                let command = app.state_mut().request_repair_verify();
+                run_command(app, command);
+            }
+        } else if ui.button("OK").clicked() {
+            app.state_mut().dismiss_verify_result();
+        }
+    });
 }
 
 fn result_page(ui: &mut egui::Ui, app: &mut GuiApp) {

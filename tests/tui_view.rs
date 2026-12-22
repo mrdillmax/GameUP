@@ -113,9 +113,11 @@ fn main_screen_shows_menu_selection_and_hints() {
     model.set_size(80, 24);
     let (lines, _) = render(&model, 80, 24);
     assert!(lines[0].contains("GameUP"), "title row: {}", lines[0]);
-    for (i, item) in ["Update", "Install", "Share", "Cleanup", "Help", "Quit"]
-        .iter()
-        .enumerate()
+    for (i, item) in [
+        "Update", "Install", "Verify", "Share", "Cleanup", "Help", "Quit",
+    ]
+    .iter()
+    .enumerate()
     {
         assert!(
             lines[3 + i].contains(item),
@@ -438,7 +440,8 @@ fn cleanup_screen_lists_deferred_items() {
     model.set_size(80, 24);
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
-    model.handle_key(key(KeyCode::Down)); // Cleanup (item 3)
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Cleanup (item 4)
     model.handle_key(key(KeyCode::Enter));
     model.apply_cleanup_list(vec![
         "/tmp/gameup/work-1".into(),
@@ -453,6 +456,7 @@ fn cleanup_screen_lists_deferred_items() {
     // An empty registry says so instead of listing items.
     let mut empty = Model::new();
     empty.set_size(80, 24);
+    empty.handle_key(key(KeyCode::Down));
     empty.handle_key(key(KeyCode::Down));
     empty.handle_key(key(KeyCode::Down));
     empty.handle_key(key(KeyCode::Down));
@@ -472,7 +476,8 @@ fn help_screen_documents_keys_mouse_and_confirmations() {
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
-    model.handle_key(key(KeyCode::Down)); // Help (item 4)
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Help (item 5)
     model.handle_key(key(KeyCode::Enter));
     let (lines, _) = render(&model, 80, 24);
     let joined = lines.join("\n");
@@ -518,6 +523,7 @@ fn share_screens_render_folder_tree_code_and_fingerprint() {
 
     let mut model = Model::new();
     model.set_size(90, 24);
+    model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Enter));
@@ -592,6 +598,7 @@ fn share_screens_render_folder_tree_code_and_fingerprint() {
     long.set_size(80, 24);
     long.handle_key(key(KeyCode::Down));
     long.handle_key(key(KeyCode::Down));
+    long.handle_key(key(KeyCode::Down));
     long.handle_key(key(KeyCode::Enter));
     type_text(&mut long, "/tmp/pack");
     long.handle_key(key(KeyCode::Enter));
@@ -632,4 +639,51 @@ fn share_screens_render_folder_tree_code_and_fingerprint() {
     let joined = lines.join("\n");
     assert!(joined.contains("[Share code]"), "{joined}");
     assert!(joined.contains("share code"), "{joined}");
+}
+
+#[test]
+fn verify_result_screen_renders_problems_repair_and_clean_summary() {
+    use gameup::verify::{VerificationReport, VerifyProblem};
+
+    let mut model = Model::new();
+    model.set_size(90, 24);
+    model.apply_verify_result(Ok(VerificationReport {
+        checked_files: 4,
+        problems: vec![
+            VerifyProblem::Missing {
+                path: "missing.txt".into(),
+            },
+            VerifyProblem::SizeMismatch {
+                path: "size.txt".into(),
+                expected_size: 5,
+                local_size: 9,
+            },
+        ],
+    }));
+    assert_eq!(model.screen(), Screen::VerifyResult);
+    let (lines, _) = render(&model, 90, 24);
+    let joined = lines.join("\n");
+    assert!(joined.contains("Verify result"), "{joined}");
+    assert!(joined.contains("2 problem(s)"), "{joined}");
+    assert!(
+        joined.contains("MISSING") && joined.contains("missing.txt"),
+        "{joined}"
+    );
+    assert!(
+        joined.contains("SIZE") && joined.contains("size.txt"),
+        "{joined}"
+    );
+    assert!(lines[22].contains("Repair") && lines[22].contains("Back"));
+
+    model.apply_verify_repair_result(Ok(VerificationReport {
+        checked_files: 4,
+        problems: vec![],
+    }));
+    let (lines, _) = render(&model, 90, 24);
+    let joined = lines.join("\n");
+    assert!(
+        joined.contains("Repaired: 4 file(s) verified, target is clean."),
+        "{joined}"
+    );
+    assert!(lines[22].contains("OK"));
 }
