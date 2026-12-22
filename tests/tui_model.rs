@@ -15,7 +15,7 @@ use gameup::tui::model::{
 };
 use gameup::updater::{PlanSummary, PlannedChange, UpdateEvent, UpdateReport};
 use ratatui::layout::Rect;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
@@ -104,7 +104,14 @@ fn menu_items_open_their_screens() {
     assert_eq!(model.action(), Some(Action::Install));
     model.handle_key(key(KeyCode::Esc));
 
-    // Cleanup (item 2) opens the cleanup screen and asks the front-end to
+    // Share (item 2) opens the folder-share form.
+    model.handle_key(key(KeyCode::Down));
+    assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(model.screen(), Screen::ShareFolder);
+    model.handle_key(key(KeyCode::Esc));
+    assert_eq!(model.screen(), Screen::Main);
+
+    // Cleanup (item 3) opens the cleanup screen and asks the front-end to
     // load the deferred-cleanup registry.
     model.handle_key(key(KeyCode::Down));
     assert_eq!(
@@ -115,14 +122,14 @@ fn menu_items_open_their_screens() {
     model.handle_key(key(KeyCode::Esc));
     assert_eq!(model.screen(), Screen::Main);
 
-    // Help (item 3) opens the help screen.
+    // Help (item 4) opens the help screen.
     model.handle_key(key(KeyCode::Down));
     assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(model.screen(), Screen::Help);
     model.handle_key(key(KeyCode::Esc));
     assert_eq!(model.screen(), Screen::Main);
 
-    // Quit (item 4) emits the Quit command.
+    // Quit (item 5) emits the Quit command.
     model.handle_key(key(KeyCode::Down));
     assert_eq!(model.handle_key(key(KeyCode::Enter)), Some(Command::Quit));
 }
@@ -134,9 +141,11 @@ fn source_screen_switches_mode_and_types_path() {
     assert_eq!(model.screen(), Screen::Source);
     assert_eq!(model.source_mode(), SourceMode::Archive);
 
-    // Tab switches between local archive and torrent sources.
+    // Tab cycles between local archive, torrent, and share-code sources.
     model.handle_key(key(KeyCode::Tab));
     assert_eq!(model.source_mode(), SourceMode::Torrent);
+    model.handle_key(key(KeyCode::Tab));
+    assert_eq!(model.source_mode(), SourceMode::ShareCode);
     model.handle_key(key(KeyCode::Tab));
     assert_eq!(model.source_mode(), SourceMode::Archive);
 
@@ -643,7 +652,8 @@ fn keeping_all_deletions_runs_without_confirmation() {
 fn cleanup_screen_lists_items_and_confirms_removal() {
     let mut model = Model::new();
     model.handle_key(key(KeyCode::Down));
-    model.handle_key(key(KeyCode::Down)); // Cleanup (item 2)
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Cleanup (item 3)
     model.handle_key(key(KeyCode::Enter)); // -> Cleanup + LoadCleanup
     assert_eq!(model.screen(), Screen::Cleanup);
     assert!(model.cleanup_items().is_empty());
@@ -675,10 +685,10 @@ fn mouse_clicks_map_to_menu_tabs_rows_and_buttons() {
 
     // Clicking the third menu row (Cleanup) selects and activates it.
     let r = model.regions();
-    let cmd = model.handle_mouse(&click(r.menu[2]));
+    let cmd = model.handle_mouse(&click(r.menu[3]));
     assert_eq!(cmd, Some(Command::LoadCleanup));
     assert_eq!(model.screen(), Screen::Cleanup);
-    assert_eq!(model.main_selection(), 2);
+    assert_eq!(model.main_selection(), 3);
     model.handle_key(key(KeyCode::Esc));
     assert_eq!(model.screen(), Screen::Main);
 
@@ -814,7 +824,7 @@ fn mouse_clicks_drive_cleanup_and_error_screens() {
 
     // Cleanup screen: primary opens the confirmation, Yes removes now.
     let r = model.regions();
-    let cmd = model.handle_mouse(&click(r.menu[2]));
+    let cmd = model.handle_mouse(&click(r.menu[3]));
     assert_eq!(cmd, Some(Command::LoadCleanup));
     model.apply_cleanup_list(vec!["/tmp/gameup/work-1".into()]);
     let r = model.regions();
@@ -1057,7 +1067,8 @@ fn help_screen_scrolls_with_page_keys_and_wheel() {
     model.set_size(80, 24);
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
-    model.handle_key(key(KeyCode::Down)); // Help (item 3)
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Help (item 4)
     model.handle_key(key(KeyCode::Enter));
     assert_eq!(model.screen(), Screen::Help);
 
@@ -1129,4 +1140,207 @@ fn async_errors_reach_the_error_screen() {
     model.handle_key(key(KeyCode::Enter));
     assert_eq!(model.screen(), Screen::Main);
     assert!(model.error_text().is_none());
+}
+
+#[test]
+fn tui_share_flow_lists_tree_excludes_and_reports_share_code() {
+    use gameup::flow::{ShareRequest, ShareStatus};
+    use gameup::share::{ShareEntry, ShareInfo};
+
+    let mut model = Model::new();
+    model.handle_key(key(KeyCode::Down)); // Install
+    model.handle_key(key(KeyCode::Down)); // Share (item 2)
+    assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(model.screen(), Screen::ShareFolder);
+
+    // An empty folder is rejected before scanning.
+    assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(model.status(), Some("Folder path is required"));
+
+    type_text(&mut model, "/tmp/pack");
+    let cmd = model.handle_key(key(KeyCode::Enter));
+    assert_eq!(cmd, Some(Command::ListShare("/tmp/pack".into())));
+    model.apply_share_entries(Ok(vec![
+        ShareEntry {
+            path: "a.txt".into(),
+            is_dir: false,
+            size: 5,
+        },
+        ShareEntry {
+            path: "sub".into(),
+            is_dir: true,
+            size: 0,
+        },
+        ShareEntry {
+            path: "sub/b.bin".into(),
+            is_dir: false,
+            size: 10,
+        },
+    ]));
+    assert_eq!(model.screen(), Screen::ShareTree);
+    assert_eq!(model.share_entries().len(), 3);
+    assert!(model.share_excluded().is_empty());
+
+    // Space excludes the selected entry; moving and toggling excludes a folder.
+    model.handle_key(key(KeyCode::Char(' ')));
+    assert!(model.share_excluded().contains(&PathBuf::from("a.txt")));
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Char(' ')));
+    assert!(model.share_excluded().contains(&PathBuf::from("sub")));
+    model.handle_key(key(KeyCode::Char(' ')));
+    assert!(!model.share_excluded().contains(&PathBuf::from("sub")));
+    model.handle_key(key(KeyCode::Char(' ')));
+    assert!(model.share_excluded().contains(&PathBuf::from("sub")));
+
+    let cmd = model.handle_key(key(KeyCode::Enter));
+    let Some(Command::Share(req)) = cmd else {
+        panic!("expected a Share command");
+    };
+    assert_eq!(
+        req,
+        ShareRequest {
+            folder: "/tmp/pack".into(),
+            excluded: [PathBuf::from("a.txt"), PathBuf::from("sub")]
+                .into_iter()
+                .collect(),
+            piece_size: 0,
+            port: 6881,
+            dht: false,
+            lsd: false,
+            peer_ip: None,
+        }
+    );
+    assert_eq!(model.screen(), Screen::ShareStatus);
+    assert!(model.share_info().is_none());
+
+    let info = ShareInfo {
+        name: "pack".into(),
+        code: "gameup://share/1/abc".into(),
+        info_hash: "0123456789abcdef0123456789abcdef01234567".into(),
+        sha256: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".into(),
+        peer: "127.0.0.1:6881".into(),
+        files: 2,
+        total_size: 100,
+        piece_length: 16384,
+        num_pieces: 1,
+    };
+    model.apply_share_ready(info.clone());
+    assert_eq!(model.share_info().unwrap().code, info.code);
+    model.apply_share_status(ShareStatus {
+        peers: 1,
+        uploaded: 42,
+        state: "3".into(),
+    });
+    assert_eq!(model.share_status().unwrap().peers, 1);
+
+    assert_eq!(
+        model.handle_key(key(KeyCode::Char('c'))),
+        Some(Command::CopyShareCode(info.code.clone()))
+    );
+    assert_eq!(
+        model.handle_key(key(KeyCode::Esc)),
+        Some(Command::StopShare)
+    );
+    assert_eq!(model.screen(), Screen::Main);
+
+    // Folder scan errors go to the error screen.
+    let mut failing = Model::new();
+    failing.handle_key(key(KeyCode::Down));
+    failing.handle_key(key(KeyCode::Down));
+    failing.handle_key(key(KeyCode::Enter));
+    type_text(&mut failing, "/missing");
+    failing.handle_key(key(KeyCode::Enter));
+    failing.apply_share_entries(Err("I/O error: missing".into()));
+    assert_eq!(failing.screen(), Screen::Error);
+    assert!(failing.error_text().unwrap().contains("missing"));
+    // Empty folders are rejected explicitly.
+    let mut empty = Model::new();
+    empty.handle_key(key(KeyCode::Down));
+    empty.handle_key(key(KeyCode::Down));
+    empty.handle_key(key(KeyCode::Enter));
+    type_text(&mut empty, "/empty");
+    empty.handle_key(key(KeyCode::Enter));
+    empty.apply_share_entries(Ok(vec![]));
+    assert_eq!(empty.screen(), Screen::Error);
+}
+
+#[test]
+fn tui_share_code_receiver_exposes_dht_lsd_and_peers() {
+    let mut model = Model::new();
+    model.handle_key(key(KeyCode::Enter)); // Update -> Source
+    model.handle_key(key(KeyCode::Tab)); // Torrent
+    model.handle_key(key(KeyCode::Tab)); // Share code
+    assert_eq!(model.source_mode(), SourceMode::ShareCode);
+    type_text(&mut model, "gameup://share/1/abc");
+    model.handle_key(key(KeyCode::Enter)); // Target
+    type_text(&mut model, "/tmp/target");
+    model.handle_key(key(KeyCode::Enter)); // Prefix
+    model.handle_key(key(KeyCode::Enter)); // Options
+    assert_eq!(model.screen(), Screen::Options);
+    let rows = model.option_rows();
+    assert!(rows.contains(&gameup::tui::model::OptionRow::Dht));
+    assert!(rows.contains(&gameup::tui::model::OptionRow::Lsd));
+    assert!(rows.contains(&gameup::tui::model::OptionRow::Peers));
+
+    // Manifest, DeleteOrphans, LowSpace, Dht, Lsd, Peers.
+    for _ in 0..3 {
+        model.handle_key(key(KeyCode::Down));
+    }
+    model.handle_key(key(KeyCode::Char(' ')));
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Char(' ')));
+    model.handle_key(key(KeyCode::Down));
+    type_text(&mut model, "10.0.0.2:6881");
+    let Some(Command::Plan(req)) = model.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected a Plan command");
+    };
+    assert!(req.dht);
+    assert!(req.lsd);
+    assert_eq!(req.peers, vec!["10.0.0.2:6881".to_string()]);
+}
+
+#[test]
+fn tui_share_tree_scrolls_and_mouse_clicks_visible_entries() {
+    use gameup::share::ShareEntry;
+
+    let mut model = Model::new();
+    model.set_size(80, 10); // 4 visible share-tree rows (height - 6).
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Enter));
+    type_text(&mut model, "/tmp/pack");
+    model.handle_key(key(KeyCode::Enter));
+    let entries = (0..8)
+        .map(|i| ShareEntry {
+            path: format!("f{i}.txt"),
+            is_dir: false,
+            size: 1,
+        })
+        .collect();
+    model.apply_share_entries(Ok(entries));
+    assert_eq!(model.screen(), Screen::ShareTree);
+
+    // Scroll down twice; clicking the first visible row toggles entry 2.
+    model.handle_mouse(&mouse(MouseEventKind::ScrollDown));
+    model.handle_mouse(&mouse(MouseEventKind::ScrollDown));
+    assert_eq!(model.share_scroll(), 2);
+    let regions = model.regions();
+    assert_eq!(regions.share_rows.len(), 4);
+    let ev = click(regions.share_rows[0]);
+    model.handle_mouse(&ev);
+    assert!(model.share_excluded().contains(&PathBuf::from("f2.txt")));
+    assert!(!model.share_excluded().contains(&PathBuf::from("f0.txt")));
+
+    // Keyboard selection scrolls the view to keep the cursor visible.
+    model.handle_key(key(KeyCode::Char(' '))); // keep selection on entry 2
+    for _ in 0..3 {
+        model.handle_key(key(KeyCode::Down));
+    }
+    assert_eq!(model.share_selection(), 5);
+    assert!(model.share_scroll() >= 2);
+    for _ in 0..7 {
+        model.handle_key(key(KeyCode::Up));
+    }
+    assert_eq!(model.share_selection(), 0);
+    assert_eq!(model.share_scroll(), 0);
 }

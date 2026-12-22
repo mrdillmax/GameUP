@@ -5,9 +5,12 @@
 //! results back. Plan/run workers run on threads and report through an `mpsc`
 //! channel, so the UI stays responsive while planning or running.
 
-use crate::flow::{check_target, plan_work, run_work};
+use crate::flow::{
+    self, ShareRequest, ShareSessionEvent, ShareStatus, check_target, plan_work, run_work,
+};
 use crate::lifecycle::{self, CleanupReport, WorkDir};
 use crate::settings::AppSettings;
+use crate::share::{self, ShareEntry, ShareInfo};
 use crate::tui::model::{Command, Model, PlanOutcome, RunOutcome, RunRequest, Screen, SourceMode};
 use crate::tui::view;
 use crate::updater::{Progress, UpdateEvent};
@@ -23,6 +26,8 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
@@ -41,6 +46,12 @@ enum WorkerMsg {
     CleanupDone(Result<CleanupReport, String>),
     /// Work-data cleaning/deferring ran (or failed).
     WorkDone(Result<String, String>),
+    /// Folder scan for the share exclusion tree finished.
+    ShareList(Result<Vec<ShareEntry>, String>),
+    /// Share torrent built and seeder ready (or failed).
+    ShareReady(Result<ShareInfo, String>),
+    /// Periodic seeding status update.
+    ShareStatus(ShareStatus),
 }
 
 type TuiTerminal = Terminal<CrosstermBackend<std::io::Stdout>>;
@@ -101,6 +112,8 @@ struct App {
     /// Temporary work directory of the torrent flow, from the plan until the
     /// run's completion choice consumes it (or the flow is abandoned).
     work: Option<WorkDir>,
+    /// Stop signal of the active folder-share seeding worker.
+    share_stop: Option<Arc<AtomicBool>>,
 }
 
 fn event_loop(terminal: &mut TuiTerminal) -> std::io::Result<()> {
@@ -118,6 +131,7 @@ fn event_loop(terminal: &mut TuiTerminal) -> std::io::Result<()> {
         tx,
         rx,
         work: None,
+        share_stop: None,
     };
 
     loop {
@@ -159,6 +173,10 @@ fn event_loop(terminal: &mut TuiTerminal) -> std::io::Result<()> {
         if app.model.screen() == Screen::Main {
             drop(app.work.take());
         }
+        // Leaving the share status screen for any reason stops seeding.
+        if app.model.screen() != Screen::ShareStatus {
+            app.stop_share();
+        }
     }
     Ok(())
 }
@@ -187,6 +205,18 @@ impl App {
                 Ok(status) => self.model.apply_work_done(status),
                 Err(message) => self.model.apply_error(message),
             },
+            WorkerMsg::ShareList(result) => self.model.apply_share_entries(result),
+            WorkerMsg::ShareReady(result) => match result {
+                Ok(info) => self.model.apply_share_ready(info),
+                Err(message) => self.model.apply_error(message),
+            },
+            WorkerMsg::ShareStatus(status) => self.model.apply_share_status(status),
+        }
+    }
+
+    fn stop_share(&mut self) {
+        if let Some(stopping) = self.share_stop.take() {
+            stopping.store(true, Ordering::Relaxed);
         }
     }
 
@@ -226,6 +256,30 @@ impl App {
                 self.spawn_defer_work();
                 true
             }
+            Command::ListShare(folder) => {
+                self.spawn_share_list(folder);
+                true
+            }
+            Command::Share(req) => {
+                self.spawn_share(req);
+                true
+            }
+            Command::StopShare => {
+                self.stop_share();
+                true
+            }
+            Command::CopyShareCode(code) => {
+                use base64::Engine;
+                let escape = format!(
+                    "\x1b]52;c;{}\x07",
+                    base64::engine::general_purpose::STANDARD.encode(code)
+                );
+                if let Err(err) = execute!(std::io::stdout(), crossterm::style::Print(escape)) {
+                    self.model
+                        .apply_error(format!("failed to copy share code: {err}"));
+                }
+                true
+            }
         }
     }
 
@@ -256,7 +310,7 @@ impl App {
     fn spawn_plan(&mut self, req: &RunRequest) {
         // Torrent plans need a work directory as the torrent save dir; it
         // lives until the run's completion choice. Archive plans need none.
-        if req.source_mode == SourceMode::Torrent {
+        if matches!(req.source_mode, SourceMode::Torrent | SourceMode::ShareCode) {
             // Replace any stale work directory from an abandoned flow.
             drop(self.work.take());
             match WorkDir::create_default() {
@@ -283,7 +337,9 @@ impl App {
     fn spawn_run(&mut self, req: &RunRequest) {
         // The plan phase normally created the work directory; recreate it
         // defensively if the flow somehow reaches a run without one.
-        if req.source_mode == SourceMode::Torrent && self.work.is_none() {
+        if matches!(req.source_mode, SourceMode::Torrent | SourceMode::ShareCode)
+            && self.work.is_none()
+        {
             match WorkDir::create_default() {
                 Ok(work) => self.work = Some(work),
                 Err(err) => {
@@ -302,6 +358,47 @@ impl App {
                 run_work(&req, save_dir.as_deref(), &progress).map_err(|err| err.to_string())
             });
             let _ = tx.send(WorkerMsg::Run(result));
+        });
+    }
+
+    fn spawn_share_list(&self, folder: PathBuf) {
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result =
+                guard_worker(|| share::list_folder_entries(&folder).map_err(|err| err.to_string()));
+            let _ = tx.send(WorkerMsg::ShareList(result));
+        });
+    }
+
+    fn spawn_share(&mut self, req: ShareRequest) {
+        self.stop_share();
+        let stopping = Arc::new(AtomicBool::new(false));
+        self.share_stop = Some(stopping.clone());
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let prepared =
+                match guard_worker(|| flow::prepare_share(&req).map_err(|err| err.to_string())) {
+                    Ok(prepared) => prepared,
+                    Err(message) => {
+                        let _ = tx.send(WorkerMsg::ShareReady(Err(message)));
+                        return;
+                    }
+                };
+            let events_tx = tx.clone();
+            let result = guard_worker(|| {
+                flow::run_share(&prepared, &req, &stopping, |event| match event {
+                    ShareSessionEvent::Ready(info) => {
+                        let _ = events_tx.send(WorkerMsg::ShareReady(Ok(info)));
+                    }
+                    ShareSessionEvent::Status(status) => {
+                        let _ = events_tx.send(WorkerMsg::ShareStatus(status));
+                    }
+                })
+                .map_err(|err| err.to_string())
+            });
+            if let Err(message) = result {
+                let _ = tx.send(WorkerMsg::ShareReady(Err(message)));
+            }
         });
     }
 

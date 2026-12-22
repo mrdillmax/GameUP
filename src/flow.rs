@@ -7,11 +7,18 @@ use crate::diff::DeletionOptions;
 use crate::disk::DiskBudgetOptions;
 use crate::format::human;
 use crate::reinstall::{self, ArchiveFormat, ReinstallOptions, ReinstallReport, ToolConfig};
-use crate::torrent::{self, TorrentConfig, TorrentReader, TorrentSourceSpec};
-use crate::updater::{self, PlanSummary, Progress, SelectiveOptions, UpdateOutcome, UpdateReport};
+use crate::share::{
+    self, PreparedShare, ShareCode, ShareEvent, ShareInfo, ShareOptions, SharePlan, ShareProgress,
+    ShareUpdateReport,
+};
+use crate::torrent::{self, Seeder, TorrentConfig, TorrentReader, TorrentSourceSpec};
+use crate::updater::{
+    self, PlanSummary, Progress, SelectiveOptions, UpdateEvent, UpdateOutcome, UpdateReport,
+};
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Default timeout for torrent metadata/piece waits (seconds), matching the
@@ -30,6 +37,8 @@ pub enum FlowError {
     Reinstall(#[from] crate::reinstall::ReinstallError),
     #[error(transparent)]
     Update(#[from] crate::updater::UpdateError),
+    #[error(transparent)]
+    Share(#[from] crate::share::ShareError),
     #[error("http(s) URLs are not fetched directly; use a .torrent file or a magnet URI")]
     HttpUrlNotSupported,
     #[error("cannot read torrent file '{path}': {source}")]
@@ -64,6 +73,8 @@ pub enum SourceMode {
     Archive,
     /// `.torrent` file or magnet URI.
     Torrent,
+    /// Copyable `gameup://share/1/...` share code from a folder share.
+    ShareCode,
 }
 
 /// Result of checking the install target directory.
@@ -79,6 +90,117 @@ pub enum TargetState {
     NotADirectory,
     /// The check failed.
     Error(String),
+}
+
+/// Sender-side folder-share request: the folder, excluded entries, torrent
+/// piece size, listen port, and optional network toggles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareRequest {
+    pub folder: PathBuf,
+    pub excluded: BTreeSet<PathBuf>,
+    pub piece_size: u32,
+    pub port: u16,
+    pub dht: bool,
+    pub lsd: bool,
+    /// Address written into the share code; `None` auto-detects the local IP.
+    pub peer_ip: Option<String>,
+}
+
+impl Default for ShareRequest {
+    fn default() -> Self {
+        Self {
+            folder: PathBuf::new(),
+            excluded: BTreeSet::new(),
+            piece_size: 0,
+            port: 6881,
+            dht: false,
+            lsd: false,
+            peer_ip: None,
+        }
+    }
+}
+
+/// Live seeding status shown by the sender's share screen.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ShareStatus {
+    pub peers: i32,
+    pub uploaded: u64,
+    pub state: String,
+}
+
+/// Events emitted by the sender's background share worker.
+#[derive(Debug, Clone)]
+pub enum ShareSessionEvent {
+    /// The torrent is built and the seeder is listening; the code is ready.
+    Ready(ShareInfo),
+    /// Periodic seeding status (peer count, upload, state).
+    Status(ShareStatus),
+}
+
+/// Build the torrent and share code for a folder share without seeding yet.
+pub fn prepare_share(req: &ShareRequest) -> Result<PreparedShare, FlowError> {
+    Ok(share::build_share(
+        &req.folder,
+        &req.excluded,
+        req.piece_size,
+        req.port,
+        req.peer_ip.as_deref(),
+    )?)
+}
+
+/// Human-readable libtorrent state code (see `native/lt_shim.cpp`).
+fn share_state_label(code: i32) -> &'static str {
+    match code {
+        1 => "checking",
+        2 => "fetching metadata",
+        3 => "downloading",
+        4 => "finished",
+        5 => "seeding",
+        _ => "idle",
+    }
+}
+
+/// Seed a prepared folder share until `stopping` is set, reporting readiness
+/// and periodic status through `on_event`. Dropping the seeder on return ends
+/// the session cleanly.
+pub fn run_share(
+    prepared: &PreparedShare,
+    req: &ShareRequest,
+    stopping: &AtomicBool,
+    mut on_event: impl FnMut(ShareSessionEvent),
+) -> Result<(), FlowError> {
+    let save_dir = prepared
+        .folder
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let mut seeder = Seeder::start_in_with(
+        prepared.build.torrent.clone(),
+        &save_dir,
+        req.port,
+        req.dht,
+        req.lsd,
+    )?;
+    on_event(ShareSessionEvent::Ready(prepared.info.clone()));
+    let mut last: Option<(i32, u64, String)> = None;
+    while !stopping.load(Ordering::Relaxed) {
+        seeder.tick();
+        for _ in seeder.drain_events() {}
+        let st = seeder.status();
+        let status = ShareStatus {
+            peers: st.num_peers,
+            uploaded: st.total_payload_upload.max(0) as u64,
+            state: share_state_label(st.state).to_string(),
+        };
+        let key = (status.peers, status.uploaded, status.state.clone());
+        if last.as_ref() != Some(&key) {
+            on_event(ShareSessionEvent::Status(status));
+            last = Some(key);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
 }
 
 /// Snapshot of the whole form, built by a front-end when it asks for a plan
@@ -118,22 +240,39 @@ pub enum PlanOutcome {
     /// Non-ZIP archive in a torrent: the exact list needs the archive itself,
     /// so only a notice is shown.
     TorrentNonZip { message: String },
+    /// Receiver plan for a folder share code.
+    Share(Box<SharePlan>),
 }
 
 impl PlanOutcome {
     pub fn plan(&self) -> Option<&PlanSummary> {
         match self {
             PlanOutcome::Selective { plan } | PlanOutcome::Reinstall { plan, .. } => Some(plan),
-            PlanOutcome::TorrentNonZip { .. } => None,
+            PlanOutcome::TorrentNonZip { .. } | PlanOutcome::Share(_) => None,
+        }
+    }
+
+    /// Local files absent from the new content (scheduled for deletion
+    /// unless kept).
+    pub fn delete_files(&self) -> &[std::path::PathBuf] {
+        match self {
+            PlanOutcome::Selective { plan } | PlanOutcome::Reinstall { plan, .. } => {
+                &plan.delete_files
+            }
+            PlanOutcome::Share(plan) => &plan.delete_list.files,
+            PlanOutcome::TorrentNonZip { .. } => &[],
         }
     }
 
     pub fn change_count(&self) -> usize {
-        self.plan().map(|p| p.changed.len()).unwrap_or(0)
+        match self {
+            PlanOutcome::Share(plan) => plan.changed.len(),
+            _ => self.plan().map(|p| p.changed.len()).unwrap_or(0),
+        }
     }
 
     pub fn delete_count(&self) -> usize {
-        self.plan().map(|p| p.delete_files.len()).unwrap_or(0)
+        self.delete_files().len()
     }
 
     pub fn is_reinstall(&self) -> bool {
@@ -146,6 +285,7 @@ impl PlanOutcome {
 pub enum RunOutcome {
     Selective(UpdateReport),
     Reinstall(ReinstallReport),
+    Share(ShareUpdateReport),
 }
 
 /// Resolve the torrent source string like the CLI: magnet URIs pass through,
@@ -201,6 +341,73 @@ fn disk_options(req: &RunRequest) -> DiskBudgetOptions {
         confirm_low_space_risk: req.low_space,
         available_space_override: None,
     }
+}
+
+/// Map a run request onto the core share-receiver options.
+pub fn share_options(req: &RunRequest) -> ShareOptions {
+    ShareOptions {
+        deletion: DeletionOptions {
+            keep_files: req.keep_files.clone(),
+            confirm_delete: req.confirm_delete,
+        },
+        delete_orphans: req.delete_orphans,
+        use_manifest: req.manifest,
+        disk: disk_options(req),
+    }
+}
+
+/// Adapt the share receiver's events to the shared working-state event
+/// stream used by the front-ends.
+fn share_progress(progress: &Progress) -> ShareProgress {
+    let progress = progress.clone();
+    ShareProgress::new(move |event: &ShareEvent| {
+        let mapped = match event {
+            ShareEvent::Metadata {
+                total_size: archive_size,
+                piece_length,
+                num_pieces: pieces_total,
+                ..
+            } => Some(UpdateEvent::TorrentMetadata {
+                archive_size: *archive_size,
+                piece_length: *piece_length,
+                pieces_total: *pieces_total,
+            }),
+            ShareEvent::DeletionWarning { files } => Some(UpdateEvent::DeletionWarning {
+                files: files.clone(),
+            }),
+            ShareEvent::FileStarted {
+                index,
+                total,
+                path,
+                size,
+            } => Some(UpdateEvent::FileStarted {
+                index: *index,
+                total: *total,
+                path: path.clone(),
+                compressed_size: *size,
+                uncompressed_size: *size,
+            }),
+            ShareEvent::FileFinished {
+                index,
+                total,
+                path,
+                size,
+            } => Some(UpdateEvent::FileFinished {
+                index: *index,
+                total: *total,
+                path: path.clone(),
+                uncompressed_size: *size,
+            }),
+            ShareEvent::FileDeleted { path } => {
+                Some(UpdateEvent::FileDeleted { path: path.clone() })
+            }
+            ShareEvent::FileKept { path } => Some(UpdateEvent::FileKept { path: path.clone() }),
+            ShareEvent::Plan(_) | ShareEvent::Complete(_) => None,
+        };
+        if let Some(event) = mapped {
+            progress.emit(&event);
+        }
+    })
 }
 
 /// Classify the install target directory before planning.
@@ -291,6 +498,24 @@ pub fn plan_work(
                 })
             }
         }
+        SourceMode::ShareCode => {
+            let code = ShareCode::decode(&req.source)?;
+            let config = torrent_config(
+                req,
+                save_dir.ok_or(FlowError::MissingWorkDir {
+                    phase: "share plan",
+                })?,
+            )?;
+            let share_progress = share_progress(progress);
+            let plan = share::plan_share_update(
+                &code,
+                config,
+                &req.target,
+                &share_options(req),
+                &share_progress,
+            )?;
+            Ok(PlanOutcome::Share(Box::new(plan)))
+        }
     }
 }
 
@@ -344,6 +569,22 @@ pub fn run_work(
                 UpdateOutcome::Selective(report) => Ok(RunOutcome::Selective(report)),
                 UpdateOutcome::Reinstall(report) => Ok(RunOutcome::Reinstall(report)),
             }
+        }
+        SourceMode::ShareCode => {
+            let code = ShareCode::decode(&req.source)?;
+            let config = torrent_config(
+                req,
+                save_dir.ok_or(FlowError::MissingWorkDir { phase: "share run" })?,
+            )?;
+            let share_progress = share_progress(progress);
+            let report = share::receive_share_update(
+                &code,
+                config,
+                &req.target,
+                &share_options(req),
+                &share_progress,
+            )?;
+            Ok(RunOutcome::Share(report))
         }
     }
 }

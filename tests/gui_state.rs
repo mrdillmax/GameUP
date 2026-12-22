@@ -571,3 +571,134 @@ fn run_failure_shows_error_and_back_clears_the_flow() {
     assert!(state.plan_view().is_none());
     assert!(state.error_text().is_none());
 }
+
+#[test]
+fn share_flow_lists_tree_excludes_starts_and_stops() {
+    use gameup::flow::{ShareRequest, ShareStatus};
+    use gameup::share::{ShareEntry, ShareInfo};
+
+    let mut state = GuiState::new();
+    state.select(
+        MenuItem::ALL
+            .iter()
+            .position(|&item| item == MenuItem::Share)
+            .expect("the menu has a Share item"),
+    );
+    assert_eq!(state.activate(), None);
+    assert_eq!(state.screen(), GuiScreen::Share);
+    assert_eq!(state.request_share_list(), None);
+    assert_eq!(state.status(), Some("Folder path is required"));
+
+    state.set_share_folder_text("/tmp/pack");
+    assert_eq!(
+        state.request_share_list(),
+        Some(GuiCommand::ListShareEntries {
+            folder: PathBuf::from("/tmp/pack")
+        })
+    );
+    state.apply_share_list(Ok(vec![
+        ShareEntry {
+            path: "a.txt".into(),
+            is_dir: false,
+            size: 5,
+        },
+        ShareEntry {
+            path: "sub".into(),
+            is_dir: true,
+            size: 0,
+        },
+        ShareEntry {
+            path: "sub/b.bin".into(),
+            is_dir: false,
+            size: 10,
+        },
+    ]));
+    assert_eq!(state.screen(), GuiScreen::ShareTree);
+    assert_eq!(state.share_entries().len(), 3);
+    assert!(!state.is_share_excluded("a.txt"));
+    state.set_share_excluded("sub", true);
+    state.set_share_excluded("a.txt", true);
+    state.set_share_excluded("sub", false);
+    assert!(state.is_share_excluded("a.txt"));
+    assert!(!state.is_share_excluded("sub"));
+
+    let Some(GuiCommand::Share(req)) = state.request_share() else {
+        panic!("expected a Share command");
+    };
+    assert_eq!(
+        req,
+        ShareRequest {
+            folder: PathBuf::from("/tmp/pack"),
+            excluded: [PathBuf::from("a.txt")].into_iter().collect(),
+            piece_size: 0,
+            port: 6881,
+            dht: false,
+            lsd: false,
+            peer_ip: None,
+        }
+    );
+    assert_eq!(state.screen(), GuiScreen::ShareStatus);
+
+    let info = ShareInfo {
+        name: "pack".into(),
+        code: "gameup://share/1/abc".into(),
+        info_hash: "0123456789abcdef0123456789abcdef01234567".into(),
+        sha256: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".into(),
+        peer: "127.0.0.1:6881".into(),
+        files: 2,
+        total_size: 100,
+        piece_length: 16384,
+        num_pieces: 1,
+    };
+    state.apply_share_ready(info.clone());
+    assert_eq!(state.share_info().unwrap().code, info.code);
+    state.apply_share_status(ShareStatus {
+        peers: 1,
+        uploaded: 99,
+        state: "3".into(),
+    });
+    assert_eq!(state.share_status().unwrap().uploaded, 99);
+    assert_eq!(state.request_stop_share(), Some(GuiCommand::StopShare));
+    assert_eq!(state.screen(), GuiScreen::Main);
+    assert!(state.share_info().is_none());
+
+    // Scan errors and empty folders fail loudly.
+    let mut failing = GuiState::new();
+    failing.select(2);
+    failing.activate();
+    failing.set_share_folder_text("/missing");
+    failing.request_share_list();
+    failing.apply_share_list(Err("I/O error: missing".into()));
+    assert_eq!(failing.screen(), GuiScreen::Error);
+    assert!(failing.error_text().unwrap().contains("missing"));
+    let mut empty = GuiState::new();
+    empty.select(2);
+    empty.activate();
+    empty.set_share_folder_text("/empty");
+    empty.request_share_list();
+    empty.apply_share_list(Ok(vec![]));
+    assert_eq!(empty.screen(), GuiScreen::Error);
+}
+
+#[test]
+fn share_code_source_mode_feeds_the_plan_request() {
+    let mut state = GuiState::new();
+    state.select(
+        MenuItem::ALL
+            .iter()
+            .position(|&item| item == MenuItem::Update)
+            .unwrap(),
+    );
+    state.activate();
+    state.set_source_mode(SourceMode::ShareCode);
+    state.set_source_text("gameup://share/1/abc");
+    state.set_target_text("/tmp/target");
+    state.open_options();
+    let Some(GuiCommand::Plan(req)) = state.request_plan() else {
+        panic!("share-code planning must return a Plan command");
+    };
+    assert_eq!(req.source_mode, SourceMode::ShareCode);
+    assert_eq!(req.source, "gameup://share/1/abc");
+    // Share-code sources use torrent work data for the completion prompt.
+    assert_eq!(state.screen(), GuiScreen::Working);
+}

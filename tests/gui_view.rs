@@ -281,8 +281,8 @@ fn keyboard_tab_focus_activates_buttons_and_checkboxes() {
     assert_eq!(harness.state().screen(), GuiScreen::Setup);
 
     // Tab through the focusable widgets to "Next: Options".
-    // (two source-type tabs, three text edits, Back, Next)
-    for _ in 0..7 {
+    // (three source-type tabs, three text edits, Back, Next)
+    for _ in 0..8 {
         harness.tab();
     }
     harness.key(Key::Space);
@@ -528,8 +528,9 @@ fn keyboard_tab_and_space_fill_the_setup_form() {
     let mut harness = Harness::new(state);
     assert_eq!(harness.state().screen(), GuiScreen::Setup);
 
-    // Focus order: Local archive, Torrent, source edit, target edit,
-    // prefix edit, Back, Next: Options.
+    // Focus order: Local archive, Torrent, Share code, source edit, target
+    // edit, prefix edit, Back, Next: Options.
+    harness.tab();
     harness.tab();
     harness.tab();
     harness.tab();
@@ -655,4 +656,81 @@ fn setup_form_accepts_install_flow_and_shows_mode_dependent_fields() {
             .iter()
             .any(|(label, _)| label.contains("Extra peer addresses"))
     );
+}
+
+#[test]
+fn share_pages_render_folder_tree_code_fingerprint_and_copy_controls() {
+    use gameup::share::{ShareEntry, ShareInfo};
+
+    let mut state = GuiState::new();
+    state.select(
+        MenuItem::ALL
+            .iter()
+            .position(|&item| item == MenuItem::Share)
+            .unwrap(),
+    );
+    state.activate();
+    let mut harness = Harness::new(state);
+    assert_eq!(harness.state().screen(), GuiScreen::Share);
+    harness.find_text("Share folder");
+    harness.find_text("List files");
+
+    harness.state_mut().set_share_folder_text("/tmp/pack");
+    harness.state_mut().apply_share_list(Ok(vec![
+        ShareEntry {
+            path: "a.txt".into(),
+            is_dir: false,
+            size: 5,
+        },
+        ShareEntry {
+            path: "sub".into(),
+            is_dir: true,
+            size: 0,
+        },
+    ]));
+    harness.frame(vec![]);
+    assert_eq!(harness.state().screen(), GuiScreen::ShareTree);
+    harness.find_text("Select files to share");
+    harness.find_text("Start sharing");
+    harness.click_label("file a.txt (5 B)");
+    assert!(harness.state().is_share_excluded("a.txt"));
+
+    let _ = harness.state_mut().request_share();
+    let info = ShareInfo {
+        name: "pack".into(),
+        code: "gameup://share/1/one-line-code".into(),
+        info_hash: "0123456789abcdef0123456789abcdef01234567".into(),
+        sha256: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".into(),
+        peer: "127.0.0.1:6881".into(),
+        files: 2,
+        total_size: 5,
+        piece_length: 16384,
+        num_pieces: 1,
+    };
+    harness.state_mut().apply_share_ready(info);
+    harness
+        .state_mut()
+        .apply_share_status(gameup::flow::ShareStatus {
+            peers: 2,
+            uploaded: 1234,
+            state: "3".into(),
+        });
+    harness.frame(vec![]);
+    assert_eq!(harness.state().screen(), GuiScreen::ShareStatus);
+    harness.find_text("gameup://share/1/one-line-code");
+    harness.find_text("SHA-256 fingerprint");
+    harness.find_text("2 peer(s) connected");
+    harness.find_text("Stop sharing");
+    harness.click_label("Stop sharing");
+    assert_eq!(harness.state().screen(), GuiScreen::Main);
+
+    // Setup source selector offers the share-code mode and label.
+    let mut setup = GuiState::new();
+    setup.select(0);
+    setup.activate();
+    setup.set_source_mode(SourceMode::ShareCode);
+    let harness = Harness::new(setup);
+    assert_eq!(harness.state().screen(), GuiScreen::Setup);
+    harness.find_text("Share code");
+    harness.find_text("Copyable share code");
 }

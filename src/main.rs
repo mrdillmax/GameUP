@@ -2,10 +2,14 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use gameup::diff::ChangeReason;
 use gameup::disk;
+use gameup::flow::{self, ShareRequest, ShareSessionEvent};
 use gameup::format::{human, human_signed};
 use gameup::lifecycle::{DeferredCleanup, TemporaryGuard, deferred_cleanup_registry_path};
 use gameup::reinstall::{self, ArchiveFormat, ReinstallOptions};
 use gameup::settings::AppSettings;
+use gameup::share::{
+    self, ShareCode, ShareEvent, ShareInfo, ShareOptions, ShareProgress, ShareUpdateReport,
+};
 use gameup::torrent::{self, Seeder, TorrentConfig, TorrentReader, TorrentSourceSpec};
 use gameup::updater::{self, PlanSummary, Progress, SelectiveOptions, UpdateEvent, UpdateReport};
 use std::collections::BTreeSet;
@@ -39,6 +43,8 @@ enum Command {
     CreateTorrent(CreateTorrentArgs),
     /// Seed an archive to peers (long-running; Ctrl+C to stop)
     Seed(SeedArgs),
+    /// Share a folder with another person (prints a copyable share code)
+    Share(ShareArgs),
     /// Clean temporary work data deferred by a previous operation
     Cleanup,
 }
@@ -56,6 +62,11 @@ struct TargetArgs {
     /// Torrent file (.torrent) or magnet URI
     #[arg(long, value_name = "FILE|MAGNET", conflicts_with = "archive")]
     torrent: Option<String>,
+
+    /// Copyable share code from a GameUP folder share
+    /// (`gameup://share/1/...`)
+    #[arg(long = "share-code", value_name = "CODE", conflicts_with_all = ["archive", "torrent"])]
+    share_code: Option<String>,
 
     /// Only use archive entries under this prefix and strip it when mapping to
     /// local paths (e.g. "Crime Simulator/")
@@ -155,6 +166,46 @@ struct CreateTorrentArgs {
 }
 
 #[derive(Args)]
+struct ShareArgs {
+    /// Folder to share directly (no temporary archive copy is made)
+    folder: PathBuf,
+
+    /// Exclude a file or folder relative to the shared folder (repeatable;
+    /// excluding a folder omits its whole subtree)
+    #[arg(long = "exclude", value_name = "PATH")]
+    exclude: Vec<PathBuf>,
+
+    /// Torrent piece size in KiB (0 = choose automatically)
+    #[arg(long, default_value_t = 0)]
+    piece_size_kib: u32,
+
+    /// TCP port to listen on for incoming peers
+    #[arg(short, long, default_value_t = 6881)]
+    port: u16,
+
+    /// Enable DHT (public internet peers; optional)
+    #[arg(long)]
+    dht: bool,
+
+    /// Enable local peer discovery
+    #[arg(long)]
+    lsd: bool,
+
+    /// IP address written into the share code (default: auto-detected local
+    /// IPv4; use your ZeroTier/LAN address for a VPN share)
+    #[arg(long, value_name = "IP")]
+    peer_ip: Option<String>,
+
+    /// Build the torrent and print the share code/fingerprint without seeding
+    #[arg(long)]
+    no_seed: bool,
+
+    /// Also save the generated .torrent to this path
+    #[arg(long, value_name = "FILE")]
+    output: Option<PathBuf>,
+}
+
+#[derive(Args)]
 struct SeedArgs {
     /// Single-file archive to seed
     archive: PathBuf,
@@ -187,6 +238,7 @@ fn main() -> Result<()> {
         Some(Command::Install(args)) => cmd_install(args)?,
         Some(Command::CreateTorrent(args)) => cmd_create_torrent(args)?,
         Some(Command::Seed(args)) => cmd_seed(args)?,
+        Some(Command::Share(args)) => cmd_share(args)?,
         Some(Command::Cleanup) => cmd_cleanup()?,
     }
     Ok(())
@@ -229,6 +281,31 @@ fn reinstall_options(target: &TargetArgs) -> ReinstallOptions {
         use_manifest: target.manifest,
         disk: disk_budget_options(target),
     }
+}
+
+fn require_source(target: &TargetArgs) -> Result<()> {
+    if target.archive.is_none() && target.torrent.is_none() && target.share_code.is_none() {
+        bail!(
+            "a source is required: --archive <PATH>, --torrent <FILE|MAGNET>, or --share-code <CODE>"
+        );
+    }
+    Ok(())
+}
+
+fn share_options(target: &TargetArgs) -> ShareOptions {
+    ShareOptions {
+        deletion: gameup::diff::DeletionOptions {
+            keep_files: target.keep_files.iter().cloned().collect::<BTreeSet<_>>(),
+            confirm_delete: target.confirm_delete,
+        },
+        delete_orphans: true,
+        use_manifest: target.manifest,
+        disk: disk_budget_options(target),
+    }
+}
+
+fn share_progress() -> ShareProgress {
+    ShareProgress::new(print_share_event)
 }
 
 fn resolve_torrent_spec(target: &TargetArgs) -> Result<TorrentSourceSpec> {
@@ -362,8 +439,20 @@ fn torrent_config(target: &TargetArgs, work: &WorkDir) -> Result<TorrentConfig> 
 }
 
 fn cmd_plan(target: TargetArgs) -> Result<()> {
-    if target.archive.is_none() && target.torrent.is_none() {
-        bail!("either --archive <PATH> or --torrent <FILE|MAGNET> is required");
+    require_source(&target)?;
+    if let Some(code_text) = &target.share_code {
+        let code = ShareCode::decode(code_text)?;
+        let work = WorkDir::create(&target)?;
+        let config = torrent_config(&target, &work)?;
+        let progress = share_progress();
+        share::plan_share_update(
+            &code,
+            config,
+            &target.target_dir,
+            &share_options(&target),
+            &progress,
+        )?;
+        return Ok(());
     }
     let progress = make_progress(true);
     if let Some(archive) = &target.archive {
@@ -438,13 +527,34 @@ fn cmd_plan(target: TargetArgs) -> Result<()> {
     Ok(())
 }
 
+fn receive_share_code(target: &TargetArgs) -> Result<()> {
+    let code_text = target
+        .share_code
+        .as_deref()
+        .context("share-code source is missing")?;
+    let code = ShareCode::decode(code_text)?;
+    let mut work = WorkDir::create(target)?;
+    let config = torrent_config(target, &work)?;
+    let progress = share_progress();
+    share::receive_share_update(
+        &code,
+        config,
+        &target.target_dir,
+        &share_options(target),
+        &progress,
+    )?;
+    work.finish()
+}
+
 fn cmd_update(args: UpdateArgs) -> Result<()> {
     let target = args.target;
-    if target.archive.is_none() && target.torrent.is_none() {
-        bail!("either --archive <PATH> or --torrent <FILE|MAGNET> is required");
-    }
+    require_source(&target)?;
     if args.dry_run {
         return cmd_plan(target);
+    }
+    if target.share_code.is_some() {
+        receive_share_code(&target)?;
+        return Ok(());
     }
     let progress = make_progress(true);
 
@@ -495,9 +605,7 @@ fn cmd_update(args: UpdateArgs) -> Result<()> {
 
 fn cmd_install(args: InstallArgs) -> Result<()> {
     let target = args.target;
-    if target.archive.is_none() && target.torrent.is_none() {
-        bail!("either --archive <PATH> or --torrent <FILE|MAGNET> is required");
-    }
+    require_source(&target)?;
     match std::fs::metadata(&target.target_dir) {
         Ok(meta) if meta.is_dir() => {
             let non_empty = std::fs::read_dir(&target.target_dir)
@@ -520,6 +628,10 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
             return Err(e)
                 .with_context(|| format!("cannot inspect '{}'", target.target_dir.display()));
         }
+    }
+    if target.share_code.is_some() {
+        receive_share_code(&target)?;
+        return Ok(());
     }
     let progress = make_progress(true);
     if let Some(archive) = &target.archive {
@@ -655,6 +767,183 @@ fn cmd_seed(args: SeedArgs) -> Result<()> {
             last_peers = Some(st.num_peers);
         }
         std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn cmd_share(args: ShareArgs) -> Result<()> {
+    let req = ShareRequest {
+        folder: args.folder,
+        excluded: args.exclude.into_iter().collect(),
+        piece_size: args.piece_size_kib.saturating_mul(1024),
+        port: args.port,
+        dht: args.dht,
+        lsd: args.lsd,
+        peer_ip: args.peer_ip,
+    };
+    let prepared = flow::prepare_share(&req)?;
+    if let Some(out) = &args.output {
+        std::fs::write(out, &prepared.build.torrent)
+            .with_context(|| format!("cannot write '{}'", out.display()))?;
+        println!("Saved torrent: {}", out.display());
+    }
+    print_share_info(&prepared.info);
+    if args.no_seed {
+        println!("Not seeding (--no-seed).");
+        return Ok(());
+    }
+    println!("Press Ctrl+C to stop.");
+    let stopping = std::sync::atomic::AtomicBool::new(false);
+    flow::run_share(&prepared, &req, &stopping, |event| match event {
+        ShareSessionEvent::Ready(_) => {}
+        ShareSessionEvent::Status(status) => {
+            println!(
+                "Peers connected: {} | uploaded {} | state {}",
+                status.peers,
+                human(status.uploaded),
+                status.state
+            );
+        }
+    })?;
+    Ok(())
+}
+fn print_share_info(info: &ShareInfo) {
+    println!("Share name: {}", info.name);
+    println!("Share code: {}", info.code);
+    println!("Info-hash: {}", info.info_hash);
+    println!("Peer address: {}", info.peer);
+    println!("SHA-256 fingerprint: {}", info.sha256);
+    println!(
+        "Content: {} file(s), {} ({} pieces x {})",
+        info.files,
+        human(info.total_size),
+        info.num_pieces,
+        human(info.piece_length)
+    );
+}
+
+fn print_share_event(event: &ShareEvent) {
+    match event {
+        ShareEvent::Metadata {
+            name,
+            info_hash,
+            sha256,
+            files,
+            total_size,
+            piece_length,
+            num_pieces,
+        } => {
+            println!("Share: {name}");
+            println!("Info-hash: {info_hash}");
+            println!("SHA-256 fingerprint: {sha256}");
+            println!(
+                "Content: {files} file(s), {} ({} pieces x {})",
+                human(*total_size),
+                num_pieces,
+                human(*piece_length)
+            );
+        }
+        ShareEvent::Plan(plan) => print_share_plan(plan),
+        ShareEvent::DeletionWarning { files } => {
+            println!(
+                "Warning: {} local file(s) absent from the share will be deleted unless kept:",
+                files.len()
+            );
+            for path in files {
+                println!("  ! {}", path.display());
+            }
+        }
+        ShareEvent::FileStarted {
+            index,
+            total,
+            path,
+            size,
+        } => println!(
+            "  [{}/{}] writing {} ({})",
+            index + 1,
+            total,
+            path.display(),
+            human(*size)
+        ),
+        ShareEvent::FileFinished {
+            index, total, path, ..
+        } => {
+            println!("  [{}/{}] ok {}", index + 1, total, path.display())
+        }
+        ShareEvent::FileDeleted { path } => println!("  deleted {}", path.display()),
+        ShareEvent::FileKept { path } => println!("  kept {}", path.display()),
+        ShareEvent::Complete(report) => print_share_report(report),
+    }
+}
+
+fn print_share_plan(plan: &share::SharePlan) {
+    let deleted = plan.delete_list.files.len();
+    println!(
+        "Plan: {} file(s) to write, {} deleted, {} unchanged (share: {} file(s), {})",
+        plan.changed.len(),
+        deleted,
+        plan.unchanged_count,
+        plan.meta.files.len(),
+        human(plan.meta.total_size)
+    );
+    for change in &plan.changed {
+        let tag = match change.reason {
+            share::ShareChangeReason::Missing => "NEW",
+            _ => "MODIFIED",
+        };
+        println!(
+            "  {tag:<9} {} ({})",
+            change.path.display(),
+            human(change.size)
+        );
+    }
+    for path in &plan.delete_list.files {
+        println!("  {:<9} {}", "DELETED", path.display());
+    }
+    if !plan.pieces_needed.is_empty() || plan.pieces_reused > 0 {
+        println!(
+            "Selective transfer: {} piece(s) to download ({}), {} local piece(s) reused.",
+            plan.pieces_needed.len(),
+            human(plan.bytes_to_download),
+            plan.pieces_reused
+        );
+    }
+    let acct = plan.disk_accounting;
+    println!(
+        "Disk impact: net permanent change {}; temporary peak {} (low-space non-atomic peak {}).",
+        human_signed(acct.net_change_bytes),
+        human(acct.temporary_peak_bytes),
+        human(acct.low_space_peak_bytes),
+    );
+    if let (Some(free), Some(total)) = (plan.free_disk_bytes, plan.disk_total_bytes) {
+        let needed = plan.required_disk_bytes;
+        let status = if free >= needed {
+            format!("enough, {} would remain free", human(free - needed))
+        } else {
+            format!("NOT ENOUGH, short by {}", human(needed - free))
+        };
+        println!(
+            "Disk space: {} free of {} on target filesystem; needs {} peak for this plan ({status}).",
+            human(free),
+            human(total),
+            human(needed)
+        );
+    }
+}
+
+fn print_share_report(report: &ShareUpdateReport) {
+    println!(
+        "Done: {} file(s) written ({}), {} deleted, {} skipped; {} piece(s) downloaded ({} on the wire), payload downloaded {}; {} local piece(s) reused.",
+        report.files_written,
+        human(report.bytes_written),
+        report.files_deleted,
+        report.files_skipped,
+        report.pieces_downloaded,
+        human(report.piece_bytes_downloaded),
+        human(report.payload_download.max(0) as u64),
+        report.plan.pieces_reused
+    );
+    if !report.files_kept.is_empty() {
+        println!("Kept {} file(s).", report.files_kept.len());
     }
 }
 

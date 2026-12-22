@@ -510,8 +510,19 @@ impl Seeder {
         listen_port: u16,
         enable_dht: bool,
     ) -> Result<Self, TorrentError> {
+        Self::start_in_with(torrent_bytes, save_dir, listen_port, enable_dht, false)
+    }
+
+    /// Like [`Seeder::start_in`] with explicit local peer discovery.
+    pub fn start_in_with(
+        torrent_bytes: Vec<u8>,
+        save_dir: &Path,
+        listen_port: u16,
+        enable_dht: bool,
+        enable_lsd: bool,
+    ) -> Result<Self, TorrentError> {
         let save_dir = save_dir.to_path_buf();
-        let mut session = LtSession::new(listen_port, enable_dht, false, false)
+        let mut session = LtSession::new(listen_port, enable_dht, enable_lsd, false)
             .map_err(|e| TorrentError::Backend(e.to_string()))?;
         session
             .add_torrent_bytes(&torrent_bytes, &save_dir, true, &[])

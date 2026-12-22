@@ -9,9 +9,12 @@
 //! never raises errors itself, the front-end flattens core errors with
 //! `ToString` before handing them over, and the model only shows them.
 
-pub use crate::flow::{Action, PlanOutcome, RunOutcome, RunRequest, SourceMode, TargetState};
+pub use crate::flow::{
+    Action, PlanOutcome, RunOutcome, RunRequest, ShareRequest, ShareStatus, SourceMode, TargetState,
+};
 use crate::lifecycle::CleanupReport;
 pub use crate::progress::{ResultView, WorkPhase, WorkingState};
+use crate::share::{ShareEntry, ShareInfo};
 use crate::updater::UpdateEvent;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
@@ -43,6 +46,12 @@ pub enum Screen {
     Cleanup,
     /// Keybinding help.
     Help,
+    /// Folder share: folder path input.
+    ShareFolder,
+    /// Folder share: exclusion tree (everything selected by default).
+    ShareTree,
+    /// Folder share: live share code, fingerprint, and seeding status.
+    ShareStatus,
     /// Error message.
     Error,
 }
@@ -71,12 +80,23 @@ pub enum OptionRow {
     Peers,
 }
 
-/// Rows shown in archive mode (the first four).
+/// Rows shown in archive mode.
 const OPTION_ROWS_ARCHIVE: [OptionRow; 4] = [
     OptionRow::ForceReinstall,
     OptionRow::Manifest,
     OptionRow::DeleteOrphans,
     OptionRow::LowSpace,
+];
+
+/// Rows shown in share-code mode (folder shares have no prefix/reinstall,
+/// but still accept DHT/LSD/extra peers for VPN or internet shares).
+const OPTION_ROWS_SHARE: [OptionRow; 6] = [
+    OptionRow::Manifest,
+    OptionRow::DeleteOrphans,
+    OptionRow::LowSpace,
+    OptionRow::Dht,
+    OptionRow::Lsd,
+    OptionRow::Peers,
 ];
 
 /// Rows shown in torrent mode (everything, including DHT/LSD/peers).
@@ -144,6 +164,14 @@ pub enum Command {
     CleanWorkNow,
     /// Keep the temporary work data of the finished run for later cleanup.
     DeferWork,
+    /// Scan a folder for the share exclusion tree.
+    ListShare(PathBuf),
+    /// Start seeding the chosen folder share.
+    Share(ShareRequest),
+    /// Stop seeding and release the share session.
+    StopShare,
+    /// Copy the one-line share code to the terminal clipboard (OSC 52).
+    CopyShareCode(String),
 }
 
 /// Sections of the plan screen list.
@@ -165,7 +193,7 @@ pub struct PlanView {
 }
 
 /// Main-menu entries, in order.
-pub const MENU_ITEMS: [&str; 5] = ["Update", "Install", "Cleanup", "Help", "Quit"];
+pub const MENU_ITEMS: [&str; 6] = ["Update", "Install", "Share", "Cleanup", "Help", "Quit"];
 
 /// Help-screen content: the single source of truth for the documented keys,
 /// mouse controls, and confirmations (SPEC C6 requires them documented).
@@ -176,8 +204,9 @@ pub const HELP_LINES: &[&str] = &[
     "  Esc              back one step; closes dialogs; ignored during a run",
     "  q                quit from the menu; back from Help/Cleanup",
     "  Up/Down or j/k   move the selection (j/k: menu/options only)",
-    "  Tab              source mode (Archive/Torrent); plan section",
-    "  Space            toggle checkboxes; keep a deletion row",
+    "  Tab              source mode (Archive/Torrent/Share code); plan section",
+    "  Space            toggle checkboxes; keep a deletion row; exclude a share entry",
+    "  c                copy the one-line share code (Share status screen)",
     "  PageUp/PageDown  scroll lists (mouse-wheel equivalent)",
     "  Left/Right/Home/End  move the text cursor",
     "  Backspace/Delete edit the text at the cursor",
@@ -206,12 +235,14 @@ const DEFAULT_SIZE: Rect = Rect::new(0, 0, 80, 24);
 pub struct Regions {
     /// One row per main-menu item.
     pub menu: Vec<Rect>,
-    /// Source-mode tabs: `[Archive, Torrent]`.
-    pub source_tabs: [Rect; 2],
+    /// Source-mode tabs: `[Archive, Torrent, Share code]`.
+    pub source_tabs: [Rect; 3],
     /// The text input of the active form screen.
     pub input: Rect,
     /// One row per options row.
     pub option_rows: Vec<Rect>,
+    /// One row per share-tree entry.
+    pub share_rows: Vec<Rect>,
     /// Changes list on the plan screen.
     pub plan_changes: Rect,
     /// Deletions list on the plan screen.
@@ -253,6 +284,14 @@ pub struct Model {
     size: Rect,
     /// Scroll offset of the help screen.
     help_scroll: usize,
+    /// Sender folder-share flow state.
+    share_folder: TextInput,
+    share_entries: Vec<ShareEntry>,
+    share_excluded: BTreeSet<PathBuf>,
+    share_selection: usize,
+    share_scroll: usize,
+    share_info: Option<ShareInfo>,
+    share_status: Option<ShareStatus>,
 }
 
 impl Default for Model {
@@ -289,6 +328,13 @@ impl Model {
             completion_prompt: false,
             size: DEFAULT_SIZE,
             help_scroll: 0,
+            share_folder: TextInput::new(),
+            share_entries: Vec::new(),
+            share_excluded: BTreeSet::new(),
+            share_selection: 0,
+            share_scroll: 0,
+            share_info: None,
+            share_status: None,
         }
     }
 
@@ -296,6 +342,18 @@ impl Model {
     /// hit-testing derives from it.
     pub fn set_size(&mut self, width: u16, height: u16) {
         self.size = Rect::new(0, 0, width, height);
+    }
+
+    /// Number of share-tree rows that fit on screen given the current size.
+    fn share_visible_rows(&self) -> usize {
+        self.size.height.saturating_sub(6) as usize
+    }
+
+    /// Largest valid scroll offset for the share exclusion tree.
+    fn max_share_scroll(&self) -> usize {
+        self.share_entries
+            .len()
+            .saturating_sub(self.share_visible_rows())
     }
 
     /// Mouse hit-test regions for the current screen and terminal size.
@@ -311,9 +369,16 @@ impl Model {
             menu: (0..MENU_ITEMS.len())
                 .map(|i| Rect::new(2, 3 + i as u16, body_w, 1))
                 .collect(),
-            source_tabs: [Rect::new(2, 1, 16, 1), Rect::new(19, 1, 16, 1)],
+            source_tabs: [
+                Rect::new(2, 1, 12, 1),
+                Rect::new(15, 1, 12, 1),
+                Rect::new(28, 1, 12, 1),
+            ],
             input: Rect::new(2, 3, body_w, 1),
             option_rows: (0..self.option_rows().len() as u16)
+                .map(|i| Rect::new(2, 3 + i, body_w, 1))
+                .collect(),
+            share_rows: (0..self.share_visible_rows().min(self.share_entries.len()) as u16)
                 .map(|i| Rect::new(2, 3 + i, body_w, 1))
                 .collect(),
             plan_changes: Rect::new(2, 3, body_w, half),
@@ -337,6 +402,7 @@ impl Model {
             Screen::Source => self.source.cursor,
             Screen::Target => self.target.cursor,
             Screen::Prefix => self.prefix.cursor,
+            Screen::ShareFolder => self.share_folder.cursor,
             Screen::Options => {
                 let rows = self.option_rows();
                 let on_peers = rows.last() == Some(&OptionRow::Peers)
@@ -373,6 +439,40 @@ impl Model {
 
     pub fn prefix_text(&self) -> String {
         self.prefix.text()
+    }
+
+    pub fn share_folder_text(&self) -> String {
+        self.share_folder.text()
+    }
+
+    pub fn share_entries(&self) -> &[ShareEntry] {
+        &self.share_entries
+    }
+
+    /// Entries the user unchecked (excluded from the share).
+    pub fn share_excluded(&self) -> &BTreeSet<PathBuf> {
+        &self.share_excluded
+    }
+
+    pub fn share_selection(&self) -> usize {
+        self.share_selection
+    }
+
+    pub fn share_scroll(&self) -> usize {
+        self.share_scroll
+    }
+
+    pub fn share_info(&self) -> Option<&ShareInfo> {
+        self.share_info.as_ref()
+    }
+
+    pub fn share_status(&self) -> Option<&ShareStatus> {
+        self.share_status.as_ref()
+    }
+
+    /// Entry path under the tree cursor, if any.
+    pub fn share_selected_entry(&self) -> Option<&ShareEntry> {
+        self.share_entries.get(self.share_selection)
     }
 
     /// Transient status hint (e.g. rejected empty input).
@@ -455,6 +555,9 @@ impl Model {
             Screen::Working => self.working_key(key),
             Screen::Plan => self.plan_key(key),
             Screen::Cleanup => self.cleanup_key(key),
+            Screen::ShareFolder => self.share_folder_key(key),
+            Screen::ShareTree => self.share_tree_key(key),
+            Screen::ShareStatus => self.share_status_key(key),
             Screen::Result
                 if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) =>
             {
@@ -568,8 +671,7 @@ impl Model {
         let Some(path) = self
             .plan
             .as_ref()
-            .and_then(|view| view.outcome.plan())
-            .and_then(|plan| plan.delete_files.get(row))
+            .and_then(|view| view.outcome.delete_files().get(row))
         else {
             return;
         };
@@ -592,9 +694,9 @@ impl Model {
     fn pending_deletions(&self) -> usize {
         self.plan
             .as_ref()
-            .and_then(|view| view.outcome.plan())
-            .map(|plan| {
-                plan.delete_files
+            .map(|view| {
+                view.outcome
+                    .delete_files()
                     .iter()
                     .filter(|file| !self.keep.contains(*file))
                     .count()
@@ -786,6 +888,10 @@ impl Model {
                 self.result = Some(crate::progress::reinstall_result_view(&report));
                 self.screen = Screen::Result;
             }
+            Ok(RunOutcome::Share(report)) => {
+                self.result = Some(crate::progress::share_result_view(&report));
+                self.screen = Screen::Result;
+            }
             Err(message) => self.fail(message),
         }
     }
@@ -830,6 +936,8 @@ impl Model {
                         self.source_mode = SourceMode::Archive;
                     } else if regions.source_tabs[1].contains(at) {
                         self.source_mode = SourceMode::Torrent;
+                    } else if regions.source_tabs[2].contains(at) {
+                        self.source_mode = SourceMode::ShareCode;
                     } else if regions.input.contains(at) {
                         click_cursor(&mut self.source, &regions.input, mouse.column);
                     } else if regions.primary.contains(at) {
@@ -880,6 +988,51 @@ impl Model {
                     } else if regions.secondary.contains(at) {
                         return self.options_key(esc_key());
                     }
+                }
+                None
+            }
+            Screen::ShareFolder => {
+                if clicked {
+                    if regions.input.contains(at) {
+                        click_cursor(&mut self.share_folder, &regions.input, mouse.column);
+                    } else if regions.primary.contains(at) {
+                        return self.share_folder_key(enter_key());
+                    } else if regions.secondary.contains(at) {
+                        return self.share_folder_key(esc_key());
+                    }
+                }
+                None
+            }
+            Screen::ShareTree => match mouse.kind {
+                MouseEventKind::ScrollDown => {
+                    self.share_scroll = (self.share_scroll + 1).min(self.max_share_scroll());
+                    None
+                }
+                MouseEventKind::ScrollUp => {
+                    self.share_scroll = self.share_scroll.saturating_sub(1);
+                    None
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some(row) = regions.share_rows.iter().position(|r| r.contains(at)) {
+                        let index = self.share_scroll + row;
+                        if index < self.share_entries.len() {
+                            self.share_selection = index;
+                            self.toggle_share_entry(index);
+                        }
+                        None
+                    } else if regions.primary.contains(at) {
+                        self.share_tree_key(enter_key())
+                    } else if regions.secondary.contains(at) {
+                        self.share_tree_key(esc_key())
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            },
+            Screen::ShareStatus => {
+                if clicked && regions.secondary.contains(at) {
+                    return self.share_status_key(esc_key());
                 }
                 None
             }
@@ -1010,6 +1163,163 @@ impl Model {
         (scroll + row.saturating_sub(rect.y + 1) as usize).min(count.saturating_sub(1))
     }
 
+    /// Enter/Esc on the share folder form; shared by keys and button clicks.
+    fn share_folder_key(&mut self, key: KeyEvent) -> Option<Command> {
+        match key.code {
+            KeyCode::Esc => {
+                self.screen = Screen::Main;
+                self.status = None;
+                None
+            }
+            KeyCode::Enter => {
+                let folder = self.share_folder.text();
+                if folder.trim().is_empty() {
+                    self.status = Some("Folder path is required".into());
+                    return None;
+                }
+                self.status = Some("Listing folder...".into());
+                Some(Command::ListShare(PathBuf::from(folder.trim())))
+            }
+            _ => {
+                self.status = None;
+                apply_text_key(&mut self.share_folder, key);
+                None
+            }
+        }
+    }
+
+    fn share_tree_key(&mut self, key: KeyEvent) -> Option<Command> {
+        let len = self.share_entries.len();
+        match key.code {
+            KeyCode::Esc => {
+                self.screen = Screen::ShareFolder;
+                self.status = None;
+                None
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.share_selection = self.share_selection.saturating_sub(1);
+                self.scroll_share_to_selection();
+                None
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if len > 0 {
+                    self.share_selection = (self.share_selection + 1).min(len - 1);
+                }
+                self.scroll_share_to_selection();
+                None
+            }
+            KeyCode::Char(' ') => {
+                let row = self.share_selection;
+                self.toggle_share_entry(row);
+                None
+            }
+            KeyCode::PageDown => {
+                self.share_scroll = (self.share_scroll + 1).min(self.max_share_scroll());
+                None
+            }
+            KeyCode::PageUp => {
+                self.share_scroll = self.share_scroll.saturating_sub(1);
+                None
+            }
+            KeyCode::Enter => {
+                if len == 0 {
+                    self.status = Some("Folder has no files to share".into());
+                    return None;
+                }
+                let req = ShareRequest {
+                    folder: PathBuf::from(self.share_folder.text().trim()),
+                    excluded: self.share_excluded.clone(),
+                    ..ShareRequest::default()
+                };
+                self.share_info = None;
+                self.share_status = None;
+                self.screen = Screen::ShareStatus;
+                self.status = Some("Preparing share...".into());
+                Some(Command::Share(req))
+            }
+            _ => None,
+        }
+    }
+
+    /// Keep the selected share-tree entry inside the visible rows.
+    fn scroll_share_to_selection(&mut self) {
+        let visible = self.share_visible_rows();
+        if visible == 0 {
+            return;
+        }
+        if self.share_selection < self.share_scroll {
+            self.share_scroll = self.share_selection;
+        } else if self.share_selection >= self.share_scroll + visible {
+            self.share_scroll = self.share_selection + 1 - visible;
+        }
+        self.share_scroll = self.share_scroll.min(self.max_share_scroll());
+    }
+
+    /// Toggle one share-tree entry; excluding a directory excludes its whole
+    /// subtree because the torrent walk skips excluded directories.
+    fn toggle_share_entry(&mut self, row: usize) {
+        let Some(entry) = self.share_entries.get(row) else {
+            return;
+        };
+        let path = PathBuf::from(&entry.path);
+        if !self.share_excluded.remove(&path) {
+            self.share_excluded.insert(path);
+        }
+    }
+
+    fn share_status_key(&mut self, key: KeyEvent) -> Option<Command> {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.status = None;
+                self.screen = Screen::Main;
+                Some(Command::StopShare)
+            }
+            KeyCode::Char('c') => {
+                if let Some(info) = &self.share_info {
+                    self.status = Some("Share code copied (OSC 52).".into());
+                    Some(Command::CopyShareCode(info.code.clone()))
+                } else {
+                    self.status = Some("Share is not ready yet".into());
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Feed the folder scan for the share exclusion tree.
+    pub fn apply_share_entries(&mut self, result: Result<Vec<ShareEntry>, String>) {
+        match result {
+            Ok(entries) => {
+                if entries.is_empty() {
+                    self.fail("Folder has no files to share".into());
+                    return;
+                }
+                self.share_entries = entries;
+                self.share_excluded.clear();
+                self.share_selection = 0;
+                self.share_scroll = 0;
+                self.status = None;
+                self.screen = Screen::ShareTree;
+            }
+            Err(message) => self.fail(message),
+        }
+    }
+
+    /// Feed the ready share identity (code/fingerprint) from the share worker.
+    pub fn apply_share_ready(&mut self, info: ShareInfo) {
+        self.share_info = Some(info);
+        self.share_status = Some(ShareStatus::default());
+        if self.screen == Screen::ShareStatus {
+            self.status = Some("Seeding. Press c to copy the share code, Esc to stop.".into());
+        }
+    }
+
+    /// Feed one periodic seeding status update.
+    pub fn apply_share_status(&mut self, status: ShareStatus) {
+        self.share_status = Some(status);
+    }
+
     fn source_key(&mut self, key: KeyEvent) -> Option<Command> {
         match key.code {
             KeyCode::Esc => {
@@ -1020,7 +1330,8 @@ impl Model {
             KeyCode::Tab => {
                 self.source_mode = match self.source_mode {
                     SourceMode::Archive => SourceMode::Torrent,
-                    SourceMode::Torrent => SourceMode::Archive,
+                    SourceMode::Torrent => SourceMode::ShareCode,
+                    SourceMode::ShareCode => SourceMode::Archive,
                 };
                 None
             }
@@ -1087,10 +1398,10 @@ impl Model {
 
     /// Option rows visible for the current source mode, in display order.
     pub fn option_rows(&self) -> &[OptionRow] {
-        if self.source_mode == SourceMode::Torrent {
-            &OPTION_ROWS_TORRENT
-        } else {
-            &OPTION_ROWS_ARCHIVE
+        match self.source_mode {
+            SourceMode::Archive => &OPTION_ROWS_ARCHIVE,
+            SourceMode::Torrent => &OPTION_ROWS_TORRENT,
+            SourceMode::ShareCode => &OPTION_ROWS_SHARE,
         }
     }
 
@@ -1155,10 +1466,20 @@ impl Model {
                     self.confirm = Some(Confirm::LowSpaceRisk);
                 }
             }
-            OptionRow::Dht if self.source_mode == SourceMode::Torrent => {
+            OptionRow::Dht
+                if matches!(
+                    self.source_mode,
+                    SourceMode::Torrent | SourceMode::ShareCode
+                ) =>
+            {
                 self.options.dht = !self.options.dht
             }
-            OptionRow::Lsd if self.source_mode == SourceMode::Torrent => {
+            OptionRow::Lsd
+                if matches!(
+                    self.source_mode,
+                    SourceMode::Torrent | SourceMode::ShareCode
+                ) =>
+            {
                 self.options.lsd = !self.options.lsd
             }
             OptionRow::Dht | OptionRow::Lsd | OptionRow::Peers => {}
@@ -1166,7 +1487,10 @@ impl Model {
     }
 
     fn start_plan_or_check(&mut self) -> Option<Command> {
-        self.work_data = self.source_mode == SourceMode::Torrent;
+        self.work_data = matches!(
+            self.source_mode,
+            SourceMode::Torrent | SourceMode::ShareCode
+        );
         if self.action == Some(Action::Install) {
             let req = self.build_run_request(false);
             Some(Command::TargetCheck { target: req.target })
@@ -1252,10 +1576,22 @@ impl Model {
                 None
             }
             2 => {
+                self.share_folder = TextInput::new();
+                self.share_entries.clear();
+                self.share_excluded.clear();
+                self.share_selection = 0;
+                self.share_scroll = 0;
+                self.share_info = None;
+                self.share_status = None;
+                self.status = None;
+                self.screen = Screen::ShareFolder;
+                None
+            }
+            3 => {
                 self.screen = Screen::Cleanup;
                 Some(Command::LoadCleanup)
             }
-            3 => {
+            4 => {
                 self.screen = Screen::Help;
                 None
             }

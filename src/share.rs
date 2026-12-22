@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -53,10 +53,7 @@ pub enum ShareError {
     #[error("invalid share code payload: {0}")]
     Payload(String),
     #[error("invalid share code field `{field}`: {reason}")]
-    InvalidField {
-        field: &'static str,
-        reason: String,
-    },
+    InvalidField { field: &'static str, reason: String },
     #[error("share code info-hash {expected} does not match the torrent metadata ({actual})")]
     InfoHashMismatch { expected: String, actual: String },
     #[error("share code SHA-256 {expected} does not match the torrent metadata ({actual})")]
@@ -112,6 +109,16 @@ pub struct TorrentMeta {
     pub piece_hashes: Vec<String>,
 }
 
+/// One selectable entry in a folder's share tree. All entries are selected
+/// (shared) by default; unchecking an entry excludes it from the torrent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareEntry {
+    /// Path relative to the shared folder.
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
 /// Result of building a torrent for a folder share.
 #[derive(Debug, Clone)]
 pub struct TorrentBuild {
@@ -120,16 +127,30 @@ pub struct TorrentBuild {
 }
 
 /// User choices for applying a received share.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ShareOptions {
     /// C4 confirmation and keep-selection for local files absent from the
     /// shared file list.
     pub deletion: diff::DeletionOptions,
+    /// Whether local files absent from the share are considered for deletion
+    /// (C4 default: true). Disabling it keeps every local extra untouched.
+    pub delete_orphans: bool,
     /// Optional opt-in manifest mode: record installed files in
     /// `.gameup-manifest` (off by default).
     pub use_manifest: bool,
     /// C5 disk-space accounting and low-space mode options.
     pub disk: DiskBudgetOptions,
+}
+
+impl Default for ShareOptions {
+    fn default() -> Self {
+        Self {
+            deletion: diff::DeletionOptions::default(),
+            delete_orphans: true,
+            use_manifest: false,
+            disk: DiskBudgetOptions::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,10 +317,7 @@ fn field_error(field: &'static str, reason: impl Into<String>) -> ShareError {
 
 fn normalize_hex(field: &'static str, value: &str, len: usize) -> Result<String, ShareError> {
     if value.len() != len || !value.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(field_error(
-            field,
-            format!("expected {len} hex characters"),
-        ));
+        return Err(field_error(field, format!("expected {len} hex characters")));
     }
     Ok(value.to_ascii_lowercase())
 }
@@ -447,8 +465,13 @@ pub fn build_folder_torrent(
         .iter()
         .filter_map(|p| normalize_relative(p))
         .collect();
-    let mut collected = Vec::new();
-    walk_folder(folder, Path::new(""), &excluded_norm, &mut collected)?;
+    let mut walked = Vec::new();
+    walk_folder_entries(folder, Path::new(""), &excluded_norm, false, &mut walked)?;
+    let mut collected: Vec<(String, u64)> = walked
+        .into_iter()
+        .filter(|entry| !entry.is_dir)
+        .map(|entry| (entry.path, entry.size))
+        .collect();
     if collected.is_empty() {
         return Err(ShareError::NoFiles);
     }
@@ -457,7 +480,10 @@ pub fn build_folder_torrent(
     }
     collected.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let rel_paths: Vec<String> = collected.iter().map(|(rel, _)| format!("{name}/{rel}")).collect();
+    let rel_paths: Vec<String> = collected
+        .iter()
+        .map(|(rel, _)| format!("{name}/{rel}"))
+        .collect();
     let base_dir = folder
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -490,6 +516,146 @@ pub fn build_folder_torrent(
     })
 }
 
+/// List the selectable file/folder tree of `folder` in walk order, with all
+/// entries selected by default. Symlinks and special files are skipped.
+pub fn list_folder_entries(folder: &Path) -> Result<Vec<ShareEntry>, ShareError> {
+    let meta = std::fs::metadata(folder)?;
+    if !meta.is_dir() {
+        return Err(ShareError::InvalidFolder(format!(
+            "{} is not a directory",
+            folder.display()
+        )));
+    }
+    let mut out = Vec::new();
+    walk_folder_entries(folder, Path::new(""), &BTreeSet::new(), true, &mut out)?;
+    Ok(out)
+}
+
+/// Shared deterministic folder walker in name order. Skips excluded paths
+/// (and their subtrees), symlinks, and special files.
+fn walk_folder_entries(
+    dir: &Path,
+    rel_dir: &Path,
+    excluded: &BTreeSet<PathBuf>,
+    include_dirs: bool,
+    out: &mut Vec<ShareEntry>,
+) -> Result<(), ShareError> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let file_name = entry.file_name();
+        let rel_path = if rel_dir.as_os_str().is_empty() {
+            PathBuf::from(&file_name)
+        } else {
+            rel_dir.join(&file_name)
+        };
+        if excluded.contains(&rel_path) {
+            continue;
+        }
+        let file_type = std::fs::symlink_metadata(entry.path())?.file_type();
+        let rel = rel_path
+            .to_str()
+            .ok_or_else(|| ShareError::UnsupportedEntry(entry.path().display().to_string()))?
+            .to_string();
+        if file_type.is_dir() {
+            if include_dirs {
+                out.push(ShareEntry {
+                    path: rel,
+                    is_dir: true,
+                    size: 0,
+                });
+            }
+            walk_folder_entries(&entry.path(), &rel_path, excluded, include_dirs, out)?;
+        } else if file_type.is_file() {
+            let size = entry.metadata()?.len();
+            out.push(ShareEntry {
+                path: rel,
+                is_dir: false,
+                size,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Identity of a folder share as shown to the sender: every field of the
+/// share code plus the selected content summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareInfo {
+    pub name: String,
+    pub code: String,
+    pub info_hash: String,
+    pub sha256: String,
+    pub peer: String,
+    pub files: usize,
+    pub total_size: u64,
+    pub piece_length: u64,
+    pub num_pieces: usize,
+}
+
+/// A folder share built and addressed, ready to seed.
+#[derive(Debug, Clone)]
+pub struct PreparedShare {
+    pub folder: PathBuf,
+    pub build: TorrentBuild,
+    pub info: ShareInfo,
+}
+
+/// Pick a local IPv4 address for the share code: an explicit `peer_ip` wins,
+/// otherwise the route-selected local address, falling back to loopback.
+pub fn resolve_peer_ip(peer_ip: Option<&str>) -> Result<IpAddr, ShareError> {
+    if let Some(raw) = peer_ip {
+        return raw.parse::<IpAddr>().map_err(|e| ShareError::InvalidField {
+            field: "peer_ip",
+            reason: format!("expected an IP address ({e})"),
+        });
+    }
+    let socket = UdpSocket::bind("0.0.0.0:0").ok();
+    let detected = socket.and_then(|socket| {
+        socket.connect("8.8.8.8:80").ok()?;
+        socket.local_addr().ok().map(|addr| addr.ip())
+    });
+    Ok(detected.unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)))
+}
+
+/// Build the folder torrent and one-line share code for the selected files.
+/// `excluded` entries (relative paths) are omitted from the torrent entirely.
+/// `port` is the TCP port the sender will listen on; `peer_ip` overrides the
+/// address written into the share code (e.g. a ZeroTier/LAN IP).
+pub fn build_share(
+    folder: &Path,
+    excluded: &BTreeSet<PathBuf>,
+    piece_size: u32,
+    port: u16,
+    peer_ip: Option<&str>,
+) -> Result<PreparedShare, ShareError> {
+    let build = build_folder_torrent(folder, excluded, piece_size)?;
+    let ip = resolve_peer_ip(peer_ip)?;
+    let peer = SocketAddr::new(ip, port).to_string();
+    let code = ShareCode::new(
+        &build.meta.name,
+        &build.meta.info_hash,
+        &peer,
+        &build.meta.sha256,
+    )?;
+    let info = ShareInfo {
+        name: build.meta.name.clone(),
+        code: code.encode(),
+        info_hash: code.info_hash().to_string(),
+        sha256: code.sha256().to_string(),
+        peer: code.peer().to_string(),
+        files: build.meta.files.len(),
+        total_size: build.meta.total_size,
+        piece_length: build.meta.piece_length,
+        num_pieces: build.meta.num_pieces,
+    };
+    Ok(PreparedShare {
+        folder: folder.to_path_buf(),
+        build,
+        info,
+    })
+}
+
 /// Normalize an exclusion path so `./x`, `x/`, `a\\b` and `a/b` all match.
 /// Traversal components cannot name anything inside the folder and are ignored.
 fn normalize_relative(path: &Path) -> Option<PathBuf> {
@@ -511,38 +677,6 @@ fn normalize_relative(path: &Path) -> Option<PathBuf> {
     }
 }
 
-fn walk_folder(
-    dir: &Path,
-    rel_dir: &Path,
-    excluded: &BTreeSet<PathBuf>,
-    out: &mut Vec<(String, u64)>,
-) -> Result<(), ShareError> {
-    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let file_name = entry.file_name();
-        let rel_path = if rel_dir.as_os_str().is_empty() {
-            PathBuf::from(&file_name)
-        } else {
-            rel_dir.join(&file_name)
-        };
-        if excluded.contains(&rel_path) {
-            continue;
-        }
-        let file_type = std::fs::symlink_metadata(entry.path())?.file_type();
-        if file_type.is_dir() {
-            walk_folder(&entry.path(), &rel_path, excluded, out)?;
-        } else if file_type.is_file() {
-            let size = entry.metadata()?.len();
-            let rel = rel_path
-                .to_str()
-                .ok_or_else(|| ShareError::UnsupportedEntry(entry.path().display().to_string()))?;
-            out.push((rel.to_string(), size));
-        }
-    }
-    Ok(())
-}
-
 /// Assign cumulative offsets to `(path, size)` entries, returning the files and
 /// their summed size.
 fn files_with_offsets(entries: impl IntoIterator<Item = (String, u64)>) -> (Vec<FileMeta>, u64) {
@@ -550,11 +684,7 @@ fn files_with_offsets(entries: impl IntoIterator<Item = (String, u64)>) -> (Vec<
     let files = entries
         .into_iter()
         .map(|(path, size)| {
-            let file = FileMeta {
-                path,
-                offset,
-                size,
-            };
+            let file = FileMeta { path, offset, size };
             offset += size;
             file
         })
@@ -568,7 +698,10 @@ fn is_safe_share_path(path: &str) -> bool {
     if path.is_empty() || path.contains('\\') || path.contains(':') {
         return false;
     }
-    if path.split('/').any(|c| c.is_empty() || c == "." || c == "..") {
+    if path
+        .split('/')
+        .any(|c| c.is_empty() || c == "." || c == "..")
+    {
         return false;
     }
     diff::is_safe_relative_path(Path::new(path))
@@ -630,12 +763,9 @@ fn add_source(
         TorrentSourceSpec::Bytes(bytes) => {
             session.add_torrent_bytes(bytes, &config.save_dir, false, &config.initial_peers)?
         }
-        TorrentSourceSpec::Magnet(uri) => session.add_magnet(
-            uri,
-            &config.save_dir,
-            &config.initial_peers,
-            true,
-        )?,
+        TorrentSourceSpec::Magnet(uri) => {
+            session.add_magnet(uri, &config.save_dir, &config.initial_peers, true)?
+        }
     }
     Ok(())
 }
@@ -740,7 +870,9 @@ fn metadata_from_session(session: &mut LtSession) -> Result<TorrentMeta, ShareEr
     let sha256 = session.fingerprint_hex().ok_or_else(|| no("fingerprint"))?;
     let (num_pieces, piece_length, total_size) =
         session.torrent_shape().ok_or_else(|| no("piece layout"))?;
-    let piece_hashes = session.piece_hashes_hex().ok_or_else(|| no("piece hashes"))?;
+    let piece_hashes = session
+        .piece_hashes_hex()
+        .ok_or_else(|| no("piece hashes"))?;
     let count = session.num_files().ok_or_else(|| no("file list"))?;
 
     let prefix = format!("{name}/");
@@ -753,11 +885,13 @@ fn metadata_from_session(session: &mut LtSession) -> Result<TorrentMeta, ShareEr
             // Single-file torrent (shared archive): the root IS the file.
             full.clone()
         } else {
-            full.strip_prefix(&prefix).map(str::to_string).ok_or_else(|| {
-                TorrentError::Torrent(format!(
-                    "torrent path '{full}' is outside the shared root '{name}'"
-                ))
-            })?
+            full.strip_prefix(&prefix)
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    TorrentError::Torrent(format!(
+                        "torrent path '{full}' is outside the shared root '{name}'"
+                    ))
+                })?
         };
         if !is_safe_share_path(&path) {
             return Err(ShareError::Torrent(TorrentError::Torrent(format!(
@@ -1017,7 +1151,11 @@ fn plan_with_local_matches(
         .sum();
     let bytes_to_write = changed.iter().map(|change| change.size).sum();
     let expected: HashSet<PathBuf> = meta.files.iter().map(|f| PathBuf::from(&f.path)).collect();
-    let delete_list = diff::build_delete_list(target, &expected)?;
+    let delete_list = if options.delete_orphans {
+        diff::build_delete_list(target, &expected)?
+    } else {
+        diff::DeleteList::default()
+    };
     let (delete_list, kept_files) =
         diff::partition_delete_list(&delete_list, &options.deletion.keep_files);
 
@@ -1209,21 +1347,29 @@ fn desired_matches_local(
     let mut local = File::open(&path)?;
     let mut same = true;
     let mut read_error: Option<std::io::Error> = None;
-    visit_desired(source, meta, target, local_match, file.offset, file.size, |chunk| {
-        if !same || read_error.is_some() {
-            return Ok(());
-        }
-        let mut buf = vec![0u8; chunk.len()];
-        match local.read_exact(&mut buf) {
-            Ok(()) => {
-                if buf != chunk {
-                    same = false;
-                }
+    visit_desired(
+        source,
+        meta,
+        target,
+        local_match,
+        file.offset,
+        file.size,
+        |chunk| {
+            if !same || read_error.is_some() {
+                return Ok(());
             }
-            Err(err) => read_error = Some(err),
-        }
-        Ok(())
-    })?;
+            let mut buf = vec![0u8; chunk.len()];
+            match local.read_exact(&mut buf) {
+                Ok(()) => {
+                    if buf != chunk {
+                        same = false;
+                    }
+                }
+                Err(err) => read_error = Some(err),
+            }
+            Ok(())
+        },
+    )?;
     if let Some(err) = read_error {
         return Err(ShareError::Io(err));
     }
@@ -1248,7 +1394,11 @@ fn ensure_target_root(target: &Path) -> Result<(), ShareError> {
 /// directory to which the last path component should be joined.
 fn ensure_safe_parent(root: &Path, rel: &Path, create: bool) -> Result<PathBuf, ShareError> {
     let components: Vec<Component<'_>> = rel.components().collect();
-    if components.is_empty() || components.iter().any(|c| !matches!(c, Component::Normal(_))) {
+    if components.is_empty()
+        || components
+            .iter()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
         return Err(ShareError::UnsafePath(rel.to_path_buf()));
     }
     let mut cur = root.to_path_buf();
@@ -1270,12 +1420,7 @@ fn ensure_safe_parent(root: &Path, rel: &Path, create: bool) -> Result<PathBuf, 
                 // the target absent and skip it.
                 return Ok(root.join(rel.parent().unwrap_or_else(|| Path::new(""))));
             }
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    ErrorKind::NotFound | ErrorKind::NotADirectory
-                ) =>
-            {
+            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
                 if !create {
                     return Ok(root.join(rel.parent().unwrap_or_else(|| Path::new(""))));
                 }
@@ -1313,9 +1458,7 @@ fn prepare_file_target(
             std::fs::remove_dir(target_path).map_err(|err| fail(err.to_string()))?;
             Ok(())
         }
-        Ok(meta)
-            if low_space && (meta.is_file() || meta.file_type().is_symlink()) =>
-        {
+        Ok(meta) if low_space && (meta.is_file() || meta.file_type().is_symlink()) => {
             std::fs::remove_file(target_path).map_err(|err| fail(err.to_string()))?;
             Ok(())
         }
@@ -1342,12 +1485,13 @@ fn write_share_file_atomic(
     let target_path = parent.join(&file_name);
     let display_path = PathBuf::from(&file.path);
     prepare_file_target(&target_path, &display_path, low_space)?;
-    let (tmp, mut out) = crate::updater::create_sibling_temp(&parent, &file_name).map_err(|err| {
-        ShareError::FileFailed {
-            path: display_path.clone(),
-            message: err.to_string(),
-        }
-    })?;
+    let (tmp, mut out) =
+        crate::updater::create_sibling_temp(&parent, &file_name).map_err(|err| {
+            ShareError::FileFailed {
+                path: display_path.clone(),
+                message: err.to_string(),
+            }
+        })?;
 
     let result = (|| -> Result<(), ShareError> {
         visit_desired(
@@ -1454,10 +1598,7 @@ pub fn receive_share_update(
     let planned = plan_with_local_matches(meta, target, options, progress, Some(&work_dir))?;
     let plan = planned.plan;
     let local_match = planned.local_match;
-    diff::enforce_deletion_confirmation(
-        &plan.delete_list.files,
-        options.deletion.confirm_delete,
-    )?;
+    diff::enforce_deletion_confirmation(&plan.delete_list.files, options.deletion.confirm_delete)?;
     disk::enforce_budget(plan.free_disk_bytes, plan.disk_accounting, &options.disk)?;
 
     let needed = plan.pieces_needed.clone();
@@ -1594,7 +1735,7 @@ mod tests {
 
 #[cfg(test)]
 mod validation_tests {
-    use super::{FileMeta, TorrentMeta, validate_meta, ShareError};
+    use super::{FileMeta, ShareError, TorrentMeta, validate_meta};
 
     fn valid_meta() -> TorrentMeta {
         TorrentMeta {

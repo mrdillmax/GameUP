@@ -113,7 +113,7 @@ fn main_screen_shows_menu_selection_and_hints() {
     model.set_size(80, 24);
     let (lines, _) = render(&model, 80, 24);
     assert!(lines[0].contains("GameUP"), "title row: {}", lines[0]);
-    for (i, item) in ["Update", "Install", "Cleanup", "Help", "Quit"]
+    for (i, item) in ["Update", "Install", "Share", "Cleanup", "Help", "Quit"]
         .iter()
         .enumerate()
     {
@@ -437,7 +437,8 @@ fn cleanup_screen_lists_deferred_items() {
     let mut model = Model::new();
     model.set_size(80, 24);
     model.handle_key(key(KeyCode::Down));
-    model.handle_key(key(KeyCode::Down)); // Cleanup (item 2)
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Cleanup (item 3)
     model.handle_key(key(KeyCode::Enter));
     model.apply_cleanup_list(vec![
         "/tmp/gameup/work-1".into(),
@@ -452,6 +453,7 @@ fn cleanup_screen_lists_deferred_items() {
     // An empty registry says so instead of listing items.
     let mut empty = Model::new();
     empty.set_size(80, 24);
+    empty.handle_key(key(KeyCode::Down));
     empty.handle_key(key(KeyCode::Down));
     empty.handle_key(key(KeyCode::Down));
     empty.handle_key(key(KeyCode::Enter));
@@ -469,7 +471,8 @@ fn help_screen_documents_keys_mouse_and_confirmations() {
     model.set_size(80, 24);
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
-    model.handle_key(key(KeyCode::Down)); // Help (item 3)
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Help (item 4)
     model.handle_key(key(KeyCode::Enter));
     let (lines, _) = render(&model, 80, 24);
     let joined = lines.join("\n");
@@ -506,4 +509,127 @@ fn error_screen_shows_the_message_and_ok() {
     assert!(joined.contains("Error"), "{joined}");
     assert!(joined.contains("archive not found"), "{joined}");
     assert!(lines[22].contains("OK"), "ok button: {}", lines[22]);
+}
+
+#[test]
+fn share_screens_render_folder_tree_code_and_fingerprint() {
+    use gameup::flow::ShareStatus;
+    use gameup::share::{ShareEntry, ShareInfo};
+
+    let mut model = Model::new();
+    model.set_size(90, 24);
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Enter));
+    assert_eq!(model.screen(), Screen::ShareFolder);
+    type_text(&mut model, "/tmp/pack");
+    let (lines, _) = render(&model, 90, 24);
+    let joined = lines.join("\n");
+    assert!(joined.contains("Folder to share"), "{joined}");
+    assert!(joined.contains("/tmp/pack"), "{joined}");
+    assert!(joined.contains("List files"), "{joined}");
+
+    model.handle_key(key(KeyCode::Enter)); // ListShare
+    model.apply_share_entries(Ok(vec![
+        ShareEntry {
+            path: "a.txt".into(),
+            is_dir: false,
+            size: 5,
+        },
+        ShareEntry {
+            path: "sub".into(),
+            is_dir: true,
+            size: 0,
+        },
+    ]));
+    let (lines, _) = render(&model, 90, 24);
+    let joined = lines.join("\n");
+    assert!(joined.contains("Everything is selected"), "{joined}");
+    assert!(joined.contains("[x] file a.txt"), "{joined}");
+    assert!(joined.contains("[x] dir sub"), "{joined}");
+    model.handle_key(key(KeyCode::Char(' ')));
+    let (lines, _) = render(&model, 90, 24);
+    assert!(lines.join("\n").contains("[ ] file a.txt"));
+
+    model.handle_key(key(KeyCode::Enter)); // Start sharing
+    assert_eq!(model.screen(), Screen::ShareStatus);
+    let (lines, _) = render(&model, 90, 24);
+    assert!(lines.join("\n").contains("Preparing share"));
+
+    let info = ShareInfo {
+        name: "pack".into(),
+        code: "gameup://share/1/one-line-code".into(),
+        info_hash: "0123456789abcdef0123456789abcdef01234567".into(),
+        sha256: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".into(),
+        peer: "127.0.0.1:6881".into(),
+        files: 1,
+        total_size: 5,
+        piece_length: 16384,
+        num_pieces: 1,
+    };
+    model.apply_share_ready(info);
+    model.apply_share_status(ShareStatus {
+        peers: 2,
+        uploaded: 1234,
+        state: "3".into(),
+    });
+    let (lines, _) = render(&model, 90, 24);
+    let joined = lines.join("\n");
+    assert!(
+        joined.contains("gameup://share/1/one-line-code"),
+        "{joined}"
+    );
+    assert!(
+        joined.contains("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"),
+        "{joined}"
+    );
+    assert!(joined.contains("2 peer(s) connected"), "{joined}");
+    assert!(joined.contains("Stop"), "{joined}");
+
+    // Long codes wrap instead of being clipped at the terminal width.
+    let long_code = format!("gameup://share/1/{}", "A".repeat(200));
+    let mut long = Model::new();
+    long.set_size(80, 24);
+    long.handle_key(key(KeyCode::Down));
+    long.handle_key(key(KeyCode::Down));
+    long.handle_key(key(KeyCode::Enter));
+    type_text(&mut long, "/tmp/pack");
+    long.handle_key(key(KeyCode::Enter));
+    long.apply_share_entries(Ok(vec![gameup::share::ShareEntry {
+        path: "a.txt".into(),
+        is_dir: false,
+        size: 5,
+    }]));
+    long.handle_key(key(KeyCode::Enter));
+    long.apply_share_ready(gameup::share::ShareInfo {
+        name: "pack".into(),
+        code: long_code.clone(),
+        info_hash: "0123456789abcdef0123456789abcdef01234567".into(),
+        sha256: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".into(),
+        peer: "127.0.0.1:6881".into(),
+        files: 1,
+        total_size: 5,
+        piece_length: 16384,
+        num_pieces: 1,
+    });
+    let (lines, _) = render(&long, 80, 24);
+    let compact: String = lines
+        .join("")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    assert!(compact.contains(&long_code), "long code was clipped");
+    assert!(compact.contains("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"));
+
+    // The source form exposes the third share-code tab.
+    let mut source = Model::new();
+    source.set_size(90, 24);
+    source.handle_key(key(KeyCode::Enter));
+    source.handle_key(key(KeyCode::Tab));
+    source.handle_key(key(KeyCode::Tab));
+    assert_eq!(source.source_mode(), gameup::flow::SourceMode::ShareCode);
+    let (lines, _) = render(&source, 90, 24);
+    let joined = lines.join("\n");
+    assert!(joined.contains("[Share code]"), "{joined}");
+    assert!(joined.contains("share code"), "{joined}");
 }

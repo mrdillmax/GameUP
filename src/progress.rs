@@ -241,6 +241,42 @@ pub fn selective_result_view(report: &UpdateReport) -> ResultView {
     }
 }
 
+/// Build the result view for a received folder-share update.
+pub fn share_result_view(report: &crate::share::ShareUpdateReport) -> ResultView {
+    let mut lines = vec![format!(
+        "Done: {} file(s) written ({}), {} deleted, {} skipped",
+        report.files_written,
+        human(report.bytes_written),
+        report.files_deleted,
+        report.files_skipped
+    )];
+    if !report.files_kept.is_empty() {
+        lines.push(format!(
+            "Kept {} file(s) for the user",
+            report.files_kept.len()
+        ));
+    }
+    lines.push(format!(
+        "Share transfer: {}/{} pieces downloaded ({} on the wire), payload downloaded {}; \
+         reused {} local piece(s)",
+        report.pieces_downloaded,
+        report.plan.meta.num_pieces,
+        human(report.piece_bytes_downloaded),
+        human(report.payload_download.max(0) as u64),
+        report.plan.pieces_reused
+    ));
+    let acct = report.plan.disk_accounting;
+    lines.push(format!(
+        "Net disk change {} (temporary peak {})",
+        human_signed(acct.net_change_bytes),
+        human(acct.temporary_peak_bytes)
+    ));
+    ResultView {
+        title: "Share update complete".into(),
+        lines,
+    }
+}
+
 /// Build the result view for a clean reinstall report.
 pub fn reinstall_result_view(report: &ReinstallReport) -> ResultView {
     let mut lines = vec![format!(

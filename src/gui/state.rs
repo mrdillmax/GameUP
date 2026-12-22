@@ -4,9 +4,12 @@
 //! every flow is testable headlessly (SPEC C7). The front-end feeds it user
 //! actions and executes the [`GuiCommand`]s the state returns.
 
-use crate::flow::{Action, PlanOutcome, RunOutcome, RunRequest, SourceMode, TargetState};
+use crate::flow::{
+    Action, PlanOutcome, RunOutcome, RunRequest, ShareRequest, ShareStatus, SourceMode, TargetState,
+};
 use crate::lifecycle::CleanupReport;
 pub use crate::progress::{ResultView, WorkPhase, WorkingState};
+use crate::share::{ShareEntry, ShareInfo};
 use crate::updater::UpdateEvent;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -18,6 +21,8 @@ pub enum MenuItem {
     Update,
     /// Install into a new or empty directory.
     Install,
+    /// Share a folder with another person (copyable share code).
+    Share,
     /// Deferred-cleanup screen.
     Cleanup,
     /// Leave the GUI.
@@ -26,9 +31,10 @@ pub enum MenuItem {
 
 impl MenuItem {
     /// Menu rows in display order.
-    pub const ALL: [MenuItem; 4] = [
+    pub const ALL: [MenuItem; 5] = [
         MenuItem::Update,
         MenuItem::Install,
+        MenuItem::Share,
         MenuItem::Cleanup,
         MenuItem::Quit,
     ];
@@ -38,6 +44,7 @@ impl MenuItem {
         match self {
             MenuItem::Update => "Update",
             MenuItem::Install => "Install",
+            MenuItem::Share => "Share",
             MenuItem::Cleanup => "Cleanup",
             MenuItem::Quit => "Quit",
         }
@@ -45,7 +52,7 @@ impl MenuItem {
 }
 
 /// Main-menu rows in display order.
-pub const MENU_ITEMS: [MenuItem; 4] = MenuItem::ALL;
+pub const MENU_ITEMS: [MenuItem; 5] = MenuItem::ALL;
 
 /// Screens of the GUI flow. One window: screens are pages within it and
 /// confirmations are modal dialogs over the same window.
@@ -69,6 +76,12 @@ pub enum GuiScreen {
     Error,
     /// Deferred-cleanup screen.
     Cleanup,
+    /// Folder share: folder path input.
+    Share,
+    /// Folder share: exclusion tree (everything selected by default).
+    ShareTree,
+    /// Folder share: share code, fingerprint, and live seeding status.
+    ShareStatus,
 }
 
 /// Action chosen from the main menu.
@@ -104,6 +117,12 @@ pub enum GuiCommand {
     CleanWorkNow,
     /// Keep the temporary work data of the finished run for later cleanup.
     DeferWork,
+    /// Scan a folder for the share exclusion tree.
+    ListShareEntries { folder: PathBuf },
+    /// Start seeding the chosen folder share.
+    Share(ShareRequest),
+    /// Stop seeding and release the share session.
+    StopShare,
 }
 
 /// Open confirmation modal dialog.
@@ -182,6 +201,12 @@ pub struct GuiState {
     completion_prompt: bool,
     /// Whether the current flow produced torrent work data.
     work_data: bool,
+    /// Sender folder-share flow state.
+    share_folder_text: String,
+    share_entries: Vec<ShareEntry>,
+    share_excluded: BTreeSet<PathBuf>,
+    share_info: Option<ShareInfo>,
+    share_status: Option<ShareStatus>,
 }
 
 impl GuiState {
@@ -204,6 +229,11 @@ impl GuiState {
             cleanup: Vec::new(),
             completion_prompt: false,
             work_data: false,
+            share_folder_text: String::new(),
+            share_entries: Vec::new(),
+            share_excluded: BTreeSet::new(),
+            share_info: None,
+            share_status: None,
         }
     }
 
@@ -247,6 +277,17 @@ impl GuiState {
                 self.action = Some(GuiAction::Install);
                 self.reset_form();
                 self.screen = GuiScreen::Setup;
+                None
+            }
+            MenuItem::Share => {
+                self.action = None;
+                self.share_folder_text.clear();
+                self.share_entries.clear();
+                self.share_excluded.clear();
+                self.share_info = None;
+                self.share_status = None;
+                self.status = None;
+                self.screen = GuiScreen::Share;
                 None
             }
             MenuItem::Cleanup => {
@@ -382,11 +423,135 @@ impl GuiState {
                 self.finish_flow();
             }
             GuiScreen::Cleanup => self.screen = GuiScreen::Main,
+            GuiScreen::Share => {
+                self.screen = GuiScreen::Main;
+                self.status = None;
+            }
+            GuiScreen::ShareTree => self.screen = GuiScreen::Share,
+            GuiScreen::ShareStatus => {
+                self.screen = GuiScreen::Main;
+                self.share_info = None;
+                self.share_status = None;
+                self.status = None;
+            }
             GuiScreen::Main
             | GuiScreen::Working
             | GuiScreen::Result
             | GuiScreen::CompletionPrompt => {}
         }
+    }
+
+    pub fn share_folder_text(&self) -> &str {
+        &self.share_folder_text
+    }
+
+    pub fn set_share_folder_text(&mut self, text: impl Into<String>) {
+        self.share_folder_text = text.into();
+        self.status = None;
+    }
+
+    pub fn share_entries(&self) -> &[ShareEntry] {
+        &self.share_entries
+    }
+
+    pub fn share_excluded(&self) -> &BTreeSet<PathBuf> {
+        &self.share_excluded
+    }
+
+    pub fn is_share_excluded(&self, path: &str) -> bool {
+        self.share_excluded.contains(std::path::Path::new(path))
+    }
+
+    /// Check or uncheck one share-tree entry (unchecked means excluded).
+    pub fn set_share_excluded(&mut self, path: &str, excluded: bool) {
+        let path = PathBuf::from(path);
+        if excluded {
+            self.share_excluded.insert(path);
+        } else {
+            self.share_excluded.remove(&path);
+        }
+    }
+
+    pub fn share_info(&self) -> Option<&ShareInfo> {
+        self.share_info.as_ref()
+    }
+
+    pub fn share_status(&self) -> Option<&ShareStatus> {
+        self.share_status.as_ref()
+    }
+
+    /// Scan the typed folder for the share exclusion tree.
+    pub fn request_share_list(&mut self) -> Option<GuiCommand> {
+        let folder = self.share_folder_text.trim();
+        if folder.is_empty() {
+            self.status = Some("Folder path is required".into());
+            return None;
+        }
+        self.status = Some("Listing folder...".into());
+        Some(GuiCommand::ListShareEntries {
+            folder: PathBuf::from(folder),
+        })
+    }
+
+    /// Feed the folder scan for the share exclusion tree.
+    pub fn apply_share_list(&mut self, result: Result<Vec<ShareEntry>, String>) {
+        match result {
+            Ok(entries) => {
+                if entries.is_empty() {
+                    self.fail("Folder has no files to share".into());
+                    return;
+                }
+                self.share_entries = entries;
+                self.share_excluded.clear();
+                self.status = None;
+                self.screen = GuiScreen::ShareTree;
+            }
+            Err(message) => self.fail(message),
+        }
+    }
+
+    /// Start sharing the folder with the selected exclusions.
+    pub fn request_share(&mut self) -> Option<GuiCommand> {
+        if self.share_entries.is_empty() {
+            self.status = Some("Folder has no files to share".into());
+            return None;
+        }
+        let req = ShareRequest {
+            folder: PathBuf::from(self.share_folder_text.trim()),
+            excluded: self.share_excluded.clone(),
+            ..ShareRequest::default()
+        };
+        self.share_info = None;
+        self.share_status = None;
+        self.status = Some("Preparing share...".into());
+        self.screen = GuiScreen::ShareStatus;
+        Some(GuiCommand::Share(req))
+    }
+
+    /// Stop sharing and return to the main menu.
+    pub fn request_stop_share(&mut self) -> Option<GuiCommand> {
+        if self.screen != GuiScreen::ShareStatus {
+            return None;
+        }
+        self.screen = GuiScreen::Main;
+        self.share_info = None;
+        self.share_status = None;
+        self.status = None;
+        Some(GuiCommand::StopShare)
+    }
+
+    /// Feed the ready share identity (code/fingerprint) from the share worker.
+    pub fn apply_share_ready(&mut self, info: ShareInfo) {
+        self.share_info = Some(info);
+        self.share_status = Some(ShareStatus::default());
+        if self.screen == GuiScreen::ShareStatus {
+            self.status = Some("Seeding - give the other person the share code.".into());
+        }
+    }
+
+    /// Feed one periodic seeding status update.
+    pub fn apply_share_status(&mut self, status: ShareStatus) {
+        self.share_status = Some(status);
     }
 
     /// Ask for a plan from the setup/options form; returns the command the
@@ -459,10 +624,8 @@ impl GuiState {
         let Some(view) = &self.plan else {
             return 0;
         };
-        let Some(plan) = view.outcome.plan() else {
-            return 0;
-        };
-        plan.delete_files
+        view.outcome
+            .delete_files()
             .iter()
             .filter(|file| !view.keep.contains(*file))
             .count()
@@ -488,6 +651,10 @@ impl GuiState {
             }
             Ok(RunOutcome::Reinstall(report)) => {
                 self.result = Some(crate::progress::reinstall_result_view(&report));
+                self.screen = GuiScreen::Result;
+            }
+            Ok(RunOutcome::Share(report)) => {
+                self.result = Some(crate::progress::share_result_view(&report));
                 self.screen = GuiScreen::Result;
             }
             Err(message) => self.fail(message),
@@ -554,11 +721,8 @@ impl GuiState {
     /// Keep or restore the deletion row at `row` on the plan screen.
     pub fn toggle_keep(&mut self, row: usize) {
         let path = match self.plan.as_ref() {
-            Some(view) => match view.outcome.plan() {
-                Some(plan) => match plan.delete_files.get(row) {
-                    Some(path) => path.clone(),
-                    None => return,
-                },
+            Some(view) => match view.outcome.delete_files().get(row) {
+                Some(path) => path.clone(),
                 None => return,
             },
             None => return,
@@ -634,7 +798,10 @@ impl GuiState {
     }
 
     fn begin_plan_with(&mut self, req: RunRequest) -> Option<GuiCommand> {
-        self.work_data = self.source_mode == SourceMode::Torrent;
+        self.work_data = matches!(
+            self.source_mode,
+            SourceMode::Torrent | SourceMode::ShareCode
+        );
         self.working.reset(WorkPhase::Planning);
         self.screen = GuiScreen::Working;
         Some(GuiCommand::Plan(req))

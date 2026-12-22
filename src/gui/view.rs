@@ -12,6 +12,7 @@ use crate::diff::ChangeReason;
 use crate::flow::{PlanOutcome, SourceMode};
 use crate::format::{human, human_signed};
 use crate::settings::AppSettings;
+use crate::share::ShareChangeReason;
 use eframe::egui;
 use std::time::Duration;
 
@@ -69,6 +70,9 @@ impl GuiWindow {
             GuiScreen::CompletionPrompt => completion_prompt_page(ui, &mut self.app),
             GuiScreen::Error => error_page(ui, &mut self.app),
             GuiScreen::Cleanup => cleanup_page(ui, &mut self.app),
+            GuiScreen::Share => share_page(ui, &mut self.app),
+            GuiScreen::ShareTree => share_tree_page(ui, &mut self.app),
+            GuiScreen::ShareStatus => share_status_page(ui, &mut self.app),
         }
         if let Some(confirm) = self.app.state().confirm() {
             confirm_modal(ui, &mut self.app, confirm);
@@ -126,12 +130,20 @@ fn screen_keys(ui: &mut egui::Ui, app: &mut GuiApp) {
         | GuiScreen::Options
         | GuiScreen::Plan
         | GuiScreen::Cleanup
+        | GuiScreen::Share
+        | GuiScreen::ShareTree
         | GuiScreen::Error => {
             let escape = escape_pressed(ui);
             let enter =
                 app.state().screen() == GuiScreen::Error && default_activate_pressed(ui, focused);
             if escape || enter {
                 app.state_mut().back();
+            }
+        }
+        GuiScreen::ShareStatus => {
+            if escape_pressed(ui) {
+                let command = app.state_mut().request_stop_share();
+                run_command(app, command);
             }
         }
         GuiScreen::Result => {
@@ -256,6 +268,7 @@ fn setup_page(ui: &mut egui::Ui, app: &mut GuiApp) {
         ui.label("Source type:");
         ui.selectable_value(&mut new_mode, SourceMode::Archive, "Local archive");
         ui.selectable_value(&mut new_mode, SourceMode::Torrent, "Torrent");
+        ui.selectable_value(&mut new_mode, SourceMode::ShareCode, "Share code");
     });
     if new_mode != mode {
         app.state_mut().set_source_mode(new_mode);
@@ -264,6 +277,7 @@ fn setup_page(ui: &mut egui::Ui, app: &mut GuiApp) {
     ui.label(match app.state().source_mode() {
         SourceMode::Archive => "Archive path (.zip, .7z, .rar)",
         SourceMode::Torrent => "Torrent file or magnet URI",
+        SourceMode::ShareCode => "Copyable share code (gameup://share/1/...)",
     });
     let mut source = app.state().source_text().to_owned();
     if ui.text_edit_singleline(&mut source).changed() {
@@ -299,10 +313,16 @@ fn setup_page(ui: &mut egui::Ui, app: &mut GuiApp) {
 fn options_page(ui: &mut egui::Ui, app: &mut GuiApp) {
     ui.heading("Options");
     ui.add_space(8.0);
-    let torrent = app.state().source_mode() == SourceMode::Torrent;
+    let torrent = matches!(
+        app.state().source_mode(),
+        SourceMode::Torrent | SourceMode::ShareCode
+    );
+    let share_code = app.state().source_mode() == SourceMode::ShareCode;
     {
         let options = app.state_mut().options_mut();
-        ui.checkbox(&mut options.force_reinstall, "Force full reinstall");
+        if !share_code {
+            ui.checkbox(&mut options.force_reinstall, "Force full reinstall");
+        }
         ui.checkbox(&mut options.manifest, "Record .gameup-manifest");
         ui.checkbox(
             &mut options.delete_orphans,
@@ -422,6 +442,72 @@ fn plan_page(ui: &mut egui::Ui, app: &mut GuiApp) {
                 ));
             }
         }
+        PlanOutcome::Share(share) => {
+            ui.label(format!(
+                "Share {}: {} file(s) to write, {} deleted, {} unchanged ({} file(s), {})",
+                share.meta.name,
+                share.changed.len(),
+                share.delete_list.files.len(),
+                share.unchanged_count,
+                share.meta.files.len(),
+                human(share.meta.total_size)
+            ));
+            let mut disk = format!(
+                "Disk impact: net {} (temporary peak {}) - {} piece(s) to download ({}), {} reused",
+                human_signed(share.disk_accounting.net_change_bytes),
+                human(share.disk_accounting.temporary_peak_bytes),
+                share.pieces_needed.len(),
+                human(share.bytes_to_download),
+                share.pieces_reused
+            );
+            if let (Some(free), Some(total)) = (share.free_disk_bytes, share.disk_total_bytes) {
+                disk.push_str(&format!(
+                    " - {} free of {} on target",
+                    human(free),
+                    human(total)
+                ));
+            }
+            ui.add_space(4.0);
+            ui.label(disk);
+            ui.add_space(8.0);
+
+            ui.strong(format!("Changes ({})", share.changed.len()));
+            ui.push_id("plan_changes", |ui| {
+                scrollable(ui, "changes_list", 140.0, |ui| {
+                    for change in &share.changed {
+                        let tag = match change.reason {
+                            ShareChangeReason::Missing => "NEW",
+                            _ => "MODIFIED",
+                        };
+                        ui.label(format!(
+                            "{tag} {} ({})",
+                            change.path.display(),
+                            human(change.size)
+                        ));
+                    }
+                });
+            });
+
+            ui.add_space(8.0);
+            ui.strong(format!(
+                "Files to delete - check ones to keep ({})",
+                share.delete_list.files.len()
+            ));
+            let mut toggles = Vec::new();
+            ui.push_id("plan_deletions", |ui| {
+                scrollable(ui, "deletions_list", 140.0, |ui| {
+                    for (row, path) in share.delete_list.files.iter().enumerate() {
+                        let mut keep = view.keep.contains(path);
+                        if ui.checkbox(&mut keep, path.display().to_string()).changed() {
+                            toggles.push(row);
+                        }
+                    }
+                });
+            });
+            for row in toggles {
+                app.state_mut().toggle_keep(row);
+            }
+        }
     }
 
     if let Some(plan) = view.outcome.plan() {
@@ -493,6 +579,138 @@ fn plan_page(ui: &mut egui::Ui, app: &mut GuiApp) {
             run_command(app, command);
         }
     });
+}
+
+fn copyable_field(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        if ui.button("Copy").clicked() {
+            ui.ctx().copy_text(value.to_string());
+        }
+    });
+    ui.add(egui::Label::new(egui::RichText::new(value).monospace()).wrap());
+}
+
+fn share_page(ui: &mut egui::Ui, app: &mut GuiApp) {
+    ui.heading("Share folder");
+    ui.add_space(8.0);
+    ui.label("Folder to share directly (no temporary copy is made)");
+    let mut folder = app.state().share_folder_text().to_owned();
+    if ui.text_edit_singleline(&mut folder).changed() {
+        app.state_mut().set_share_folder_text(folder);
+    }
+    if let Some(status) = app.state().status() {
+        ui.add_space(4.0);
+        ui.label(status);
+    }
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        if ui.button("Back").clicked() {
+            app.state_mut().back();
+        }
+        if ui.button("List files").clicked() {
+            let command = app.state_mut().request_share_list();
+            run_command(app, command);
+        }
+    });
+}
+
+fn share_tree_page(ui: &mut egui::Ui, app: &mut GuiApp) {
+    ui.heading("Select files to share");
+    ui.add_space(8.0);
+    ui.label("Everything is selected by default. Uncheck entries to exclude them from the share.");
+    let entries = app.state().share_entries().to_vec();
+    let mut changes = Vec::new();
+    scrollable(ui, "share_entries", 260.0, |ui| {
+        for entry in &entries {
+            let mut selected = !app.state().is_share_excluded(&entry.path);
+            let size = if entry.is_dir {
+                String::new()
+            } else {
+                format!(" ({})", human(entry.size))
+            };
+            let label = format!(
+                "{} {}{}",
+                if entry.is_dir { "dir " } else { "file" },
+                entry.path,
+                size
+            );
+            if ui.checkbox(&mut selected, label).changed() {
+                changes.push((entry.path.clone(), !selected));
+            }
+        }
+    });
+    for (path, excluded) in changes {
+        app.state_mut().set_share_excluded(&path, excluded);
+    }
+    if let Some(status) = app.state().status() {
+        ui.add_space(4.0);
+        ui.label(status);
+    }
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        if ui.button("Back").clicked() {
+            app.state_mut().back();
+        }
+        if ui.button("Start sharing").clicked() {
+            let command = app.state_mut().request_share();
+            run_command(app, command);
+        }
+    });
+}
+
+fn share_status_page(ui: &mut egui::Ui, app: &mut GuiApp) {
+    ui.heading("Sharing");
+    ui.add_space(8.0);
+    let Some(info) = app.state().share_info().cloned() else {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("Preparing share...");
+        });
+        if let Some(status) = app.state().status() {
+            ui.add_space(4.0);
+            ui.label(status);
+        }
+        ui.add_space(12.0);
+        if ui.button("Stop sharing").clicked() {
+            let command = app.state_mut().request_stop_share();
+            run_command(app, command);
+        }
+        return;
+    };
+    ui.label("Give the other person the one-line share code:");
+    copyable_field(ui, "Share code", &info.code);
+    copyable_field(ui, "Share name", &info.name);
+    copyable_field(ui, "Info-hash", &info.info_hash);
+    copyable_field(ui, "Peer address", &info.peer);
+    copyable_field(ui, "SHA-256 fingerprint", &info.sha256);
+    ui.label(format!(
+        "Content: {} file(s), {} ({} pieces x {})",
+        info.files,
+        human(info.total_size),
+        info.num_pieces,
+        human(info.piece_length)
+    ));
+    ui.add_space(8.0);
+    if let Some(status) = app.state().share_status() {
+        ui.label(format!(
+            "Seeding: {} peer(s) connected | uploaded {} | state {}",
+            status.peers,
+            human(status.uploaded),
+            status.state
+        ));
+    } else {
+        ui.label("Seeding: waiting for status...");
+    }
+    if let Some(status) = app.state().status() {
+        ui.add_space(4.0);
+        ui.label(status);
+    }
+    ui.add_space(12.0);
+    if ui.button("Stop sharing").clicked() {
+        let command = app.state_mut().request_stop_share();
+        run_command(app, command);
+    }
 }
 
 fn result_page(ui: &mut egui::Ui, app: &mut GuiApp) {

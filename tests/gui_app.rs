@@ -286,3 +286,58 @@ fn clean_work_without_work_data_reports_an_error() {
             .contains("no temporary work data")
     );
 }
+
+#[test]
+fn share_commands_run_scan_and_seed_worker_and_stop_cleanly() {
+    use gameup::gui::state::MenuItem;
+
+    let dir = std::env::temp_dir().join(format!("gameup-gui-share-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let pack = dir.join("pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    std::fs::write(pack.join("a.txt"), b"alpha").unwrap();
+
+    let mut state = GuiState::new();
+    state.select(
+        MenuItem::ALL
+            .iter()
+            .position(|&item| item == MenuItem::Share)
+            .unwrap(),
+    );
+    state.activate();
+    state.set_share_folder_text(pack.display().to_string());
+    let cmd = state.request_share_list().expect("list command");
+    let mut app = GuiApp::new(state);
+    app.execute(cmd);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.state().screen() == GuiScreen::Share && Instant::now() < deadline {
+        app.drain();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(app.state().screen(), GuiScreen::ShareTree);
+    assert_eq!(app.state().share_entries().len(), 1);
+
+    let cmd = app.state_mut().request_share().expect("share command");
+    app.execute(cmd);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.state().share_info().is_none() && Instant::now() < deadline {
+        app.drain();
+        assert_ne!(app.state().screen(), GuiScreen::Error);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(app.state().screen(), GuiScreen::ShareStatus);
+    let info = app.state().share_info().expect("share ready").clone();
+    assert!(info.code.starts_with("gameup://share/1/"));
+    assert_eq!(info.name, "pack");
+
+    let stop = app.state_mut().request_stop_share().expect("stop command");
+    app.execute(stop);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.is_busy() && Instant::now() < deadline {
+        app.drain();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!app.is_busy(), "the seeding worker must stop promptly");
+    assert_eq!(app.state().screen(), GuiScreen::Main);
+    let _ = std::fs::remove_dir_all(&dir);
+}

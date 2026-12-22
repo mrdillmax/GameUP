@@ -13,6 +13,7 @@ use crate::tui::model::{
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
 const TITLE_STYLE: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
@@ -45,6 +46,9 @@ pub fn draw(model: &Model, frame: &mut Frame<'_>) {
         Screen::CompletionPrompt => draw_completion_prompt(frame, width),
         Screen::Cleanup => draw_cleanup(model, frame, width, height),
         Screen::Help => draw_help(model, frame, width, height),
+        Screen::ShareFolder => draw_share_folder(model, frame, &regions, width),
+        Screen::ShareTree => draw_share_tree(model, frame, &regions, width),
+        Screen::ShareStatus => draw_share_status(model, frame, width, height),
         Screen::Error => draw_error(model, frame, width, height),
     }
 
@@ -80,6 +84,9 @@ fn title(model: &Model) -> String {
         Screen::CompletionPrompt => "Work data",
         Screen::Cleanup => "Cleanup",
         Screen::Help => "Help",
+        Screen::ShareFolder => "Share folder",
+        Screen::ShareTree => "Share folder - exclusions",
+        Screen::ShareStatus => "Share status",
         Screen::Error => "Error",
     };
     format!("GameUP - {screen}")
@@ -127,6 +134,7 @@ fn draw_source(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u
     let tabs = [
         ("[Archive]", model.source_mode() == SourceMode::Archive),
         ("[Torrent]", model.source_mode() == SourceMode::Torrent),
+        ("[Share code]", model.source_mode() == SourceMode::ShareCode),
     ];
     for (i, (label, active)) in tabs.into_iter().enumerate() {
         render_row(
@@ -136,10 +144,15 @@ fn draw_source(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u
             if active { SELECT_STYLE } else { PLAIN },
         );
     }
+    let description = match model.source_mode() {
+        SourceMode::Archive => "Source: local archive (.zip/.7z/.rar)",
+        SourceMode::Torrent => "Source: .torrent file or magnet URI",
+        SourceMode::ShareCode => "Source: copyable share code (gameup://share/1/...)",
+    };
     render_row(
         frame,
         Rect::new(2, 2, width.saturating_sub(4), 1),
-        "Source: local archive (.zip/.7z/.rar) or .torrent file / magnet URI",
+        description,
         PLAIN,
     );
     render_row(frame, regions.input, &model.source_text(), PLAIN);
@@ -313,6 +326,82 @@ fn draw_plan(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u16
                 PLAIN,
             );
         }
+        PlanOutcome::Share(share) => {
+            render_row(
+                frame,
+                Rect::new(2, 1, body_width, 1),
+                &format!(
+                    "Share {}: {} file(s) to write, {} deleted, {} unchanged ({} file(s), {})",
+                    share.meta.name,
+                    share.changed.len(),
+                    share.delete_list.files.len(),
+                    share.unchanged_count,
+                    share.meta.files.len(),
+                    human(share.meta.total_size)
+                ),
+                PLAIN,
+            );
+            let mut disk = format!(
+                "Disk impact: net {} (temporary peak {}) - {} piece(s) to download ({}), {} reused",
+                human_signed(share.disk_accounting.net_change_bytes),
+                human(share.disk_accounting.temporary_peak_bytes),
+                share.pieces_needed.len(),
+                human(share.bytes_to_download),
+                share.pieces_reused
+            );
+            if let (Some(free), Some(total)) = (share.free_disk_bytes, share.disk_total_bytes) {
+                disk.push_str(&format!(" - {free} free of {total} on target"));
+            }
+            render_row(frame, Rect::new(2, 2, body_width, 1), &disk, PLAIN);
+
+            let changes: Vec<String> = share
+                .changed
+                .iter()
+                .map(|change| {
+                    let tag = match change.reason {
+                        crate::share::ShareChangeReason::Missing => "NEW",
+                        _ => "MODIFIED",
+                    };
+                    format!("{tag} {} ({})", change.path.display(), human(change.size))
+                })
+                .collect();
+            let changes_selected = (view.section == PlanSection::Changes)
+                .then_some(view.selection)
+                .filter(|&i| i < changes.len());
+            render_list(
+                frame,
+                regions.plan_changes,
+                &format!("Changes ({}) - Tab: switch to deletions", changes.len()),
+                &changes,
+                changes_selected,
+                view.scroll,
+            );
+            let deletes: Vec<String> = share
+                .delete_list
+                .files
+                .iter()
+                .map(|path| {
+                    let mark = if model.keep_selection().contains(path) {
+                        "[x]"
+                    } else {
+                        "[ ]"
+                    };
+                    format!("{mark} {}", path.display())
+                })
+                .collect();
+            let deletes_selected = (view.section == PlanSection::Deletions)
+                .then_some(view.selection)
+                .filter(|&i| i < deletes.len());
+            render_list(
+                frame,
+                regions.plan_deletes,
+                &format!("Deletions ({}) - Space: keep", deletes.len()),
+                &deletes,
+                deletes_selected,
+                view.scroll,
+            );
+            return;
+        }
     }
 
     if let Some(plan) = view.outcome.plan() {
@@ -422,6 +511,120 @@ fn render_list(
     }
 }
 
+fn draw_share_folder(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u16) {
+    render_row(
+        frame,
+        Rect::new(2, 2, width.saturating_sub(4), 1),
+        "Folder to share directly (no temporary copy is made)",
+        PLAIN,
+    );
+    render_row(frame, regions.input, &model.share_folder_text(), PLAIN);
+    place_cursor(frame, regions.input, model.text_cursor(), width);
+}
+
+fn draw_share_tree(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u16) {
+    let body_width = width.saturating_sub(4);
+    render_row(
+        frame,
+        Rect::new(2, 1, body_width, 1),
+        "Everything is selected by default. Space unchecks an entry to exclude it from the share.",
+        PLAIN,
+    );
+    render_row(
+        frame,
+        Rect::new(2, 2, body_width, 1),
+        &format!(
+            "{} entr(ies), {} excluded",
+            model.share_entries().len(),
+            model.share_excluded().len()
+        ),
+        PLAIN,
+    );
+    let visible = regions.share_rows.len();
+    let start = model
+        .share_scroll()
+        .min(model.share_entries().len().saturating_sub(visible));
+    for (offset, entry) in model
+        .share_entries()
+        .iter()
+        .skip(start)
+        .take(visible)
+        .enumerate()
+    {
+        let index = start + offset;
+        let selected = index == model.share_selection();
+        let excluded = model
+            .share_excluded()
+            .contains(std::path::Path::new(&entry.path));
+        let mark = if excluded { "[ ]" } else { "[x]" };
+        let kind = if entry.is_dir { "dir" } else { "file" };
+        let size = if entry.is_dir {
+            String::new()
+        } else {
+            format!(" ({})", human(entry.size))
+        };
+        let prefix = if selected { "> " } else { "  " };
+        render_row(
+            frame,
+            regions.share_rows[offset],
+            &format!("{prefix}{mark} {kind} {}{size}", entry.path),
+            if selected { SELECT_STYLE } else { PLAIN },
+        );
+    }
+}
+
+fn draw_share_status(model: &Model, frame: &mut Frame<'_>, width: u16, height: u16) {
+    let body_width = width.saturating_sub(4);
+    let Some(info) = model.share_info() else {
+        render_row(
+            frame,
+            Rect::new(2, 1, body_width, 1),
+            "Preparing share...",
+            PLAIN,
+        );
+        return;
+    };
+    let rows = [
+        format!("Share name: {}", info.name),
+        format!("Share code: {}", info.code),
+        format!("Info-hash: {}", info.info_hash),
+        format!("Peer address: {}", info.peer),
+        format!("SHA-256 fingerprint: {}", info.sha256),
+        format!(
+            "Content: {} file(s), {} ({} pieces x {})",
+            info.files,
+            human(info.total_size),
+            info.num_pieces,
+            human(info.piece_length)
+        ),
+    ];
+    let status_line = match model.share_status() {
+        Some(st) => format!(
+            "Seeding: {} peer(s) connected | uploaded {} | state {}",
+            st.peers,
+            human(st.uploaded),
+            st.state
+        ),
+        None => "Seeding: waiting for status...".into(),
+    };
+    let mut lines: Vec<Line> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| Line::styled(row.clone(), if i == 1 { HEADER_STYLE } else { PLAIN }))
+        .collect();
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(status_line, PLAIN));
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        "Give the other person the one-line share code (press c to copy it).",
+        PLAIN,
+    ));
+    let area = Rect::new(2, 1, body_width, height.saturating_sub(4));
+    frame.render_widget(
+        Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }),
+        area,
+    );
+}
 fn draw_result(model: &Model, frame: &mut Frame<'_>, width: u16, height: u16) {
     let Some(result) = model.result() else { return };
     render_row(
@@ -525,6 +728,9 @@ fn draw_buttons(model: &Model, frame: &mut Frame<'_>, regions: &Regions) {
         Screen::CompletionPrompt => (Some("Clean now"), Some("Keep")),
         Screen::Cleanup => (Some("Clean now"), Some("Back")),
         Screen::Help => (None, Some("Back")),
+        Screen::ShareFolder => (Some("List files"), Some("Back")),
+        Screen::ShareTree => (Some("Start sharing"), Some("Back")),
+        Screen::ShareStatus => (None, Some("Stop")),
         _ => (None, None),
     };
     if let Some(label) = primary {
@@ -555,6 +761,9 @@ fn hint(screen: Screen) -> &'static str {
         Screen::CompletionPrompt => "y: clean now   n: keep for later",
         Screen::Cleanup => "Enter: clean now   Esc: back",
         Screen::Help => "PageUp/PageDown or wheel: scroll   Esc: back",
+        Screen::ShareFolder => "Enter: list files   Esc: back",
+        Screen::ShareTree => "Space: exclude/include   Enter: start sharing   Esc: back",
+        Screen::ShareStatus => "c: copy share code   Esc: stop sharing",
         Screen::Error => "Enter/Esc/q: close",
     }
 }
