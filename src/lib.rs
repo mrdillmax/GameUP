@@ -32,6 +32,7 @@ pub mod manifest;
 pub mod pieces;
 pub mod progress;
 pub mod reinstall;
+pub mod resume;
 pub mod settings;
 pub mod share;
 pub mod torrent;

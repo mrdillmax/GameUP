@@ -1,6 +1,6 @@
 # GameUP PLAN
 
-Status: Active — P0.1, T1–T8 are complete; task ordering and dependencies
+Status: Active — P0.1, T1–T9 are complete; task ordering and dependencies
 continue in [`PROGRESS.md`](PROGRESS.md), with acceptance criteria in
 [`SPEC.md`](SPEC.md).
 
@@ -156,7 +156,7 @@ Implementation proceeds task by task in dependency order; tests come first.
 - Independent of: T1 (except disk checks can integrate later), T2, T4, T5, T6,
   T7, T9–T16.
 
-### T9 — Resume interrupted updates (C13)
+### T9 — Resume interrupted updates (C13) ✅
 
 - Dependencies: core torrent support; no dependency on T4/T5/T6/T7.
 - Scope: persist torrent resume state/pieces on interruption; continue next run;

@@ -276,16 +276,33 @@ Updated: 2026-12-23
   **Verify** flow expose it with tests covering detection, selective repair,
   clean reports, and UI state/view glue.
 
+- [x] T9 (C13) — opt-in resume for interrupted torrent updates:
+  `src/resume.rs` stores a per-info-hash state file as a sibling of the partial
+  archive directory under `<cache>/gameup/resume/` (validated keys/paths, so a
+  torrent file named `state.json` cannot collide); `torrent` sessions reuse
+  the saved pieces (libtorrent's sparse file), check cooperative cancellation
+  during metadata wait and piece reads, and report remaining resume cache size;
+  `update`/`install` gained `--resume` (conflicts with `--discard-resume`) and
+  `--discard-resume`; a later run without flags prints an offer showing saved
+  bytes and how to continue or discard. Successful selective/reinstall updates
+  remove the resume data directory and state file; failed full-download temp
+  files are cleaned; `plan`/`verify` never persist resume state. Tests: 7
+  loopback/session tests proving pre-cancelled open cleanup, interrupt→resume
+  rewriting all changed entries while requesting fewer pieces, successful
+  cleanup, explicit/option discard forcing a fresh full download, auto-path
+  resume+cleanup, and forced-reinstall cleanup with temp-file check, plus
+  parser/state-collision/traversal unit tests. README and AGENTS architecture
+  updated.
+
 ## In progress
 
-- None; T8 (`verify`, C12) is complete: core verification/repair, CLI
-  `verify [--repair]`, TUI/GUI verify flows and result screens, and tests for
-  local ZIP/7z detection, repair preserving unrelated files, and clean reports.
+- None; T9 (resume, C13) is complete. T8 (`verify`, C12) was completed earlier.
 
 ## Next
 
-1. Optional features follow `PLAN.md` dependencies (T7–T16, then T17 release
-   hardening).
+1. Next optional tasks: T10 (transfer limits/network settings), T11
+   (profiles), T12/T13 (rollback, filters), T14 (multi-volume), T15 (`doctor`),
+   T16 (SHA-256), then T17 release hardening, per `PLAN.md` dependencies.
 
 ## Blocked / Open questions
 

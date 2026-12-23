@@ -443,6 +443,7 @@ fn torrent_config(req: &RunRequest, save_dir: &Path) -> Result<TorrentConfig, Fl
         enable_lsd: req.lsd,
         enable_upnp: false,
         timeout: Duration::from_secs(TORRENT_TIMEOUT_SECS),
+        ..TorrentConfig::default()
     })
 }
 

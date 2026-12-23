@@ -129,6 +129,17 @@ struct TargetArgs {
     confirm_low_space_risk: bool,
 }
 
+#[derive(Args, Clone, Copy, Default)]
+struct ResumeArgs {
+    /// Persist partial torrent downloads so an interrupted update can resume
+    #[arg(long, conflicts_with = "discard_resume")]
+    resume: bool,
+
+    /// Discard saved torrent resume data for this source before starting
+    #[arg(long)]
+    discard_resume: bool,
+}
+
 #[derive(Args)]
 struct PlanArgs {
     #[command(flatten)]
@@ -140,6 +151,9 @@ struct UpdateArgs {
     #[command(flatten)]
     target: TargetArgs,
 
+    #[command(flatten)]
+    resume: ResumeArgs,
+
     /// Simulate: show planned changes but do not touch the target directory
     #[arg(long)]
     dry_run: bool,
@@ -149,6 +163,9 @@ struct UpdateArgs {
 struct InstallArgs {
     #[command(flatten)]
     target: TargetArgs,
+
+    #[command(flatten)]
+    resume: ResumeArgs,
 
     /// Replace an existing non-empty target directory
     #[arg(long)]
@@ -442,7 +459,11 @@ fn completion_prompt_enabled() -> bool {
         .unwrap_or(false)
 }
 
-fn torrent_config(target: &TargetArgs, work: &WorkDir) -> Result<TorrentConfig> {
+fn torrent_config(
+    target: &TargetArgs,
+    work: &WorkDir,
+    resume: ResumeArgs,
+) -> Result<TorrentConfig> {
     Ok(TorrentConfig {
         save_dir: work.path().to_path_buf(),
         listen_port: torrent::pick_free_port().context("cannot pick a free local port")?,
@@ -451,7 +472,42 @@ fn torrent_config(target: &TargetArgs, work: &WorkDir) -> Result<TorrentConfig> 
         enable_lsd: target.lsd,
         enable_upnp: false,
         timeout: Duration::from_secs(target.timeout.max(1)),
+        resume_root: (resume.resume || resume.discard_resume)
+            .then(gameup::resume::default_root),
+        discard_resume: resume.discard_resume,
+        cancel: None,
     })
+}
+
+/// Report existing resume cache usage and how to continue or discard it.
+fn print_resume_notice(spec: &TorrentSourceSpec, resume: ResumeArgs) {
+    let root = gameup::resume::default_root();
+    let existing = match gameup::resume::lookup_source(&root, spec) {
+        Ok(info) => info,
+        Err(err) => {
+            eprintln!("Warning: cannot read saved resume data: {err}");
+            return;
+        }
+    };
+    match (resume.resume, resume.discard_resume, existing) {
+        (_, _, Some(info)) if resume.discard_resume => println!(
+            "Discarding saved resume data ({}) before starting fresh.",
+            human(info.allocated_bytes)
+        ),
+        (true, _, Some(info)) => println!(
+            "Continuing from saved partial torrent download ({} saved).",
+            human(info.allocated_bytes)
+        ),
+        (true, _, None) => println!(
+            "Resume is enabled: partial torrent data will be kept if the update is interrupted."
+        ),
+        (false, false, Some(info)) => println!(
+            "Saved resume data is available ({}); pass --resume to continue it or \
+             --discard-resume to remove it.",
+            human(info.allocated_bytes)
+        ),
+        _ => {}
+    }
 }
 
 fn cmd_plan(target: TargetArgs) -> Result<()> {
@@ -459,7 +515,7 @@ fn cmd_plan(target: TargetArgs) -> Result<()> {
     if let Some(code_text) = &target.share_code {
         let code = ShareCode::decode(code_text)?;
         let work = WorkDir::create(&target)?;
-        let config = torrent_config(&target, &work)?;
+        let config = torrent_config(&target, &work, ResumeArgs::default())?;
         let progress = share_progress();
         share::plan_share_update(
             &code,
@@ -497,8 +553,9 @@ fn cmd_plan(target: TargetArgs) -> Result<()> {
 
     // Torrent target: open session, probe format, plan according to format.
     let spec = resolve_torrent_spec(&target)?;
+    print_resume_notice(&spec, ResumeArgs::default());
     let work = WorkDir::create(&target)?;
-    let config = torrent_config(&target, &work)?;
+    let config = torrent_config(&target, &work, ResumeArgs::default())?;
     let mut reader = TorrentReader::open(spec, config)?;
     let format = match reinstall::format_from_name(&reader.file_name) {
         Some(f) => Some(f),
@@ -550,7 +607,7 @@ fn receive_share_code(target: &TargetArgs) -> Result<()> {
         .context("share-code source is missing")?;
     let code = ShareCode::decode(code_text)?;
     let mut work = WorkDir::create(target)?;
-    let config = torrent_config(target, &work)?;
+    let config = torrent_config(target, &work, ResumeArgs::default())?;
     let progress = share_progress();
     share::receive_share_update(
         &code,
@@ -563,9 +620,13 @@ fn receive_share_code(target: &TargetArgs) -> Result<()> {
 }
 
 fn cmd_update(args: UpdateArgs) -> Result<()> {
-    let target = args.target;
+    let UpdateArgs {
+        target,
+        resume,
+        dry_run,
+    } = args;
     require_source(&target)?;
-    if args.dry_run {
+    if dry_run {
         return cmd_plan(target);
     }
     if target.share_code.is_some() {
@@ -597,8 +658,9 @@ fn cmd_update(args: UpdateArgs) -> Result<()> {
     }
 
     let spec = resolve_torrent_spec(&target)?;
+    print_resume_notice(&spec, resume);
     let mut work = WorkDir::create(&target)?;
-    let config = torrent_config(&target, &work)?;
+    let config = torrent_config(&target, &work, resume)?;
     match updater::update_from_torrent_auto(
         spec,
         config,
@@ -620,7 +682,11 @@ fn cmd_update(args: UpdateArgs) -> Result<()> {
 }
 
 fn cmd_install(args: InstallArgs) -> Result<()> {
-    let target = args.target;
+    let InstallArgs {
+        target,
+        resume,
+        force,
+    } = args;
     require_source(&target)?;
     match std::fs::metadata(&target.target_dir) {
         Ok(meta) if meta.is_dir() => {
@@ -628,7 +694,7 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
                 .with_context(|| format!("cannot read '{}'", target.target_dir.display()))?
                 .next()
                 .is_some();
-            if non_empty && !args.force {
+            if non_empty && !force {
                 bail!(
                     "target directory '{}' already exists and is not empty; pass --force to install over it",
                     target.target_dir.display()
@@ -652,7 +718,7 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
     let progress = make_progress(true);
     if let Some(archive) = &target.archive {
         match reinstall::detect_format(archive)? {
-            ArchiveFormat::Zip if !args.force => {
+            ArchiveFormat::Zip if !force => {
                 let mut options = selective_options(&target);
                 options.delete_orphans = true;
                 updater::selective_update_from_archive(
@@ -675,8 +741,9 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
     }
 
     let spec = resolve_torrent_spec(&target)?;
+    print_resume_notice(&spec, resume);
     let mut work = WorkDir::create(&target)?;
-    let config = torrent_config(&target, &work)?;
+    let config = torrent_config(&target, &work, resume)?;
     let mut selective = selective_options(&target);
     selective.delete_orphans = true;
     match updater::update_from_torrent_auto(
@@ -685,7 +752,7 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
         &target.target_dir,
         &selective,
         &reinstall_options(&target),
-        args.force,
+        force,
         &progress,
     )? {
         updater::UpdateOutcome::Selective(_) | updater::UpdateOutcome::Reinstall(_) => {}
@@ -721,7 +788,7 @@ fn verify_target(target: &TargetArgs) -> Result<VerificationReport> {
     if let Some(code_text) = &target.share_code {
         let code = ShareCode::decode(code_text)?;
         let work = WorkDir::create(target)?;
-        let config = torrent_config(target, &work)?;
+        let config = torrent_config(target, &work, ResumeArgs::default())?;
         let report = verify::verify_share_code(
             &code,
             config,
@@ -743,7 +810,7 @@ fn verify_target(target: &TargetArgs) -> Result<VerificationReport> {
     }
     let spec = resolve_torrent_spec(target)?;
     let work = WorkDir::create(target)?;
-    let config = torrent_config(target, &work)?;
+    let config = torrent_config(target, &work, ResumeArgs::default())?;
     Ok(verify::verify_torrent(
         spec,
         config,
@@ -758,7 +825,7 @@ fn repair_target(target: &TargetArgs) -> Result<()> {
     if let Some(code_text) = &target.share_code {
         let code = ShareCode::decode(code_text)?;
         let mut work = WorkDir::create(target)?;
-        let config = torrent_config(target, &work)?;
+        let config = torrent_config(target, &work, ResumeArgs::default())?;
         let progress = share_progress();
         verify::repair_share_code(
             &code,
@@ -783,7 +850,7 @@ fn repair_target(target: &TargetArgs) -> Result<()> {
     }
     let spec = resolve_torrent_spec(target)?;
     let mut work = WorkDir::create(target)?;
-    let config = torrent_config(target, &work)?;
+    let config = torrent_config(target, &work, ResumeArgs::default())?;
     verify::repair_torrent(
         spec,
         config,

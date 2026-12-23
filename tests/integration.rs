@@ -469,6 +469,7 @@ fn torrent_selective_update_transfers_fewer_bytes_than_archive() {
         enable_lsd: false,
         enable_upnp: false,
         timeout: Duration::from_secs(60),
+        ..TorrentConfig::default()
     };
     let (progress, events) = collect_events();
     let report = updater::selective_update_from_torrent(
@@ -1066,6 +1067,7 @@ fn leech_session_on_existing_save_data_does_not_hang() {
         enable_lsd: false,
         enable_upnp: false,
         timeout: Duration::from_secs(15),
+        ..TorrentConfig::default()
     };
 
     // First session: plans (and downloads into save_dir), like the TUI plan.

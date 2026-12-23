@@ -6,9 +6,12 @@
 //! transfer strictly less than the full archive.
 
 use crate::lt::{LtEvent, LtSession, LtStatus};
+use crate::resume::{self, ResumeState};
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, thiserror::Error)]
@@ -17,6 +20,8 @@ pub enum TorrentError {
     Backend(String),
     #[error("torrent error: {0}")]
     Torrent(String),
+    #[error("download interrupted")]
+    Interrupted,
     #[error("timed out after {0:?} waiting for {1}")]
     Timeout(Duration, String),
     #[error(
@@ -49,6 +54,14 @@ pub struct TorrentConfig {
     pub enable_upnp: bool,
     /// Timeout for waiting on metadata and on each batch of requested pieces.
     pub timeout: Duration,
+    /// Optional persistent resume storage (root directory). When set, the
+    /// downloaded sparse archive lives under `<root>/<source-key>` and is kept
+    /// if the update is interrupted; callers discard it after success.
+    pub resume_root: Option<PathBuf>,
+    /// Discard any saved resume data for this source and start fresh.
+    pub discard_resume: bool,
+    /// Cooperative interruption flag checked while waiting for pieces.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Default for TorrentConfig {
@@ -61,6 +74,9 @@ impl Default for TorrentConfig {
             enable_lsd: false,
             enable_upnp: false,
             timeout: Duration::from_secs(600),
+            resume_root: None,
+            discard_resume: false,
+            cancel: None,
         }
     }
 }
@@ -95,6 +111,7 @@ pub struct PieceFetcher {
     pieces_requested: usize,
     requested_bytes: u64,
     error: Option<String>,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl PieceFetcher {
@@ -118,6 +135,25 @@ impl PieceFetcher {
             pieces_requested: 0,
             requested_bytes: 0,
             error: None,
+            cancel: None,
+        }
+    }
+
+    pub fn set_cancel(&mut self, cancel: Option<Arc<AtomicBool>>) {
+        self.cancel = cancel;
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
+    fn check_cancel(&self) -> Result<(), TorrentError> {
+        if self.is_cancelled() {
+            Err(TorrentError::Interrupted)
+        } else {
+            Ok(())
         }
     }
 
@@ -169,15 +205,24 @@ impl PieceFetcher {
 
     /// Select exactly `pieces` and leave every other piece at priority 0.
     fn request_pieces(&mut self, pieces: &[usize]) -> Result<(), TorrentError> {
+        self.check_cancel()?;
         let mut newly_requested = false;
         for &p in pieces {
+            self.check_cancel()?;
             if p >= self.num_pieces {
                 return Err(TorrentError::Torrent(format!(
                     "piece {p} out of range ({})",
                     self.num_pieces
                 )));
             }
-            if !self.requested[p] && !self.have[p] {
+            if !self.have[p] && !self.requested[p] {
+                // After a resumed session libtorrent has already hash-checked
+                // the saved pieces. Pieces already present on disk are not
+                // requested from the swarm and do not count as transferred.
+                if self.session.have_piece(p) {
+                    self.mark_have(p);
+                    continue;
+                }
                 self.requested[p] = true;
                 self.pieces_requested += 1;
                 self.requested_bytes += self.piece_size_at(p);
@@ -213,6 +258,7 @@ impl PieceFetcher {
         let deadline = Instant::now() + self.timeout;
         let mut last_reconnect = Instant::now();
         loop {
+            self.check_cancel()?;
             self.pump();
             if self.have[piece] || self.session.have_piece(piece) {
                 self.have[piece] = true;
@@ -255,12 +301,14 @@ impl PieceFetcher {
         }
         self.request_pieces(pieces)?;
         for &piece in pieces {
+            self.check_cancel()?;
             self.wait_for_piece(piece)?;
         }
         Ok(())
     }
 
     fn get_piece(&mut self, piece: usize) -> Result<&[u8], TorrentError> {
+        self.check_cancel()?;
         if !self.cache.contains_key(&piece) {
             self.ensure_piece(piece)?;
             let data = self
@@ -304,13 +352,81 @@ pub struct TorrentReader {
     pub total_size: u64,
     pub file_name: String,
     pos: u64,
+    /// Resume storage (root, key) owned by this session, removed by callers
+    /// after a successful update or explicit discard.
+    resume: Option<(PathBuf, String)>,
+}
+
+/// Removes a freshly created resume data directory and state file if opening
+/// fails before the state is committed; disarmed once the state is written or
+/// reused.
+struct NewResumeDirGuard(Option<(PathBuf, String)>);
+
+impl Drop for NewResumeDirGuard {
+    fn drop(&mut self) {
+        if let Some((root, key)) = self.0.take() {
+            let _ = resume::discard(&root, &key);
+        }
+    }
+}
+
+fn io_from_torrent(err: TorrentError) -> io::Error {
+    // Do not use ErrorKind::Interrupted: std readers retry on it, which would
+    // spin forever on a cancelled download. Callers map cancellation from the
+    // shared flag and the TorrentError value.
+    io::Error::other(err)
+}
+
+fn cancel_requested(cancel: Option<&Arc<AtomicBool>>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
 impl TorrentReader {
     /// Create the session, add the torrent and wait until metadata (and the
     /// single-file layout) is available. Does not download any content pieces.
+    ///
+    /// With [`TorrentConfig::resume_root`] set, the sparse archive lives in a
+    /// stable per-info-hash resume directory so an interrupted transfer can be
+    /// continued on the next run.
     pub fn open(spec: TorrentSourceSpec, config: TorrentConfig) -> Result<Self, TorrentError> {
         std::fs::create_dir_all(&config.save_dir)?;
+        let resume_key = config.resume_root.as_ref().map(|_| resume::source_key(&spec));
+        let mut new_dir: Option<(PathBuf, String)> = None;
+        let save_dir = if let Some(root) = &config.resume_root {
+            let key = resume_key.as_deref().unwrap_or_default();
+            let dir = resume::entry_dir(root, key)
+                .map_err(|e| TorrentError::Torrent(format!("invalid resume key: {e}")))?;
+            if config.discard_resume {
+                resume::discard(root, key).map_err(|e| {
+                    TorrentError::Torrent(format!("cannot discard saved resume data: {e}"))
+                })?;
+            } else {
+                let reusable = match resume::lookup(root, key) {
+                    Ok(info) => info.is_some(),
+                    Err(err) => {
+                        return Err(TorrentError::Torrent(format!(
+                            "cannot read saved resume data: {err}"
+                        )));
+                    }
+                };
+                if !reusable {
+                    // Remove stale/corrupt/empty artifacts before a fresh start.
+                    resume::discard(root, key).map_err(|e| {
+                        TorrentError::Torrent(format!("cannot clear stale resume data: {e}"))
+                    })?;
+                }
+            }
+            let existed = dir.exists();
+            std::fs::create_dir_all(&dir)?;
+            if !existed {
+                new_dir = Some((root.clone(), key.to_string()));
+            }
+            dir
+        } else {
+            config.save_dir.clone()
+        };
+        let mut new_dir_guard = NewResumeDirGuard(new_dir);
+
         let mut session = LtSession::new(
             config.listen_port,
             config.enable_dht,
@@ -320,16 +436,19 @@ impl TorrentReader {
         .map_err(|e| TorrentError::Backend(e.to_string()))?;
         match &spec {
             TorrentSourceSpec::Bytes(bytes) => session
-                .add_torrent_bytes(bytes, &config.save_dir, false, &config.initial_peers)
+                .add_torrent_bytes(bytes, &save_dir, false, &config.initial_peers)
                 .map_err(|e| TorrentError::Backend(e.to_string()))?,
             TorrentSourceSpec::Magnet(uri) => session
-                .add_magnet(uri, &config.save_dir, &config.initial_peers, true)
+                .add_magnet(uri, &save_dir, &config.initial_peers, true)
                 .map_err(|e| TorrentError::Backend(e.to_string()))?,
         }
 
         let deadline = Instant::now() + config.timeout;
         let mut have_events = Vec::new();
         let meta = loop {
+            if cancel_requested(config.cancel.as_ref()) {
+                return Err(TorrentError::Interrupted);
+            }
             session.tick();
             while let Some(ev) = session.pop_event() {
                 if let LtEvent::PieceFinished(p) = ev {
@@ -375,6 +494,38 @@ impl TorrentReader {
             ));
         }
 
+        let resume = if let (Some(root), Some(key)) = (&config.resume_root, &resume_key) {
+            let state = ResumeState {
+                version: resume::RESUME_VERSION,
+                info_hash: key.clone(),
+                name: session.torrent_name().unwrap_or_default(),
+                file_name: file_name.clone(),
+                piece_length: meta.piece_length,
+                num_pieces: meta.num_pieces,
+                total_size: meta.total_size,
+            };
+            match resume::lookup(root, key) {
+                Ok(Some(info)) if info.state == state => {}
+                Ok(_) => {
+                    // Corrupt or stale state is replaced; libtorrent re-checks
+                    // the sparse data file and keeps only valid pieces.
+                    resume::write_state(root, key, &state).map_err(|e| {
+                        TorrentError::Torrent(format!("cannot save resume state: {e}"))
+                    })?;
+                }
+                Err(err) => {
+                    return Err(TorrentError::Torrent(format!(
+                        "cannot read saved resume state: {err}"
+                    )));
+                }
+            }
+            // The directory now holds committed resume state; keep it.
+            new_dir_guard.0 = None;
+            Some((root.clone(), key.clone()))
+        } else {
+            None
+        };
+
         let mut fetcher = PieceFetcher::new(
             session,
             meta.piece_length,
@@ -382,18 +533,27 @@ impl TorrentReader {
             meta.total_size,
             config.timeout,
         );
+        fetcher.set_cancel(config.cancel.clone());
         for p in have_events {
             fetcher.mark_have(p);
         }
         Ok(Self {
             fetcher,
-            save_dir: config.save_dir,
+            save_dir,
             piece_length: meta.piece_length,
             num_pieces: meta.num_pieces,
             total_size: meta.total_size,
             file_name,
             pos: 0,
+            resume,
         })
+    }
+
+    /// Resume storage root and key owned by this session, if resume is enabled.
+    pub fn resume_location(&self) -> Option<(&Path, &str)> {
+        self.resume
+            .as_ref()
+            .map(|(root, key)| (root.as_path(), key.as_str()))
     }
 
     /// Number of distinct pieces requested from the swarm so far.
@@ -419,6 +579,9 @@ impl TorrentReader {
 
 impl Read for TorrentReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.fetcher.is_cancelled() {
+            return Err(io::Error::other("torrent download cancelled"));
+        }
         if buf.is_empty() || self.pos >= self.total_size {
             return Ok(0);
         }
@@ -432,13 +595,13 @@ impl Read for TorrentReader {
         );
         self.fetcher
             .request_pieces(&read_pieces)
-            .map_err(io::Error::other)?;
+            .map_err(io_from_torrent)?;
         let mut done = 0usize;
         while done < want {
             let piece = (self.pos / self.piece_length) as usize;
             let within = (self.pos % self.piece_length) as usize;
             let (copied, advance) = {
-                let data = self.fetcher.get_piece(piece).map_err(io::Error::other)?;
+                let data = self.fetcher.get_piece(piece).map_err(io_from_torrent)?;
                 if within >= data.len() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,

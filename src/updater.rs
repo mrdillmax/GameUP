@@ -17,7 +17,7 @@ use crate::ziparch::{self, ZipArchive, ZipEntry, ZipError};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +34,10 @@ pub enum UpdateError {
     FileFailed { path: PathBuf, message: String },
     #[error("unsupported archive: {0}")]
     UnsupportedArchive(String),
+    #[error("update interrupted")]
+    Interrupted,
+    #[error("resume error: {0}")]
+    Resume(#[from] crate::resume::ResumeError),
     #[error("reinstall error: {0}")]
     Reinstall(#[from] crate::reinstall::ReinstallError),
     #[error(transparent)]
@@ -401,7 +405,50 @@ pub fn selective_update_from_reader<R: Read + Seek>(
     options: &SelectiveOptions,
     progress: &Progress,
 ) -> Result<UpdateReport, UpdateError> {
-    selective_update_from_reader_with_work(reader, archive_len, game_dir, options, None, progress)
+    selective_update_from_reader_with_work(
+        reader,
+        archive_len,
+        game_dir,
+        options,
+        None,
+        None,
+        progress,
+    )
+}
+
+fn cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+fn reader_io_error(cancel: Option<&AtomicBool>, err: std::io::Error) -> UpdateError {
+    if cancelled(cancel) {
+        UpdateError::Interrupted
+    } else {
+        UpdateError::Io(err)
+    }
+}
+
+fn open_reader(
+    spec: TorrentSourceSpec,
+    config: TorrentConfig,
+) -> Result<TorrentReader, UpdateError> {
+    TorrentReader::open(spec, config).map_err(|err| match err {
+        TorrentError::Interrupted => UpdateError::Interrupted,
+        other => UpdateError::Torrent(other),
+    })
+}
+
+fn resume_location(reader: &TorrentReader) -> Option<(std::path::PathBuf, String)> {
+    reader
+        .resume_location()
+        .map(|(root, key)| (root.to_path_buf(), key.to_string()))
+}
+
+fn discard_resume(location: Option<(std::path::PathBuf, String)>) -> Result<(), UpdateError> {
+    if let Some((root, key)) = location {
+        crate::resume::discard(&root, &key)?;
+    }
+    Ok(())
 }
 
 fn selective_update_from_reader_with_work<R: Read + Seek>(
@@ -410,8 +457,31 @@ fn selective_update_from_reader_with_work<R: Read + Seek>(
     game_dir: &Path,
     options: &SelectiveOptions,
     work_dir: Option<&Path>,
+    cancel: Option<&AtomicBool>,
     progress: &Progress,
 ) -> Result<UpdateReport, UpdateError> {
+    let result = selective_update_inner(
+        reader, archive_len, game_dir, options, work_dir, cancel, progress,
+    );
+    match result {
+        Err(_) if cancelled(cancel) => Err(UpdateError::Interrupted),
+        Err(UpdateError::Torrent(TorrentError::Interrupted)) => Err(UpdateError::Interrupted),
+        other => other,
+    }
+}
+
+fn selective_update_inner<R: Read + Seek>(
+    reader: &mut R,
+    archive_len: u64,
+    game_dir: &Path,
+    options: &SelectiveOptions,
+    work_dir: Option<&Path>,
+    cancel: Option<&AtomicBool>,
+    progress: &Progress,
+) -> Result<UpdateReport, UpdateError> {
+    if cancelled(cancel) {
+        return Err(UpdateError::Interrupted);
+    }
     let (archive, manifest, plan) =
         prepare(reader, archive_len, game_dir, options, work_dir, progress)?;
     diff::enforce_deletion_confirmation(&plan.delete_files, options.deletion.confirm_delete)?;
@@ -429,6 +499,9 @@ fn selective_update_from_reader_with_work<R: Read + Seek>(
     }
 
     for (index, change) in manifest.changed.iter().enumerate() {
+        if cancelled(cancel) {
+            return Err(UpdateError::Interrupted);
+        }
         let mut entry = change.entry.clone();
         progress.emit(&UpdateEvent::FileStarted {
             index,
@@ -461,6 +534,10 @@ fn selective_update_from_reader_with_work<R: Read + Seek>(
             path: change.local_path.clone(),
             uncompressed_size: entry.uncompressed_size,
         });
+    }
+
+    if cancelled(cancel) {
+        return Err(UpdateError::Interrupted);
     }
 
     if !options.disk.low_space_mode {
@@ -533,7 +610,7 @@ pub fn plan_from_torrent(
     options: &SelectiveOptions,
     progress: &Progress,
 ) -> Result<PlanResult, UpdateError> {
-    let reader = TorrentReader::open(spec, config)?;
+    let reader = open_reader(spec, config)?;
     plan_from_open_torrent(reader, game_dir, options, progress)
 }
 
@@ -582,6 +659,7 @@ pub fn plan_from_open_torrent(
         Some(&save_dir),
         progress,
     );
+    // Planning is read-only for the target and leaves any resume data in place.
     let transfer = transfer_stats(&mut reader, archive_len, piece_length, total_pieces);
     let (_archive, _manifest, plan) = result?;
     Ok(PlanResult {
@@ -598,7 +676,9 @@ pub fn selective_update_from_torrent(
     options: &SelectiveOptions,
     progress: &Progress,
 ) -> Result<UpdateReport, UpdateError> {
-    let mut reader = TorrentReader::open(spec, config)?;
+    let cancel = config.cancel.clone();
+    let mut reader = open_reader(spec, config)?;
+    let resume = resume_location(&reader);
     let piece_length = reader.piece_length;
     let total_pieces = reader.num_pieces;
     let archive_len = reader.total_size;
@@ -614,11 +694,14 @@ pub fn selective_update_from_torrent(
         game_dir,
         options,
         Some(&save_dir),
+        cancel.as_deref(),
         progress,
     );
     let transfer = transfer_stats(&mut reader, archive_len, piece_length, total_pieces);
     let mut report = result?;
     report.torrent = Some(transfer);
+    drop(reader);
+    discard_resume(resume)?;
     Ok(report)
 }
 
@@ -755,7 +838,10 @@ pub fn update_from_torrent_auto(
     progress: &Progress,
 ) -> Result<UpdateOutcome, UpdateError> {
     let save_dir = config.save_dir.clone();
-    let mut reader = TorrentReader::open(spec, config)?;
+    let cancel = config.cancel.clone();
+    let mut reader = open_reader(spec, config)?;
+    let storage_dir = reader.save_dir.clone();
+    let resume = resume_location(&reader);
     let piece_length = reader.piece_length;
     let total_pieces = reader.num_pieces;
     let archive_len = reader.total_size;
@@ -771,7 +857,9 @@ pub fn update_from_torrent_auto(
         Some(f) => f,
         None => {
             let mut magic = [0u8; 6];
-            let n = reader.read(&mut magic)?;
+            let n = reader
+                .read(&mut magic)
+                .map_err(|err| reader_io_error(cancel.as_deref(), err))?;
             reader.seek(SeekFrom::Start(0))?;
             reinstall::detect_format_magic(&magic[..n]).ok_or_else(|| {
                 UpdateError::UnsupportedArchive(
@@ -788,12 +876,15 @@ pub fn update_from_torrent_auto(
             archive_len,
             game_dir,
             options,
-            Some(&save_dir),
+            Some(&storage_dir),
+            cancel.as_deref(),
             progress,
         );
         let transfer = transfer_stats(&mut reader, archive_len, piece_length, total_pieces);
         let mut report = result?;
         report.torrent = Some(transfer);
+        drop(reader);
+        discard_resume(resume)?;
         return Ok(UpdateOutcome::Selective(report));
     }
 
@@ -803,11 +894,13 @@ pub fn update_from_torrent_auto(
         format: format.label().to_string(),
     });
     let full_path = save_dir.join(format!("{}.full-{}", reader.file_name, std::process::id()));
-    {
+    let download = (|| -> Result<(), UpdateError> {
         let mut out = File::create(&full_path)?;
         let mut buf = vec![0u8; 1024 * 1024];
         loop {
-            let n = reader.read(&mut buf)?;
+            let n = reader
+                .read(&mut buf)
+                .map_err(|err| reader_io_error(cancel.as_deref(), err))?;
             if n == 0 {
                 break;
             }
@@ -815,12 +908,19 @@ pub fn update_from_torrent_auto(
         }
         out.flush()?;
         out.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = download {
+        let _ = fs::remove_file(&full_path);
+        return Err(err);
     }
     drop(reader);
     let reinstall_result =
         reinstall::reinstall_archive(&full_path, game_dir, reinstall_options, progress);
     let _ = fs::remove_file(&full_path);
-    Ok(UpdateOutcome::Reinstall(reinstall_result?))
+    let report = reinstall_result?;
+    discard_resume(resume)?;
+    Ok(UpdateOutcome::Reinstall(report))
 }
 
 #[cfg(test)]

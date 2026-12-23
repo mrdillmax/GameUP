@@ -50,6 +50,7 @@ fn config_for(dir: &Path, save_name: &str, listen_port: u16) -> TorrentConfig {
         enable_lsd: false,
         enable_upnp: false,
         timeout: Duration::from_secs(60),
+        ..TorrentConfig::default()
     }
 }
 

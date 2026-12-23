@@ -28,6 +28,13 @@ UI; the CLI subcommands below cover the same operations.
   differing pieces, write changed files atomically, and apply the deletion
   warning/keep-selection flow. Plans and progress are UI-agnostic events shared
   by the TUI and GUI.
+- **Resume interrupted torrent updates** is opt-in: `update`/`install` with
+  `--resume` keeps partial piece data in a stable per-info-hash cache
+  directory, the next `--resume` run continues from the pieces already saved,
+  and `--discard-resume` removes that saved data before starting fresh. Runs
+  without these flags leave no persistent cache; a later run reports any saved
+  resume data and its size so the user can choose `--resume` or
+  `--discard-resume`. Successful completion removes the resume artifacts.
 
 ## Commands
 
@@ -47,6 +54,9 @@ gameup plan --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/
 gameup update --archive app.zip --target-dir "/path/to/App" --confirm-delete
 gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/to/App"
 gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/to/App" --force-reinstall
+# Opt-in resume for interrupted torrent updates (discard starts fresh)
+gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --resume --target-dir "/path/to/App"
+gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --discard-resume --target-dir "/path/to/App"
 
 # Install into a new or empty directory (--force cleanly replaces a non-empty one)
 gameup install --archive app.zip --target-dir "/path/to/App"

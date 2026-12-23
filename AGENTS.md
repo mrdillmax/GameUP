@@ -42,6 +42,8 @@ Current baseline CLI architecture:
   exclusions, share-code encode/decode/fingerprint check, and receiver
   piece-hash planning/selective apply with C4/C5(deletion, manifest, disk
   budget) handling.
+- [`src/resume.rs`](src/resume.rs): opt-in interrupted-torrent resume state
+  keyed by v1 info-hash (sibling state file plus partial archive directory).
 - [`src/main.rs`](src/main.rs): `clap` CLI and output formatting.
 
 ## Invariants
