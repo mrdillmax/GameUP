@@ -10,6 +10,7 @@ use crate::diff::{
     self, ChangeReason, DeletionNotConfirmed, DeletionOptions, DiffManifest, DiffOptions,
 };
 use crate::disk::{self, DiskAccounting, DiskBudgetError, DiskBudgetOptions, SpaceOp};
+use crate::filter::FilterOptions;
 use crate::history::{self, HistoryOptions};
 use crate::manifest::ManifestError;
 use crate::reinstall::{self, ArchiveFormat, ReinstallOptions, ReinstallReport};
@@ -98,6 +99,8 @@ pub struct PlanSummary {
     pub free_disk_bytes: Option<u64>,
     /// Total size of the filesystem containing the game directory.
     pub disk_total_bytes: Option<u64>,
+    /// Effective opt-in include/exclude filters (empty when disabled).
+    pub filters: FilterOptions,
 }
 
 impl PlanSummary {
@@ -231,6 +234,8 @@ pub struct SelectiveOptions {
     pub history: HistoryOptions,
     /// Disk-space budget and low-space mode options.
     pub disk: DiskBudgetOptions,
+    /// Optional opt-in include/exclude filters (off by default).
+    pub filters: FilterOptions,
 }
 
 impl Default for SelectiveOptions {
@@ -242,6 +247,7 @@ impl Default for SelectiveOptions {
             use_manifest: false,
             history: HistoryOptions::default(),
             disk: DiskBudgetOptions::default(),
+            filters: FilterOptions::default(),
         }
     }
 }
@@ -312,6 +318,7 @@ pub(crate) fn plan_from_manifest(
         history_bytes: 0,
         free_disk_bytes: None,
         disk_total_bytes: None,
+        filters: FilterOptions::default(),
     }
 }
 
@@ -319,6 +326,7 @@ fn diff_options(options: &SelectiveOptions) -> DiffOptions {
     DiffOptions {
         include_prefix: options.include_prefix.clone(),
         compute_delete_list: options.delete_orphans,
+        filters: options.filters.clone(),
     }
 }
 
@@ -374,6 +382,7 @@ fn prepare<R: Read + Seek>(
     let mut plan = plan_from_manifest(archive_len, archive.entries.len(), &manifest);
     plan.kept_files = kept_files;
     plan.detected_prefix = detected_prefix;
+    plan.filters = options.filters.clone();
     if let Some(wd) = work_dir
         && disk::same_filesystem(wd, game_dir)
     {
@@ -604,7 +613,11 @@ fn selective_update_inner<R: Read + Seek>(
             .include_prefix
             .as_deref()
             .or(plan.detected_prefix.as_deref());
-        let install_manifest = diff::build_install_manifest(&archive.entries, effective_prefix)?;
+        let install_manifest = diff::build_install_manifest(
+            &archive.entries,
+            effective_prefix,
+            &options.filters,
+        )?;
         install_manifest.save(game_dir)?;
     }
 

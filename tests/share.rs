@@ -1707,6 +1707,8 @@ fn shared_flow_plan_and_run_work_use_share_code_source() {
         upload_limit_kib: 0,
         max_connections: 0,
         listen_port: 0,
+        include_filters: vec![],
+        exclude_filters: vec![],
     };
     let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let events_plan = events.clone();

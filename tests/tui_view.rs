@@ -10,6 +10,7 @@ use gameup::diff::ChangeReason;
 use gameup::disk::DiskAccounting;
 use gameup::tui::model::{Confirm, Model, PlanOutcome, RunOutcome, Screen};
 use gameup::tui::view;
+use gameup::filter::FilterOptions;
 use gameup::updater::{PlanSummary, PlannedChange, UpdateEvent, UpdateReport};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -106,6 +107,7 @@ fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
         history_bytes: 0,
         free_disk_bytes: Some(1_000_000),
         disk_total_bytes: Some(10_000_000),
+        filters: Default::default(),
     }
 }
 
@@ -230,16 +232,26 @@ fn torrent_options_show_dht_lsd_and_peers_rows() {
     model.set_size(80, 24);
     to_torrent_options(&mut model, "game.torrent", "/tmp/target");
     let (lines, _) = render(&model, 80, 24);
-    assert!(lines[8].contains("Enable DHT"), "{}", lines[8]);
     assert!(
-        lines[9].contains("Enable local peer discovery"),
-        "{}", lines[9]
+        lines[8].contains("Include filters"),
+        "{}",
+        lines[8]
     );
-    assert!(lines[10].contains("Peers"), "{}", lines[10]);
-    assert!(lines[11].contains("Download limit"), "{}", lines[11]);
-    assert!(lines[12].contains("Upload limit"), "{}", lines[12]);
-    assert!(lines[13].contains("Max connections"), "{}", lines[13]);
-    assert!(lines[14].contains("Listen port"), "{}", lines[14]);
+    assert!(
+        lines[9].contains("Exclude filters"),
+        "{}",
+        lines[9]
+    );
+    assert!(lines[10].contains("Enable DHT"), "{}", lines[10]);
+    assert!(
+        lines[11].contains("Enable local peer discovery"),
+        "{}", lines[11]
+    );
+    assert!(lines[12].contains("Peers"), "{}", lines[12]);
+    assert!(lines[13].contains("Download limit"), "{}", lines[13]);
+    assert!(lines[14].contains("Upload limit"), "{}", lines[14]);
+    assert!(lines[15].contains("Max connections"), "{}", lines[15]);
+    assert!(lines[16].contains("Listen port"), "{}", lines[16]);
 }
 
 #[test]
@@ -304,6 +316,73 @@ fn plan_screen_shows_summary_lists_marks_and_disk_impact() {
         "kept deletion row shows its mark: {joined}"
     );
     assert!(lines[22].contains("Start") && lines[22].contains("Back"));
+}
+
+#[test]
+fn filtered_plan_screen_shows_effective_filter_warning_and_lists() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Enter));
+    let mut plan = plan_summary(2, 1);
+    plan.filters = FilterOptions {
+        include: vec!["**/*.txt".into()],
+        exclude: vec!["*.bin".into()],
+    };
+    model.apply_plan_result(Ok(PlanOutcome::Selective { plan }));
+    let (lines, _) = render(&model, 80, 24);
+    assert!(
+        lines[2].contains("Filters: include: **/*.txt; exclude: *.bin"),
+        "effective filter row: {}",
+        lines[2]
+    );
+    assert!(
+        lines[3].contains("partial install can break the program"),
+        "partial-install warning row: {}",
+        lines[3]
+    );
+    assert!(
+        lines[4].contains("Disk impact"),
+        "disk row below filter rows: {}",
+        lines[4]
+    );
+    let joined = lines.join("\n");
+    assert!(joined.contains("file0.txt") && joined.contains("file1.txt"));
+    assert!(joined.contains("old0.bin"));
+    let regions = model.regions();
+    assert!(
+        lines[regions.plan_changes.y as usize].contains("Changes"),
+        "changes header stays on its hit region: {}",
+        lines[regions.plan_changes.y as usize]
+    );
+    assert!(
+        lines[regions.plan_deletes.y as usize].contains("Deletions"),
+        "deletions header stays on its hit region: {}",
+        lines[regions.plan_deletes.y as usize]
+    );
+    assert!(lines[22].contains("Start") && lines[22].contains("Back"));
+}
+
+#[test]
+fn options_screen_warns_when_filter_inputs_are_active() {
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    to_options(&mut model, "game.zip", "/tmp/target");
+    for _ in 0..5 {
+        model.handle_key(key(KeyCode::Down));
+    }
+    for ch in "**/*.txt".chars() {
+        model.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    for ch in "*.bin".chars() {
+        model.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let (lines, _) = render(&model, 80, 24);
+    assert!(
+        lines[2].contains("partial install can break the program"),
+        "options warning row: {}",
+        lines[2]
+    );
 }
 
 #[test]

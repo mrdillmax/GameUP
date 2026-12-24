@@ -90,15 +90,19 @@ pub enum OptionRow {
     UploadLimit,
     MaxConnections,
     ListenPort,
+    IncludeFilters,
+    ExcludeFilters,
 }
 
 /// Rows shown in archive mode.
-const OPTION_ROWS_ARCHIVE: [OptionRow; 5] = [
+const OPTION_ROWS_ARCHIVE: [OptionRow; 7] = [
     OptionRow::ForceReinstall,
     OptionRow::Manifest,
     OptionRow::History,
     OptionRow::DeleteOrphans,
     OptionRow::LowSpace,
+    OptionRow::IncludeFilters,
+    OptionRow::ExcludeFilters,
 ];
 
 /// Rows shown in share-code mode (folder shares have no prefix/reinstall,
@@ -118,12 +122,14 @@ const OPTION_ROWS_SHARE: [OptionRow; 11] = [
 ];
 
 /// Rows shown in torrent mode (everything, including DHT/LSD/peers/network).
-const OPTION_ROWS_TORRENT: [OptionRow; 12] = [
+const OPTION_ROWS_TORRENT: [OptionRow; 14] = [
     OptionRow::ForceReinstall,
     OptionRow::Manifest,
     OptionRow::History,
     OptionRow::DeleteOrphans,
     OptionRow::LowSpace,
+    OptionRow::IncludeFilters,
+    OptionRow::ExcludeFilters,
     OptionRow::Dht,
     OptionRow::Lsd,
     OptionRow::Peers,
@@ -149,6 +155,8 @@ impl OptionRow {
             OptionRow::UploadLimit => "Upload limit (KiB/s, 0 = unlimited)",
             OptionRow::MaxConnections => "Max connections (0 = default)",
             OptionRow::ListenPort => "Listen port (0 = auto)",
+            OptionRow::IncludeFilters => "Include filters (space-separated globs, opt-in)",
+            OptionRow::ExcludeFilters => "Exclude filters (space-separated globs, opt-in)",
         }
     }
 
@@ -341,6 +349,8 @@ pub struct Model {
     upload_limit_input: TextInput,
     max_connections_input: TextInput,
     listen_port_input: TextInput,
+    include_filters_input: TextInput,
+    exclude_filters_input: TextInput,
     network_defaults: NetworkDefaults,
     confirm: Option<Confirm>,
     error: Option<String>,
@@ -399,6 +409,8 @@ impl Model {
             upload_limit_input: TextInput::from_text("0"),
             max_connections_input: TextInput::from_text("0"),
             listen_port_input: TextInput::from_text("0"),
+            include_filters_input: TextInput::new(),
+            exclude_filters_input: TextInput::new(),
             network_defaults: NetworkDefaults::default(),
             confirm: None,
             error: None,
@@ -449,8 +461,14 @@ impl Model {
         let w = self.size.width;
         let h = self.size.height;
         let body_w = w.saturating_sub(4);
-        let content_h = h.saturating_sub(5);
-        let half = content_h / 2;
+        let filtered = self
+            .plan
+            .as_ref()
+            .and_then(|view| view.outcome.plan())
+            .is_some_and(|plan| plan.filters.is_active());
+        let plan_top = if filtered { 5u16 } else { 3u16 };
+        let plan_h = h.saturating_sub(2).saturating_sub(plan_top);
+        let plan_half = plan_h / 2;
         let mx = w.saturating_sub(40) / 2;
         let my = h.saturating_sub(7) / 2;
         Regions {
@@ -475,8 +493,8 @@ impl Model {
                 .min(self.size.height.saturating_sub(5) as usize) as u16)
                 .map(|i| Rect::new(2, 3 + i, body_w, 1))
                 .collect(),
-            plan_changes: Rect::new(2, 3, body_w, half),
-            plan_deletes: Rect::new(2, 3 + half, body_w, content_h - half),
+            plan_changes: Rect::new(2, plan_top, body_w, plan_half),
+            plan_deletes: Rect::new(2, plan_top + plan_half, body_w, plan_h - plan_half),
             primary: Rect::new(w.saturating_sub(12), h.saturating_sub(2), 10, 1),
             secondary: Rect::new(w.saturating_sub(24), h.saturating_sub(2), 10, 1),
             confirm_yes: Rect::new(mx + 6, my + 4, 12, 1),
@@ -574,6 +592,10 @@ impl Model {
         self.upload_limit_input = TextInput::from_text(&opts.upload_limit_kib.to_string());
         self.max_connections_input = TextInput::from_text(&opts.max_connections.to_string());
         self.listen_port_input = TextInput::from_text(&opts.listen_port.to_string());
+        self.include_filters_input =
+            TextInput::from_text(&opts.include_filters.join(" "));
+        self.exclude_filters_input =
+            TextInput::from_text(&opts.exclude_filters.join(" "));
         self.plan = None;
         self.keep.clear();
         self.result = None;
@@ -1193,11 +1215,11 @@ impl Model {
             Screen::Source => {
                 if clicked {
                     if regions.source_tabs[0].contains(at) {
-                        self.source_mode = SourceMode::Archive;
+                        self.switch_source_mode(SourceMode::Archive);
                     } else if regions.source_tabs[1].contains(at) {
-                        self.source_mode = SourceMode::Torrent;
+                        self.switch_source_mode(SourceMode::Torrent);
                     } else if regions.source_tabs[2].contains(at) {
-                        self.source_mode = SourceMode::ShareCode;
+                        self.switch_source_mode(SourceMode::ShareCode);
                     } else if regions.input.contains(at) {
                         click_cursor(&mut self.source, &regions.input, mouse.column);
                     } else if regions.primary.contains(at) {
@@ -1620,11 +1642,12 @@ impl Model {
                 None
             }
             KeyCode::Tab => {
-                self.source_mode = match self.source_mode {
+                let next = match self.source_mode {
                     SourceMode::Archive => SourceMode::Torrent,
                     SourceMode::Torrent => SourceMode::ShareCode,
                     SourceMode::ShareCode => SourceMode::Archive,
                 };
+                self.switch_source_mode(next);
                 None
             }
             KeyCode::Enter if self.source.is_empty() => {
@@ -1688,6 +1711,17 @@ impl Model {
         }
     }
 
+    /// Switch the active source mode. Share-code sources have no archive
+    /// entries to filter, so filter inputs are cleared when switching to them
+    /// (the filter rows are hidden in that mode).
+    fn switch_source_mode(&mut self, mode: SourceMode) {
+        self.source_mode = mode;
+        if mode == SourceMode::ShareCode {
+            self.include_filters_input = TextInput::new();
+            self.exclude_filters_input = TextInput::new();
+        }
+    }
+
     /// Option rows visible for the current source mode, in display order.
     pub fn option_rows(&self) -> &[OptionRow] {
         match self.source_mode {
@@ -1739,6 +1773,8 @@ impl Model {
             OptionRow::UploadLimit => Some(&self.upload_limit_input),
             OptionRow::MaxConnections => Some(&self.max_connections_input),
             OptionRow::ListenPort => Some(&self.listen_port_input),
+            OptionRow::IncludeFilters => Some(&self.include_filters_input),
+            OptionRow::ExcludeFilters => Some(&self.exclude_filters_input),
             _ => None,
         }
     }
@@ -1750,6 +1786,8 @@ impl Model {
             OptionRow::UploadLimit => Some(&mut self.upload_limit_input),
             OptionRow::MaxConnections => Some(&mut self.max_connections_input),
             OptionRow::ListenPort => Some(&mut self.listen_port_input),
+            OptionRow::IncludeFilters => Some(&mut self.include_filters_input),
+            OptionRow::ExcludeFilters => Some(&mut self.exclude_filters_input),
             _ => None,
         }
     }
@@ -1809,7 +1847,10 @@ impl Model {
                     && let Some(input) = self.option_input_mut(row)
                 {
                     let event = KeyEvent::new(code, key.modifiers);
-                    if row == OptionRow::Peers {
+                    if matches!(
+                        row,
+                        OptionRow::Peers | OptionRow::IncludeFilters | OptionRow::ExcludeFilters
+                    ) {
                         apply_text_key(input, event);
                     } else {
                         apply_digit_key(input, event);
@@ -1920,6 +1961,18 @@ impl Model {
             upload_limit_kib,
             max_connections,
             listen_port,
+            include_filters: self
+                .include_filters_input
+                .text()
+                .split_whitespace()
+                .map(str::to_string)
+                .collect(),
+            exclude_filters: self
+                .exclude_filters_input
+                .text()
+                .split_whitespace()
+                .map(str::to_string)
+                .collect(),
         }
     }
 
@@ -1934,6 +1987,8 @@ impl Model {
         };
         self.options_selection = 0;
         self.peers_input = TextInput::new();
+        self.include_filters_input = TextInput::new();
+        self.exclude_filters_input = TextInput::new();
         self.reset_network_inputs();
         self.confirm = None;
         self.status = None;

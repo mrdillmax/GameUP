@@ -5,6 +5,7 @@
 
 use crate::diff::DeletionOptions;
 use crate::disk::DiskBudgetOptions;
+use crate::filter::{FilterError, FilterOptions};
 use crate::format::human;
 use crate::lt::NetworkLimits;
 use crate::reinstall::{self, ArchiveFormat, ReinstallOptions, ReinstallReport, ToolConfig};
@@ -58,6 +59,10 @@ pub enum FlowError {
     },
     #[error("cannot pick a free local port: {0}")]
     PickPort(std::io::Error),
+    #[error(transparent)]
+    Filter(#[from] FilterError),
+    #[error("--include/--exclude filters apply to archive/torrent sources, not share codes")]
+    FiltersNotSupportedForShare,
 }
 
 /// Action chosen from the main menu; drives the install target-directory
@@ -253,6 +258,10 @@ pub struct RunRequest {
     pub max_connections: u32,
     /// TCP listen port (`0` = pick a free local port).
     pub listen_port: u16,
+    /// Opt-in include filter globs (empty = all entries).
+    pub include_filters: Vec<String>,
+    /// Opt-in exclude filter globs (empty = none excluded).
+    pub exclude_filters: Vec<String>,
 }
 
 /// Result of the plan phase, ready for review on the plan screen.
@@ -355,6 +364,7 @@ pub fn selective_options(req: &RunRequest) -> SelectiveOptions {
         use_manifest: req.manifest,
         history: history_options(req),
         disk: disk_options(req),
+        filters: filter_options(req),
     }
 }
 
@@ -370,7 +380,26 @@ pub fn reinstall_options(req: &RunRequest) -> ReinstallOptions {
         use_manifest: req.manifest,
         history: history_options(req),
         disk: disk_options(req),
+        filters: filter_options(req),
     }
+}
+
+fn filter_options(req: &RunRequest) -> FilterOptions {
+    FilterOptions {
+        include: req.include_filters.clone(),
+        exclude: req.exclude_filters.clone(),
+    }
+}
+
+/// Validate opt-in filters before planning or touching anything; share-code
+/// sources have no archive entries to filter.
+fn validate_request_filters(req: &RunRequest) -> Result<(), FlowError> {
+    let filters = filter_options(req);
+    filters.validate()?;
+    if req.source_mode == SourceMode::ShareCode && filters.is_active() {
+        return Err(FlowError::FiltersNotSupportedForShare);
+    }
+    Ok(())
 }
 
 fn disk_options(req: &RunRequest) -> DiskBudgetOptions {
@@ -507,6 +536,7 @@ pub fn plan_work(
     save_dir: Option<&Path>,
     progress: &Progress,
 ) -> Result<PlanOutcome, FlowError> {
+    validate_request_filters(req)?;
     let selective = selective_options(req);
     let source = PathBuf::from(&req.source);
     match req.source_mode {
@@ -574,6 +604,7 @@ pub fn run_work(
     save_dir: Option<&Path>,
     progress: &Progress,
 ) -> Result<RunOutcome, FlowError> {
+    validate_request_filters(req)?;
     let selective = selective_options(req);
     let source = PathBuf::from(&req.source);
     match req.source_mode {
@@ -662,6 +693,14 @@ fn non_zip_message(format: Option<&ArchiveFormat>, req: &RunRequest, archive_siz
             human(archive_size)
         ));
     }
+    let filters = filter_options(req);
+    if filters.is_active() {
+        message.push_str(&format!(
+            "\nFilters: {}\nWarning: {}",
+            filters.describe(),
+            crate::filter::PARTIAL_WARNING
+        ));
+    }
     message
 }
 
@@ -672,6 +711,7 @@ pub fn verify_work(
     save_dir: Option<&Path>,
     progress: &Progress,
 ) -> Result<VerificationReport, FlowError> {
+    validate_request_filters(req)?;
     let selective = selective_options(req);
     let reinstall = reinstall_options(req);
     let source = PathBuf::from(&req.source);
@@ -727,6 +767,7 @@ pub fn repair_verify_work(
     save_dir: Option<&Path>,
     progress: &Progress,
 ) -> Result<VerificationReport, FlowError> {
+    validate_request_filters(req)?;
     let selective = selective_options(req);
     let reinstall = reinstall_options(req);
     let source = PathBuf::from(&req.source);

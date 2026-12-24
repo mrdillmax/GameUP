@@ -35,6 +35,25 @@ below only need `Enter`, `Tab`, `Down`, `y`, and typing paths.
 8. Confirm the result screen reports both files written, press `Enter`, and
    verify the files exist in the target directory.
 
+## Check include/exclude filters (opt-in)
+
+1. Reuse the `GAME.ZIP` fixture (or add a `.bin` file) and run the **Update**
+   flow against a target directory.
+2. On the options screen, move down past **Low-space mode** to the **Include
+   filters** and **Exclude filters** rows. Type `**/*.txt` in Include and a
+   matching pattern in Exclude (space-separated globs; leave both empty for a
+   default unfiltered run). Confirm the partial-install warning appears under
+   the rows.
+3. Press `Enter` to plan. The plan screen shows the effective filter and the
+   partial-install warning; only matching entries are listed as changes, and
+   existing local files for filtered-out archive entries are not deletion
+   targets.
+4. Run the update and verify only included files were written while excluded
+   local files remained untouched. Invalid patterns such as `/absolute` or
+   `../up` are rejected before planning.
+5. Check that switching to **Share code** hides the filter rows and clears any
+   entered filters (share codes have no archive entries to filter).
+
 ## Check against a loopback torrent
 
 1. In one terminal, seed the fixture archive:

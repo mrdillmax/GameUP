@@ -264,18 +264,18 @@ fn mouse_click_on_the_peers_row_places_the_cursor_in_the_text() {
     let mut model = Model::new();
     to_torrent_options(&mut model, "game.torrent", "/tmp/target", "");
 
-    // Move to the peers row (the torrent options include history now).
-    for _ in 0..7 {
+    // Move to the peers row (the torrent options include filters now).
+    for _ in 0..9 {
         model.handle_key(key(KeyCode::Down));
     }
-    assert_eq!(model.options_selection(), 7);
+    assert_eq!(model.options_selection(), 9);
     type_text(&mut model, "127.0.0.1:6881");
 
     // The row renders the selection prefix and the peers label before the
     // text; a click on the 4th character of the text must place the cursor
     // there, not somewhere inside the label.
     let r = model.regions();
-    let row = r.option_rows[7];
+    let row = r.option_rows[9];
     let column = row.x + peers_text_column() as u16 + 3;
     model.handle_mouse(&click_at(column, row.y));
     assert_eq!(model.text_cursor(), 3);
@@ -391,6 +391,7 @@ fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
         history_bytes: 0,
         free_disk_bytes: Some(1_000_000),
         disk_total_bytes: Some(10_000_000),
+        filters: Default::default(),
     }
 }
 
@@ -738,7 +739,7 @@ fn mouse_click_toggles_option_rows_and_starts_plan() {
     to_options(&mut model, "game.zip", "/tmp/target");
 
     let r = model.regions();
-    assert_eq!(r.option_rows.len(), 5);
+    assert_eq!(r.option_rows.len(), 7);
 
     // Clicking a checkbox row selects and toggles it.
     model.handle_mouse(&click(r.option_rows[1])); // manifest
@@ -892,6 +893,8 @@ fn reinstall_result_summarizes_extraction() {
             total_uncompressed: 800,
             archive_size: 400,
             reason: "selective extraction is not possible".into(),
+            filtered_preserved: vec![],
+            filtered_out_paths: vec![],
         },
         extracted_entries: 8,
         extracted_bytes: 800,
@@ -936,8 +939,11 @@ fn options_defaults_and_toggles() {
     // Selection clamps at the last row (no low-space confirm yet).
     model.handle_key(key(KeyCode::Down)); // low-space row index 4
     assert_eq!(model.options_selection(), 4);
+    model.handle_key(key(KeyCode::Down)); // include filters
+    model.handle_key(key(KeyCode::Down)); // exclude filters, last row
+    assert_eq!(model.options_selection(), 6);
     model.handle_key(key(KeyCode::Down));
-    assert_eq!(model.options_selection(), 4);
+    assert_eq!(model.options_selection(), 6);
 }
 
 #[test]
@@ -1013,15 +1019,15 @@ fn torrent_options_expose_peers_dht_and_lsd() {
     let mut model = Model::new();
     to_torrent_options(&mut model, "game.torrent", "/tmp/target", "Game/");
 
-    // Torrent mode has DHT, LSD, and peers rows after the common ones.
-    for _ in 0..5 {
+    // Torrent mode has DHT, LSD, and peers rows after the common + filter ones.
+    for _ in 0..7 {
         model.handle_key(key(KeyCode::Down));
     }
-    model.handle_key(key(KeyCode::Char(' '))); // DHT (row 5)
-    model.handle_key(key(KeyCode::Down)); // LSD (row 6)
+    model.handle_key(key(KeyCode::Char(' '))); // DHT (row 7)
+    model.handle_key(key(KeyCode::Down)); // LSD (row 8)
     model.handle_key(key(KeyCode::Char(' ')));
-    model.handle_key(key(KeyCode::Down)); // peers (row 7)
-    assert_eq!(model.options_selection(), 7);
+    model.handle_key(key(KeyCode::Down)); // peers (row 9)
+    assert_eq!(model.options_selection(), 9);
 
     // Printable keys type into the peers input.
     type_text(&mut model, "127.0.0.1:6881 10.0.0.2:51413");
@@ -1153,7 +1159,7 @@ fn text_cursor_follows_the_active_form_input() {
     // In torrent mode the peers row reports the peers-input cursor.
     let mut torrent = Model::new();
     to_torrent_options(&mut torrent, "game.torrent", "/tmp/target", "");
-    for _ in 0..7 {
+    for _ in 0..9 {
         torrent.handle_key(key(KeyCode::Down)); // peers row
     }
     type_text(&mut torrent, "1.2.3.4:1");
@@ -1494,10 +1500,10 @@ fn torrent_options_expose_network_settings_and_validate_them() {
     // An out-of-range port is rejected on the options screen.
     let mut model = Model::new();
     to_torrent_options(&mut model, "game.torrent", "/tmp/target", "");
-    for _ in 0..11 {
+    for _ in 0..13 {
         model.handle_key(key(KeyCode::Down));
     }
-    assert_eq!(model.options_selection(), 11);
+    assert_eq!(model.options_selection(), 13);
     model.handle_key(key(KeyCode::Backspace));
     type_text(&mut model, "70000");
     assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
@@ -1532,6 +1538,8 @@ fn tui_profiles_select_a_saved_profile_and_reach_update_and_verify_flows() {
             upload_limit_kib: 32,
             max_connections: 40,
             listen_port: 6_899,
+            include_filters: vec![],
+            exclude_filters: vec![],
         },
     };
 

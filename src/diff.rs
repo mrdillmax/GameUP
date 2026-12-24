@@ -4,6 +4,7 @@
 //! the archive's Central Directory entries and reports which entries need to be
 //! downloaded, plus (optionally) orphaned local files not present in the archive.
 
+use crate::filter::{FilterError, FilterOptions};
 use crate::ziparch::{ZipEntry, ZipError};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
@@ -22,6 +23,8 @@ pub enum DiffError {
     UnsafeEntryPath(String),
     #[error(transparent)]
     Zip(#[from] ZipError),
+    #[error("filter error: {0}")]
+    Filter(#[from] FilterError),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +149,10 @@ pub struct DiffOptions {
     pub include_prefix: Option<String>,
     /// Populate [`DeleteList`] with local files that are not in the archive.
     pub compute_delete_list: bool,
+    /// Optional include/exclude glob filters for archive entries (off by
+    /// default). Filtered-out entries still count as expected files so local
+    /// copies are never deleted merely because a filter skipped them.
+    pub filters: FilterOptions,
 }
 
 #[derive(Debug)]
@@ -234,7 +241,10 @@ fn normalize_prefix(prefix: Option<&str>) -> Option<String> {
 
 /// Map an archive entry name to a safe relative local path.
 /// Returns `Ok(None)` when the entry is filtered out by `include_prefix`.
-fn map_entry_path(name: &str, prefix: Option<&str>) -> Result<Option<PathBuf>, DiffError> {
+pub(crate) fn map_entry_path(
+    name: &str,
+    prefix: Option<&str>,
+) -> Result<Option<PathBuf>, DiffError> {
     let normalized = name.replace('\\', "/");
     let rest = match prefix {
         Some(prefix) => match normalized.strip_prefix(prefix) {
@@ -264,17 +274,23 @@ fn map_entry_path(name: &str, prefix: Option<&str>) -> Result<Option<PathBuf>, D
     Ok(Some(out))
 }
 
-/// Build an [`crate::manifest::InstallManifest`] from archive entries under `include_prefix`.
+/// Build an [`crate::manifest::InstallManifest`] from archive entries under `include_prefix`
+/// that pass the optional include/exclude filters.
 pub fn build_install_manifest(
     entries: &[ZipEntry],
     include_prefix: Option<&str>,
+    filters: &FilterOptions,
 ) -> Result<crate::manifest::InstallManifest, DiffError> {
     let prefix = normalize_prefix(include_prefix);
+    let matcher = filters.matcher()?;
     let mut manifest = crate::manifest::InstallManifest::default();
     for entry in entries {
         let Some(rel) = map_entry_path(&entry.filename, prefix.as_deref())? else {
             continue;
         };
+        if !matcher.allows(&rel) {
+            continue;
+        }
         manifest.entries.insert(
             rel.clone(),
             crate::manifest::ManifestEntry {
@@ -295,6 +311,7 @@ pub fn diff_archive(
 ) -> Result<DiffManifest, DiffError> {
     let prefix = normalize_prefix(options.include_prefix.as_deref());
     let prefix = prefix.as_deref();
+    let matcher = options.filters.matcher()?;
 
     let mut changed = Vec::new();
     let mut unchanged_count = 0usize;
@@ -309,7 +326,13 @@ pub fn diff_archive(
                 continue;
             }
         };
+        // Filtered-out entries are still part of the archive's expected set:
+        // skipping them must never turn a local copy into a deletion target.
         expected_files.insert(rel.clone());
+        if !matcher.allows(&rel) {
+            skipped_count += 1;
+            continue;
+        }
         let local_path = game_dir.join(&rel);
 
         let meta = match std::fs::symlink_metadata(&local_path) {
@@ -506,6 +529,7 @@ mod tests {
             &DiffOptions {
                 include_prefix: Some("Game/".into()),
                 compute_delete_list: false,
+                filters: FilterOptions::default(),
             },
         )
         .unwrap();
@@ -559,6 +583,7 @@ mod tests {
             &DiffOptions {
                 include_prefix: None,
                 compute_delete_list: true,
+                filters: FilterOptions::default(),
             },
         )
         .unwrap();

@@ -88,6 +88,21 @@ its checkbox once enabled.
    `Esc` (the options page stays open), press **Check target and plan** again,
    and confirm with `Enter` (or **Replace**) to continue the install flow.
 
+## Check include/exclude filters (opt-in)
+
+1. Open **Update** for a local archive and continue to Options.
+2. Enter `**/*.txt` in **Include filters** and an exclusion pattern such as
+   `*.bin` in **Exclude filters** (whitespace-separated globs). Confirm the
+   partial-install warning appears below the fields.
+3. Choose **Plan**: the plan page shows the effective filter and warning, and
+   lists only entries matching the filter; existing local files matching
+   filtered-out archive entries are not proposed for deletion.
+4. Choose **Run update** and verify only included entries were installed while
+   excluded local files stayed untouched. Clear both fields for the default
+   unfiltered behavior; invalid patterns are rejected before the target changes.
+5. On a **Share code** source the filter fields are hidden and cleared; saved
+   profiles in the CLI carry filters the same way.
+
 ## Check against a loopback torrent
 
 1. In one terminal, serve the fixture archive from the local archive check:

@@ -240,6 +240,16 @@ fn option_checked(options: &OptionsState, row: OptionRow) -> bool {
 
 fn draw_options(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u16) {
     let rows = model.option_rows();
+    let filter_active = !model.option_text(OptionRow::IncludeFilters).trim().is_empty()
+        || !model.option_text(OptionRow::ExcludeFilters).trim().is_empty();
+    if filter_active {
+        render_row(
+            frame,
+            Rect::new(2, 2, width.saturating_sub(4), 1),
+            &format!("Warning: {}", crate::filter::PARTIAL_WARNING),
+            MODAL_STYLE,
+        );
+    }
     for (i, row) in rows.iter().enumerate() {
         let selected = i == model.options_selection();
         let prefix = if selected { "> " } else { "  " };
@@ -453,6 +463,22 @@ fn draw_plan(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u16
     }
 
     if let Some(plan) = view.outcome.plan() {
+        let filtered = plan.filters.is_active();
+        if filtered {
+            render_row(
+                frame,
+                Rect::new(2, 2, body_width, 1),
+                &format!("Filters: {}", plan.filters.describe()),
+                PLAIN,
+            );
+            render_row(
+                frame,
+                Rect::new(2, 3, body_width, 1),
+                &format!("Warning: {}", crate::filter::PARTIAL_WARNING),
+                MODAL_STYLE,
+            );
+        }
+        let disk_row = if filtered { 4 } else { 2 };
         let mut disk = format!(
             "Disk impact: net {} (temporary peak {})",
             human_signed(plan.disk_accounting.net_change_bytes),
@@ -464,7 +490,7 @@ fn draw_plan(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u16
         if let (Some(free), Some(total)) = (plan.free_disk_bytes, plan.disk_total_bytes) {
             disk.push_str(&format!(" - {free} free of {total} on target"));
         }
-        render_row(frame, Rect::new(2, 2, body_width, 1), &disk, PLAIN);
+        render_row(frame, Rect::new(2, disk_row, body_width, 1), &disk, PLAIN);
     }
 
     let plan = match view.outcome.plan() {

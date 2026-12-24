@@ -339,15 +339,30 @@ Updated: 2026-12-25
   path reporting, CLI profile launch, and TUI/GUI state/view flow to the
   plan/update/verify commands. README and checklists updated. T11 complete.
 
+- [x] T13 (C17) — optional include/exclude filters: `src/filter.rs` defines
+  opt-in `FilterOptions` (off by default), glob validation/matching (`*`/`?`
+  within a segment, `**` across segments, character classes), plan description,
+  and partial-install warning. Selective ZIP update/manifest/verify and
+  reinstall apply filters; diff keeps filtered archive entries in the expected
+  set so existing local files are never orphan-deleted, and clean reinstall
+  removes excluded staging files/directories while preserving excluded local
+  files across the swap. CLI adds repeatable `--include`/`--exclude` (also on
+  `profile save`), rejects filters for share-code sources, and shows the
+  effective filter plus warning in plans; TUI/GUI options expose the fields and
+  plans display the warning. Tests cover included/excluded application, exclude
+  precedence, deletion safety, manifest/verify behavior, reinstall filtering,
+  CLI validation/share rejection, profile round-trip/validation, and TUI/GUI
+  plan/options exposure. README and checklists updated. T13 complete.
+
 ## In progress
 
-- None; T12 (rollback history, C16) is complete. T11 (profiles/library, C15)
-  and T10 (transfer limits/network settings, C14) were completed earlier.
+- None; T13 (filters, C17) is complete. T12 (rollback history, C16) and
+  earlier optional tasks are complete.
 
 ## Next
 
-1. Next optional tasks: T13 (filters), T14 (multi-volume), T15 (`doctor`), T16
-   (SHA-256), then T17 release hardening, per `PLAN.md` dependencies.
+1. Next optional tasks: T14 (multi-volume), T15 (`doctor`), T16 (SHA-256), then
+   T17 release hardening, per `PLAN.md` dependencies.
 
 ## Blocked / Open questions
 

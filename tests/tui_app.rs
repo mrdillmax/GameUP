@@ -30,6 +30,8 @@ fn request() -> RunRequest {
         upload_limit_kib: 0,
         max_connections: 0,
         listen_port: 0,
+        include_filters: vec![],
+        exclude_filters: vec![],
     }
 }
 

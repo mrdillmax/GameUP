@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use gameup::diff::ChangeReason;
 use gameup::disk;
+use gameup::filter::{FilterOptions, PARTIAL_WARNING};
 use gameup::flow::{self, ShareRequest, ShareSessionEvent};
 use gameup::format::{human, human_signed};
 use gameup::history::{self, HistoryInfo};
@@ -180,6 +181,16 @@ struct TargetArgs {
     #[arg(long)]
     confirm_low_space_risk: bool,
 
+    /// Only install/update archive entries matching this glob (repeatable;
+    /// patterns match installed relative paths; opt-in partial install)
+    #[arg(long = "include", value_name = "GLOB")]
+    include_filters: Vec<String>,
+
+    /// Skip archive entries matching this glob (repeatable; exclude wins over
+    /// include; opt-in partial install)
+    #[arg(long = "exclude", value_name = "GLOB")]
+    exclude_filters: Vec<String>,
+
     #[command(flatten)]
     network: NetworkArgs,
 }
@@ -305,7 +316,7 @@ struct ProfileArgs {
 #[derive(Subcommand)]
 enum ProfileCommand {
     /// Save or replace a named profile
-    Save(ProfileSaveArgs),
+    Save(Box<ProfileSaveArgs>),
     /// List saved profiles and warn about missing paths
     List,
     /// Remove a saved profile by name
@@ -379,6 +390,14 @@ struct ProfileSaveArgs {
     #[arg(long)]
     confirm_low_space_risk: bool,
 
+    /// Save include filter globs in the profile (repeatable)
+    #[arg(long = "include", value_name = "GLOB")]
+    include_filters: Vec<String>,
+
+    /// Save exclude filter globs in the profile (repeatable)
+    #[arg(long = "exclude", value_name = "GLOB")]
+    exclude_filters: Vec<String>,
+
     /// Extra peer address for torrent mode (repeatable)
     #[arg(long = "peer", value_name = "HOST:PORT")]
     peers: Vec<String>,
@@ -443,7 +462,7 @@ fn main() -> Result<()> {
 
 fn cmd_profile(args: ProfileArgs) -> Result<()> {
     match args.command {
-        ProfileCommand::Save(save) => profile_save(save),
+        ProfileCommand::Save(save) => profile_save(*save),
         ProfileCommand::List => profile_list(),
         ProfileCommand::Remove(args) => profile_remove(&args.name),
         ProfileCommand::Plan(args) => profile_run(&args.name, ProfileRun::Plan),
@@ -497,6 +516,8 @@ fn profile_save(args: ProfileSaveArgs) -> Result<()> {
             upload_limit_kib: net.upload_limit_kib,
             max_connections: net.max_connections,
             listen_port: net.listen_port,
+            include_filters: args.include_filters,
+            exclude_filters: args.exclude_filters,
         },
     };
     let path = ProfileStore::default_path();
@@ -532,7 +553,7 @@ fn profile_list() -> Result<()> {
         println!(
             "  options: force_reinstall={} manifest={} history={} delete_orphans={} low_space={} \
              dht={} lsd={} peers=[{}] download_limit_kib={} upload_limit_kib={} \
-             max_connections={} listen_port={}",
+             max_connections={} listen_port={} filters=[{}]",
             profile.options.force_reinstall,
             profile.options.manifest,
             profile.options.history,
@@ -544,7 +565,12 @@ fn profile_list() -> Result<()> {
             profile.options.download_limit_kib,
             profile.options.upload_limit_kib,
             profile.options.max_connections,
-            profile.options.listen_port
+            profile.options.listen_port,
+            FilterOptions {
+                include: profile.options.include_filters.clone(),
+                exclude: profile.options.exclude_filters.clone(),
+            }
+            .describe()
         );
         if let Err(err) = profile.check_paths() {
             eprintln!("warning: {err}");
@@ -591,6 +617,8 @@ fn profile_to_target(profile: &Profile) -> TargetArgs {
         seven_zip: None,
         low_space: options.low_space,
         confirm_low_space_risk: options.low_space,
+        include_filters: options.include_filters.clone(),
+        exclude_filters: options.exclude_filters.clone(),
         network: NetworkArgs {
             download_limit: Some(options.download_limit_kib),
             upload_limit: Some(options.upload_limit_kib),
@@ -631,6 +659,13 @@ fn disk_budget_options(target: &TargetArgs) -> disk::DiskBudgetOptions {
     }
 }
 
+fn filter_options(target: &TargetArgs) -> FilterOptions {
+    FilterOptions {
+        include: target.include_filters.clone(),
+        exclude: target.exclude_filters.clone(),
+    }
+}
+
 fn selective_options(target: &TargetArgs) -> SelectiveOptions {
     SelectiveOptions {
         include_prefix: target.prefix.clone(),
@@ -643,6 +678,7 @@ fn selective_options(target: &TargetArgs) -> SelectiveOptions {
         use_manifest: target.manifest,
         history: history_options(target),
         disk: disk_budget_options(target),
+        filters: filter_options(target),
     }
 }
 
@@ -668,6 +704,7 @@ fn reinstall_options(target: &TargetArgs) -> ReinstallOptions {
         use_manifest: target.manifest,
         history: history_options(target),
         disk: disk_budget_options(target),
+        filters: filter_options(target),
     }
 }
 
@@ -971,9 +1008,18 @@ fn print_resume_notice(spec: &TorrentSourceSpec, resume: ResumeArgs) {
     }
 }
 
+fn reject_share_filters(target: &TargetArgs) -> Result<()> {
+    if filter_options(target).is_active() {
+        bail!("--include/--exclude filters apply to archive/torrent sources, not share codes");
+    }
+    Ok(())
+}
+
 fn cmd_plan(target: TargetArgs) -> Result<()> {
     require_source(&target)?;
+    filter_options(&target).validate()?;
     if let Some(code_text) = &target.share_code {
+        reject_share_filters(&target)?;
         let code = ShareCode::decode(code_text)?;
         let work = WorkDir::create(&target)?;
         let config = torrent_config(&target, &work, ResumeArgs::default())?;
@@ -1048,6 +1094,11 @@ fn cmd_plan(target: TargetArgs) -> Result<()> {
              the exact change list requires the archive; run `gameup update` (or `gameup plan \
              --archive <path>` on a downloaded copy)."
         );
+        let filters = filter_options(&target);
+        if filters.is_active() {
+            println!("Filters: {}", filters.describe());
+            println!("Warning: {PARTIAL_WARNING}");
+        }
         if let Some(space) = disk::disk_space_for_path(&target.target_dir) {
             println!(
                 "Disk space: {} free of {} on target filesystem; full archive is {} (unpacked size \
@@ -1062,6 +1113,7 @@ fn cmd_plan(target: TargetArgs) -> Result<()> {
 }
 
 fn receive_share_code(target: &TargetArgs) -> Result<()> {
+    reject_share_filters(target)?;
     let code_text = target
         .share_code
         .as_deref()
@@ -1087,6 +1139,7 @@ fn cmd_update(args: UpdateArgs) -> Result<()> {
         dry_run,
     } = args;
     require_source(&target)?;
+    filter_options(&target).validate()?;
     if dry_run {
         return cmd_plan(target);
     }
@@ -1149,6 +1202,7 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
         force,
     } = args;
     require_source(&target)?;
+    filter_options(&target).validate()?;
     match std::fs::metadata(&target.target_dir) {
         Ok(meta) if meta.is_dir() => {
             let non_empty = std::fs::read_dir(&target.target_dir)
@@ -1246,7 +1300,9 @@ fn cmd_verify(args: VerifyArgs) -> Result<()> {
 }
 
 fn verify_target(target: &TargetArgs) -> Result<VerificationReport> {
+    filter_options(target).validate()?;
     if let Some(code_text) = &target.share_code {
+        reject_share_filters(target)?;
         let code = ShareCode::decode(code_text)?;
         let work = WorkDir::create(target)?;
         let config = torrent_config(target, &work, ResumeArgs::default())?;
@@ -1750,6 +1806,10 @@ fn print_event(event: &UpdateEvent, orphans_checked: bool) {
 }
 
 fn print_plan(plan: &PlanSummary, orphans_checked: bool) {
+    if plan.filters.is_active() {
+        println!("Filters: {}", plan.filters.describe());
+        println!("Warning: {PARTIAL_WARNING}");
+    }
     if let Some(prefix) = &plan.detected_prefix {
         println!("Detected archive prefix: {prefix}");
     }

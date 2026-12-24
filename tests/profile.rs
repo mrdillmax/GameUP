@@ -35,6 +35,8 @@ fn sample_profile(name: &str, archive: &Path, target: &Path) -> Profile {
             upload_limit_kib: 456,
             max_connections: 7,
             listen_port: 6889,
+            include_filters: vec![],
+            exclude_filters: vec![],
         },
     }
 }
@@ -122,6 +124,8 @@ fn profile_store_round_trips_all_fields_and_variants() {
             upload_limit_kib: 456,
             max_connections: 7,
             listen_port: 6889,
+            include_filters: vec![],
+            exclude_filters: vec![],
         }
     );
     assert_eq!(

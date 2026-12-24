@@ -344,9 +344,10 @@ fn torrent_flow_downloads_from_a_loopback_seeder() {
     assert!(pty.wait_for("Prefix"), "prefix form");
     pty.write_keys(ENTER);
 
-    // Options: move to the peers row and add the seeder.
+    // Options: move to the peers row (after the filter rows) and add the
+    // seeder.
     assert!(pty.wait_for("Force"), "options screen");
-    for _ in 0..7 {
+    for _ in 0..9 {
         pty.write_keys(DOWN);
     }
     pty.write_keys(&format!("127.0.0.1:{seed_port}"));

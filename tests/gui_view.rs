@@ -7,6 +7,7 @@ use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, R
 use gameup::diff::ChangeReason;
 use gameup::disk::DiskAccounting;
 use gameup::flow::{PlanOutcome, RunOutcome, SourceMode};
+use gameup::filter::FilterOptions;
 use gameup::gui::state::{GuiAction, GuiConfirm, GuiScreen, GuiState, MenuItem};
 use gameup::gui::view::GuiWindow;
 use gameup::updater::{PlanSummary, PlannedChange, UpdateEvent, UpdateReport};
@@ -185,6 +186,7 @@ fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
         history_bytes: 0,
         free_disk_bytes: Some(1_000_000),
         disk_total_bytes: Some(10_000_000),
+        filters: Default::default(),
     }
 }
 
@@ -344,6 +346,22 @@ fn plan_screen_keep_selection_and_deletion_modal_work_by_mouse() {
 
     harness.key(Key::Escape);
     assert_eq!(harness.state().screen(), GuiScreen::Options);
+}
+
+#[test]
+fn plan_screen_shows_effective_filters_and_warning() {
+    let mut state = update_state();
+    state.request_plan();
+    let mut plan = plan_summary(1, 0);
+    plan.filters = FilterOptions {
+        include: vec!["**/*.txt".into()],
+        exclude: vec!["*.bin".into()],
+    };
+    state.apply_plan_result(Ok(PlanOutcome::Selective { plan }));
+    let harness = Harness::new(state);
+    assert_eq!(harness.state().screen(), GuiScreen::Plan);
+    harness.find_text("Effective filter: include: **/*.txt; exclude: *.bin");
+    harness.find_text("partial install can break the program");
 }
 
 #[test]

@@ -191,6 +191,10 @@ pub struct GuiOptions {
     pub max_connections: u32,
     /// TCP listen port (`0` = auto).
     pub listen_port: u16,
+    /// Opt-in include filter globs (whitespace-separated).
+    pub include_filters_text: String,
+    /// Opt-in exclude filter globs (whitespace-separated).
+    pub exclude_filters_text: String,
 }
 
 impl Default for GuiOptions {
@@ -209,6 +213,8 @@ impl Default for GuiOptions {
             upload_limit_kib: 0,
             max_connections: 0,
             listen_port: 0,
+            include_filters_text: String::new(),
+            exclude_filters_text: String::new(),
         }
     }
 }
@@ -451,6 +457,8 @@ impl GuiState {
             upload_limit_kib: opts.upload_limit_kib,
             max_connections: opts.max_connections,
             listen_port: opts.listen_port,
+            include_filters_text: opts.include_filters.join(" "),
+            exclude_filters_text: opts.exclude_filters.join(" "),
         };
         self.confirm = None;
         self.plan = None;
@@ -467,6 +475,10 @@ impl GuiState {
 
     pub fn set_source_mode(&mut self, mode: SourceMode) {
         self.source_mode = mode;
+        if mode == SourceMode::ShareCode {
+            self.options.include_filters_text.clear();
+            self.options.exclude_filters_text.clear();
+        }
     }
 
     pub fn source_text(&self) -> &str {
@@ -1119,6 +1131,18 @@ impl GuiState {
             upload_limit_kib: self.options.upload_limit_kib,
             max_connections: self.options.max_connections,
             listen_port: self.options.listen_port,
+            include_filters: self
+                .options
+                .include_filters_text
+                .split_whitespace()
+                .map(str::to_string)
+                .collect(),
+            exclude_filters: self
+                .options
+                .exclude_filters_text
+                .split_whitespace()
+                .map(str::to_string)
+                .collect(),
         }
     }
 

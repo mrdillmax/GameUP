@@ -451,6 +451,18 @@ fn options_page(ui: &mut egui::Ui, app: &mut GuiApp) {
             );
         }
     }
+    if !share_code {
+        let options = app.state_mut().options_mut();
+        ui.label("Include filters (whitespace-separated globs, opt-in)");
+        ui.text_edit_singleline(&mut options.include_filters_text);
+        ui.label("Exclude filters (whitespace-separated globs, opt-in)");
+        ui.text_edit_singleline(&mut options.exclude_filters_text);
+        if !options.include_filters_text.trim().is_empty()
+            || !options.exclude_filters_text.trim().is_empty()
+        {
+            ui.small(format!("Warning: {}", crate::filter::PARTIAL_WARNING));
+        }
+    }
     {
         let options = app.state_mut().options_mut();
         if torrent {
@@ -557,8 +569,18 @@ fn plan_page(ui: &mut egui::Ui, app: &mut GuiApp) {
         PlanOutcome::TorrentNonZip { message } => {
             ui.label(message);
         }
-        PlanOutcome::Reinstall { format, reason, .. } => {
+        PlanOutcome::Reinstall { plan, format, reason } => {
             ui.strong(format!("Full reinstall ({format}): {reason}"));
+            if plan.filters.is_active() {
+                ui.colored_label(
+                    egui::Color32::YELLOW,
+                    format!(
+                        "Effective filter: {} | Warning: {}",
+                        plan.filters.describe(),
+                        crate::filter::PARTIAL_WARNING
+                    ),
+                );
+            }
         }
         PlanOutcome::Selective { .. } => {
             if let Some(plan) = view.outcome.plan() {
@@ -571,6 +593,16 @@ fn plan_page(ui: &mut egui::Ui, app: &mut GuiApp) {
                     plan.total_archive_entries,
                     human(plan.archive_size)
                 ));
+                if plan.filters.is_active() {
+                    ui.colored_label(
+                        egui::Color32::YELLOW,
+                        format!(
+                            "Effective filter: {} | Warning: {}",
+                            plan.filters.describe(),
+                            crate::filter::PARTIAL_WARNING
+                        ),
+                    );
+                }
             }
         }
         PlanOutcome::Share(share) => {

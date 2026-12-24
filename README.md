@@ -47,6 +47,15 @@ UI; the CLI subcommands below cover the same operations.
   without these flags leave no persistent cache; a later run reports any saved
   resume data and its size so the user can choose `--resume` or
   `--discard-resume`. Successful completion removes the resume artifacts.
+- **Optional include/exclude filters** are opt-in and off by default. Repeatable
+  `--include GLOB` / `--exclude GLOB` flags (or the TUI/GUI options fields and
+  saved profiles) restrict which archive entries are installed or updated;
+  patterns match installed relative paths after prefix stripping, `**` crosses
+  folders, and exclude wins over include. Plans show the effective filter and
+  warn that a partial install can break the program. Filtered-out entries count
+  as expected files for deletion safety, so existing local copies are kept and
+  never become orphan deletions; a clean reinstall preserves excluded local
+  files across the staging swap. Filters are rejected for share-code sources.
 - **Rollback history** is opt-in (`--history` on CLI plan/update/install/verify,
   the TUI/GUI options screens, or saved profiles): before modifying the target,
   GameUP backs up replaced/deleted files, the manifest when enabled, or the
@@ -82,6 +91,10 @@ gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --download-limit 5
 # Opt-in resume for interrupted torrent updates (discard starts fresh)
 gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --resume --target-dir "/path/to/App"
 gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --discard-resume --target-dir "/path/to/App"
+
+# Opt-in partial install/update: only matching archive entries are written
+gameup update --archive app.zip --target-dir "/path/to/App" \
+  --include "**/*.txt" --exclude "**/debug/**"
 
 # Install into a new or empty directory (--force cleanly replaces a non-empty one)
 gameup install --archive app.zip --target-dir "/path/to/App"

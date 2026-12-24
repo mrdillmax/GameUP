@@ -46,6 +46,7 @@ fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
         history_bytes: 0,
         free_disk_bytes: Some(1_000_000),
         disk_total_bytes: Some(10_000_000),
+        filters: Default::default(),
     }
 }
 
@@ -848,6 +849,8 @@ fn gui_profiles_select_a_saved_profile_and_reach_update_and_verify_flows() {
             upload_limit_kib: 32,
             max_connections: 40,
             listen_port: 6_899,
+            include_filters: vec![],
+            exclude_filters: vec![],
         },
     };
 

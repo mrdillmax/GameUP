@@ -44,6 +44,8 @@ Current baseline CLI architecture:
   budget) handling.
 - [`src/resume.rs`](src/resume.rs): opt-in interrupted-torrent resume state
   keyed by v1 info-hash (sibling state file plus partial archive directory).
+- [`src/filter.rs`](src/filter.rs): opt-in include/exclude glob filters,
+  validation, matching, plan description, and partial-install warning.
 - [`src/history.rs`](src/history.rs): opt-in rollback history snapshots
   (replaced/deleted files, manifest, or full previous target tree for
   reinstall), preview/cost reporting, atomic rollback with validation and

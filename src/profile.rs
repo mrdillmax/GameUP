@@ -102,6 +102,11 @@ pub struct ProfileOptions {
     pub upload_limit_kib: u32,
     pub max_connections: u32,
     pub listen_port: u16,
+    /// C17 opt-in include/exclude filter globs (empty = off).
+    #[serde(default)]
+    pub include_filters: Vec<String>,
+    #[serde(default)]
+    pub exclude_filters: Vec<String>,
 }
 
 impl Default for ProfileOptions {
@@ -119,6 +124,8 @@ impl Default for ProfileOptions {
             upload_limit_kib: 0,
             max_connections: 0,
             listen_port: 0,
+            include_filters: Vec::new(),
+            exclude_filters: Vec::new(),
         }
     }
 }
@@ -166,6 +173,18 @@ impl Profile {
         if let SourceDescriptor::ShareCode(code) = &self.source {
             ShareCode::decode(code)
                 .map_err(|err| ProfileError::Invalid(format!("invalid share code: {err}")))?;
+        }
+        let filters = crate::filter::FilterOptions {
+            include: self.options.include_filters.clone(),
+            exclude: self.options.exclude_filters.clone(),
+        };
+        filters
+            .validate()
+            .map_err(|err| ProfileError::Invalid(format!("invalid filter: {err}")))?;
+        if matches!(self.source, SourceDescriptor::ShareCode(_)) && filters.is_active() {
+            return Err(ProfileError::Invalid(
+                "include/exclude filters are not supported for share codes".into(),
+            ));
         }
         Ok(())
     }

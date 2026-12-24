@@ -11,6 +11,7 @@
 
 use crate::diff::{self, DeletionNotConfirmed, DeletionOptions, DiffOptions};
 use crate::disk::{self, DiskAccounting, DiskBudgetError, DiskBudgetOptions};
+use crate::filter::{FilterError, FilterOptions};
 use crate::history::{self, HistoryOptions};
 use crate::manifest::ManifestError;
 use crate::updater::{PlanSummary, Progress, UpdateEvent};
@@ -92,6 +93,8 @@ pub enum ReinstallError {
     History(#[from] history::HistoryError),
     #[error("unsafe path in keep/deletion list: '{0}'")]
     UnsafePath(PathBuf),
+    #[error("filter error: {0}")]
+    Filter(#[from] FilterError),
 }
 
 #[derive(Debug, Clone)]
@@ -122,6 +125,8 @@ pub struct ReinstallOptions {
     pub history: HistoryOptions,
     /// Disk-space budget and low-space mode options.
     pub disk: DiskBudgetOptions,
+    /// Optional opt-in include/exclude filters (off by default).
+    pub filters: FilterOptions,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +146,12 @@ pub struct ReinstallPlan {
     pub total_uncompressed: u64,
     pub archive_size: u64,
     pub reason: String,
+    /// Existing local files whose archive entries were excluded by the active
+    /// filter; they are preserved across the staging swap.
+    pub filtered_preserved: Vec<PathBuf>,
+    /// Archive entries excluded by the active filter so extraction can remove
+    /// them from the staging tree before the swap.
+    pub filtered_out_paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -371,12 +382,47 @@ fn plan_reinstall_with_format(
     } else {
         None
     };
+    let matcher = options.filters.matcher()?;
+    let mut filtered_preserved = Vec::new();
+    let mut filtered_out_paths = Vec::new();
+    let mut installed_bytes = 0u64;
+    for entry in &zip_entries {
+        let Some(rel) = diff::map_entry_path(&entry.filename, resolved_prefix.as_deref())? else {
+            continue;
+        };
+        if matcher.allows(&rel) {
+            installed_bytes = installed_bytes.saturating_add(entry.uncompressed_size);
+        } else {
+            filtered_out_paths.push(rel.clone());
+            if fs::symlink_metadata(game_dir.join(&rel)).is_ok() {
+                filtered_preserved.push(rel);
+            }
+        }
+    }
+    for entry in listed.iter().filter(|e| e.is_dir) {
+        let trimmed = entry.path.trim_end_matches(['/', '\\']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let probe = format!("{trimmed}/x");
+        let Some(rel) = diff::map_entry_path(&probe, resolved_prefix.as_deref())? else {
+            continue;
+        };
+        let Some(dir) = rel.parent().filter(|p| !p.as_os_str().is_empty()) else {
+            continue;
+        };
+        let dir = dir.to_path_buf();
+        if !matcher.allows(&dir) {
+            filtered_out_paths.push(dir);
+        }
+    }
     let mut manifest = diff::diff_archive(
         &zip_entries,
         game_dir,
         &DiffOptions {
             include_prefix: resolved_prefix,
             compute_delete_list: true,
+            filters: options.filters.clone(),
         },
     )?;
     let (to_delete, kept_files) =
@@ -385,15 +431,17 @@ fn plan_reinstall_with_format(
     let mut plan = crate::updater::plan_from_manifest(archive_size, zip_entries.len(), &manifest);
     plan.kept_files = kept_files;
     plan.detected_prefix = detected_prefix;
+    plan.filters = options.filters.clone();
     let kept_bytes: u64 = plan
         .kept_files
         .iter()
+        .chain(&filtered_preserved)
         .filter_map(|rel| fs::symlink_metadata(game_dir.join(rel)).ok())
         .filter(|m| m.is_file())
         .map(|m| m.len())
         .sum();
     let removed_existing_bytes = dir_total_bytes(game_dir).saturating_sub(kept_bytes);
-    let net_change = i128::from(total_uncompressed) - i128::from(removed_existing_bytes);
+    let net_change = i128::from(installed_bytes) - i128::from(removed_existing_bytes);
     plan.disk_accounting = DiskAccounting {
         net_change_bytes: net_change.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
         // Staging is extracted next to the game folder before old install removal.
@@ -426,6 +474,8 @@ fn plan_reinstall_with_format(
         total_uncompressed,
         archive_size,
         reason: format.reinstall_reason().to_string(),
+        filtered_preserved,
+        filtered_out_paths,
     })
 }
 
@@ -611,11 +661,18 @@ pub fn reinstall_archive(
         active: true,
     };
 
+    let mut preserve_files: Vec<PathBuf> = plan.plan.kept_files.clone();
+    for rel in &plan.filtered_preserved {
+        if !preserve_files.contains(rel) {
+            preserve_files.push(rel.clone());
+        }
+    }
+
     let mut kept_staging_guard: Option<StagingGuard> = None;
     if options.disk.low_space_mode {
         // Non-atomic low-space mode: preserve kept files in a sibling dir,
         // then remove the old install before extracting.
-        if !plan.plan.kept_files.is_empty() {
+        if !preserve_files.is_empty() {
             let kept_dir = parent.join(format!(".{name}.gameup-kept-{}", std::process::id()));
             if kept_dir.exists() {
                 fs::remove_dir_all(&kept_dir)?;
@@ -625,7 +682,7 @@ pub fn reinstall_archive(
                 path: kept_dir.clone(),
                 active: true,
             });
-            move_kept_files(&game_dir, &kept_dir, &plan.plan.kept_files)?;
+            move_kept_files(&game_dir, &kept_dir, &preserve_files)?;
         }
         remove_existing_target(&game_dir)?;
     }
@@ -658,8 +715,34 @@ pub fn reinstall_archive(
         });
     }
 
-    // Locate the extracted content root.
+    // Filtered-out archive entries were extracted into staging for the tool's
+    // convenience; remove them so the swap installs only matching entries.
     let prefix = normalized_prefix(options.include_prefix.as_deref());
+    let content = match &prefix {
+        Some(rel) => staging.join(rel),
+        None => staging.clone(),
+    };
+    for rel in &plan.filtered_out_paths {
+        let path = content.join(rel);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => {
+                fs::remove_file(&path)?;
+                crate::updater::prune_empty_dirs(&content, path.parent());
+            }
+            _ => {}
+        }
+    }
+    let mut filtered_dirs: Vec<&PathBuf> = plan
+        .filtered_out_paths
+        .iter()
+        .filter(|rel| content.join(rel).is_dir())
+        .collect();
+    filtered_dirs.sort_by_key(|rel| std::cmp::Reverse(rel.components().count()));
+    for rel in filtered_dirs {
+        let _ = fs::remove_dir(content.join(rel));
+    }
+
+    // Locate the extracted content root.
     let content = match &prefix {
         Some(rel) => {
             let root = staging.join(rel);
@@ -675,11 +758,11 @@ pub fn reinstall_archive(
 
     // --- Preserve kept files & swap: delete old install, move new tree ---
     if let Some(ref mut kept_guard) = kept_staging_guard {
-        move_kept_files(&kept_guard.path, &content, &plan.plan.kept_files)?;
-    } else if !plan.plan.kept_files.is_empty() {
+        move_kept_files(&kept_guard.path, &content, &preserve_files)?;
+    } else if !preserve_files.is_empty() {
         // Default atomic mode copies kept files into the completed staging
         // tree, never removing them from the live install before the swap.
-        copy_kept_files(&game_dir, &content, &plan.plan.kept_files)?;
+        copy_kept_files(&game_dir, &content, &preserve_files)?;
     }
     remove_existing_target(&game_dir)?;
     if let Err(e) = fs::rename(&content, &game_dir) {
@@ -706,8 +789,11 @@ pub fn reinstall_archive(
             .filter(|e| !e.is_dir)
             .map(listed_to_zip_entry)
             .collect();
-        let install_manifest =
-            diff::build_install_manifest(&zip_entries, options.include_prefix.as_deref())?;
+        let install_manifest = diff::build_install_manifest(
+            &zip_entries,
+            options.include_prefix.as_deref(),
+            &options.filters,
+        )?;
         install_manifest.save(&game_dir)?;
     }
 

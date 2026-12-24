@@ -193,7 +193,7 @@ Implementation proceeds task by task in dependency order; tests come first.
   previous files after bad update; disk usage reported; cleanup deletes data.
 - Independent of: T5, T6, T7, T8, T9, T10, T11, T13–T16.
 
-### T13 — Optional include/exclude filters (C17)
+### T13 — Optional include/exclude filters (C17) ✅
 
 - Dependencies: T2 (deletion/filter semantics interaction).
 - Scope: opt-in only, off by default; glob include/exclude patterns; warn partial
