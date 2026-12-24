@@ -114,7 +114,7 @@ fn main_screen_shows_menu_selection_and_hints() {
     let (lines, _) = render(&model, 80, 24);
     assert!(lines[0].contains("GameUP"), "title row: {}", lines[0]);
     for (i, item) in [
-        "Update", "Install", "Verify", "Share", "Cleanup", "Help", "Quit",
+        "Update", "Install", "Verify", "Profiles", "Share", "Cleanup", "Help", "Quit",
     ]
     .iter()
     .enumerate()
@@ -444,7 +444,8 @@ fn cleanup_screen_lists_deferred_items() {
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
-    model.handle_key(key(KeyCode::Down)); // Cleanup (item 4)
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Cleanup (item 5)
     model.handle_key(key(KeyCode::Enter));
     model.apply_cleanup_list(vec![
         "/tmp/gameup/work-1".into(),
@@ -459,6 +460,7 @@ fn cleanup_screen_lists_deferred_items() {
     // An empty registry says so instead of listing items.
     let mut empty = Model::new();
     empty.set_size(80, 24);
+    empty.handle_key(key(KeyCode::Down));
     empty.handle_key(key(KeyCode::Down));
     empty.handle_key(key(KeyCode::Down));
     empty.handle_key(key(KeyCode::Down));
@@ -480,7 +482,8 @@ fn help_screen_documents_keys_mouse_and_confirmations() {
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
-    model.handle_key(key(KeyCode::Down)); // Help (item 5)
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Help (item 6)
     model.handle_key(key(KeyCode::Enter));
     let (lines, _) = render(&model, 80, 24);
     let joined = lines.join("\n");
@@ -526,6 +529,7 @@ fn share_screens_render_folder_tree_code_and_fingerprint() {
 
     let mut model = Model::new();
     model.set_size(90, 24);
+    model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
@@ -599,6 +603,7 @@ fn share_screens_render_folder_tree_code_and_fingerprint() {
     let long_code = format!("gameup://share/1/{}", "A".repeat(200));
     let mut long = Model::new();
     long.set_size(80, 24);
+    long.handle_key(key(KeyCode::Down));
     long.handle_key(key(KeyCode::Down));
     long.handle_key(key(KeyCode::Down));
     long.handle_key(key(KeyCode::Down));
@@ -689,4 +694,38 @@ fn verify_result_screen_renders_problems_repair_and_clean_summary() {
         "{joined}"
     );
     assert!(lines[22].contains("OK"));
+}
+
+#[test]
+fn profiles_screen_lists_saved_profiles_and_navigation_hint() {
+    use gameup::profile::{Profile, ProfileOptions, SourceDescriptor};
+
+    let mut model = Model::new();
+    model.set_size(90, 24);
+    model.apply_profiles(Ok(vec![Profile {
+        name: "demo".into(),
+        target_dir: "/tmp/target".into(),
+        source: SourceDescriptor::Archive("/tmp/app.zip".into()),
+        prefix: Some("App/".into()),
+        options: ProfileOptions::default(),
+    }]));
+    assert_eq!(model.screen(), Screen::Profiles);
+    let (lines, _) = render(&model, 90, 24);
+    let joined = lines.join("\n");
+    assert!(joined.contains("Profiles"), "{joined}");
+    assert!(joined.contains("demo"), "{joined}");
+    assert!(joined.contains("/tmp/app.zip"), "{joined}");
+    assert!(joined.contains("/tmp/target"), "{joined}");
+    assert!(lines[1].contains("Enter"), "profiles hint: {}", lines[1]);
+    assert!(lines[1].contains('v'), "verify shortcut: {}", lines[1]);
+
+    let mut empty = Model::new();
+    empty.set_size(90, 24);
+    empty.apply_profiles(Ok(vec![]));
+    let (lines, _) = render(&empty, 90, 24);
+    assert!(
+        lines.join("\n").contains("No saved profiles"),
+        "{}",
+        lines.join("\n")
+    );
 }

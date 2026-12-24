@@ -1,6 +1,6 @@
 # GameUP PROGRESS
 
-Updated: 2026-12-23
+Updated: 2026-12-24
 
 ## Done
 
@@ -310,14 +310,26 @@ Updated: 2026-12-23
   settings throttle plus `--download-limit` override, CLI resolution unit
   tests, and TUI/GUI state/view exposure. README and checklists updated.
 
+- [x] T11 (C15) — saved profiles/library: `src/profile.rs` persists named
+  target directories, source descriptors (local archive, torrent/magnet, or
+  share code), optional prefix, and update/network options in
+  `<config>/gameup/profiles.json` (written only on explicit save). Path and
+  share-code validation reports missing/not-file/not-directory entries
+  safely. CLI `profile save/list/remove/plan/update/verify [--repair]`; TUI
+  **Profiles** menu and GUI **Profiles** page list saved entries, load one
+  into the form for update, and expose verify (`v` / **Verify**). Tests cover
+  full persistence round-trip, legacy/missing/corrupt storage, invalid/missing
+  path reporting, CLI profile launch, and TUI/GUI state/view flow to the
+  plan/update/verify commands. README and checklists updated. T11 complete.
+
 ## In progress
 
-- None; T10 (transfer limits/network settings, C14) is complete. T9 (resume,
-  C13) and T8 (`verify`, C12) were completed earlier.
+- None; T11 (profiles/library, C15) is complete. T10 (transfer limits/network
+  settings, C14) was completed earlier.
 
 ## Next
 
-1. Next optional tasks: T11 (profiles), T12/T13 (rollback, filters), T14
+1. Next optional tasks: T12 (rollback history), T13 (filters), T14
    (multi-volume), T15 (`doctor`), T16 (SHA-256), then T17 release hardening,
    per `PLAN.md` dependencies.
 

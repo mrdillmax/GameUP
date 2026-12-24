@@ -35,6 +35,11 @@ UI; the CLI subcommands below cover the same operations.
   sessions, including loopback/LAN peers. The CLI flags `--download-limit`,
   `--upload-limit`, `--max-connections`, and `--listen-port` override them for
   one run, and the TUI/GUI options screens expose the same fields.
+- **Profiles/library**: save named entries (target directory, local archive,
+  torrent/magnet, or share code, optional prefix, and update options) in
+  `~/.config/gameup/profiles.json`, list them with warnings when their source
+  or target paths disappear, remove them, and launch plan/update/verify from a
+  saved profile in the CLI, TUI, or GUI. Profiles are only written when saved.
 - **Resume interrupted torrent updates** is opt-in: `update`/`install` with
   `--resume` keeps partial piece data in a stable per-info-hash cache
   directory, the next `--resume` run continues from the pieces already saved,
@@ -82,6 +87,14 @@ gameup share "/path/to/Folder" --exclude "cache" --peer-ip 192.168.1.10 --port 6
 # Receive a folder share code (plan first; confirm deletions explicitly)
 gameup plan --share-code 'gameup://share/1/...' --target-dir "/path/to/Target"
 gameup update --share-code 'gameup://share/1/...' --target-dir "/path/to/Target" --confirm-delete
+
+# Save, list, and run named profiles (target, source, prefix, options)
+gameup profile save app --target-dir "/path/to/App" --archive app.zip --prefix "App/" --manifest
+gameup profile list
+gameup profile plan app
+gameup profile update app
+gameup profile verify app --repair
+gameup profile remove app
 
 # Share an archive over BitTorrent
 gameup create-torrent game.zip

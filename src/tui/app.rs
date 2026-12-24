@@ -10,6 +10,7 @@ use crate::flow::{
     repair_verify_work, run_work, verify_work,
 };
 use crate::lifecycle::{self, CleanupReport, WorkDir};
+use crate::profile::ProfileStore;
 use crate::settings::AppSettings;
 use crate::share::{self, ShareEntry, ShareInfo};
 use crate::tui::model::{Command, Model, PlanOutcome, RunOutcome, RunRequest, Screen, SourceMode};
@@ -241,6 +242,20 @@ impl App {
             Command::Quit => false,
             Command::LoadCleanup => {
                 self.spawn_cleanup_list();
+                true
+            }
+            Command::LoadProfiles => {
+                let result = ProfileStore::load_optional(&ProfileStore::default_path())
+                    .map(|store| store.profiles().to_vec())
+                    .map_err(|err| format!("cannot load profiles: {err}"));
+                self.model.apply_profiles(result);
+                true
+            }
+            Command::ActivateProfile { profile, action } => {
+                match profile.check_paths() {
+                    Ok(()) => self.model.apply_profile_loaded(&profile, action),
+                    Err(err) => self.model.apply_error(err.to_string()),
+                }
                 true
             }
             Command::Plan(req) => {

@@ -1,6 +1,6 @@
 # GameUP PLAN
 
-Status: Active — P0.1, T1–T9 are complete; task ordering and dependencies
+Status: Active — P0.1, T1–T11 are complete; task ordering and dependencies
 continue in [`PROGRESS.md`](PROGRESS.md), with acceptance criteria in
 [`SPEC.md`](SPEC.md).
 
@@ -165,7 +165,7 @@ Implementation proceeds task by task in dependency order; tests come first.
   CRC; cleanup/discard removes resume artifacts.
 - Independent of: T1, T2, T3, T4, T5, T6, T7, T8, T10–T16.
 
-### T10 — Transfer limits and network settings (C14)
+### T10 — Transfer limits and network settings (C14) ✅
 
 - Dependencies: core shim/session settings; no dependency on T4/T5/T6/T7.
 - Scope: download/upload limits, connection limits, listen port in config and
@@ -174,7 +174,7 @@ Implementation proceeds task by task in dependency order; tests come first.
 - Independent of: T1, T2, T3, T5, T6, T7, T8, T9, T11–T16 except UI exposure
   after T4.
 
-### T11 — Profiles/library (C15)
+### T11 — Profiles/library (C15) ✅
 
 - Dependencies: T4 (settings/event surface) for UI integration; persistence
   core can start after P0.1.

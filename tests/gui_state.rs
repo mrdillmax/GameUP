@@ -823,3 +823,114 @@ fn network_settings_flow_into_gui_requests_and_survive_form_reset() {
     assert_eq!(req.max_connections, 12);
     assert_eq!(req.listen_port, 7_001);
 }
+
+#[test]
+fn gui_profiles_select_a_saved_profile_and_reach_update_and_verify_flows() {
+    use gameup::profile::{Profile, ProfileOptions, SourceDescriptor};
+
+    let profile = Profile {
+        name: "demo".into(),
+        target_dir: "/tmp/target".into(),
+        source: SourceDescriptor::Torrent("game.torrent".into()),
+        prefix: Some("Game/".into()),
+        options: ProfileOptions {
+            force_reinstall: false,
+            manifest: true,
+            delete_orphans: false,
+            low_space: true,
+            dht: true,
+            lsd: true,
+            peers: vec!["127.0.0.1:6881".into(), "10.0.0.2:7000".into()],
+            download_limit_kib: 64,
+            upload_limit_kib: 32,
+            max_connections: 40,
+            listen_port: 6_899,
+        },
+    };
+
+    let mut state = GuiState::new();
+    state.select(
+        MenuItem::ALL
+            .iter()
+            .position(|&item| item == MenuItem::Profiles)
+            .expect("the menu has a Profiles item"),
+    );
+    assert_eq!(state.activate(), Some(GuiCommand::LoadProfiles));
+    assert_eq!(state.screen(), GuiScreen::Profiles);
+
+    state.apply_profiles(Ok(vec![profile.clone()]));
+    assert_eq!(state.screen(), GuiScreen::Profiles);
+    assert_eq!(state.profiles().len(), 1);
+    assert_eq!(state.profile_selection(), 0);
+
+    let cmd = state.activate_profile(Action::Update);
+    match cmd {
+        Some(GuiCommand::ActivateProfile {
+            profile: selected,
+            action,
+        }) => {
+            assert_eq!(selected.as_ref(), &profile);
+            assert_eq!(action, Action::Update);
+        }
+        other => panic!("expected an ActivateProfile command, got {other:?}"),
+    }
+    state.apply_profile_loaded(&profile, Action::Update);
+    assert_eq!(state.screen(), GuiScreen::Options);
+    assert_eq!(state.action(), Some(GuiAction::Update));
+    assert_eq!(state.source_mode(), SourceMode::Torrent);
+    assert_eq!(state.source_text(), "game.torrent");
+    assert_eq!(state.target_text(), "/tmp/target");
+    assert_eq!(state.prefix_text(), "Game/");
+    let Some(GuiCommand::Plan(req)) = state.request_plan() else {
+        panic!("expected a Plan command from the loaded profile");
+    };
+    assert_eq!(req.action, Action::Update);
+    assert_eq!(req.source_mode, SourceMode::Torrent);
+    assert_eq!(req.source, "game.torrent");
+    assert_eq!(req.target, PathBuf::from("/tmp/target"));
+    assert_eq!(req.prefix.as_deref(), Some("Game/"));
+    assert!(req.manifest);
+    assert!(!req.delete_orphans);
+    assert!(req.low_space);
+    assert!(req.dht);
+    assert!(req.lsd);
+    assert_eq!(req.peers, vec!["127.0.0.1:6881", "10.0.0.2:7000"]);
+    assert_eq!(req.download_limit_kib, 64);
+    assert_eq!(req.upload_limit_kib, 32);
+    assert_eq!(req.max_connections, 40);
+    assert_eq!(req.listen_port, 6_899);
+
+    // Loading for verify keeps the verify action through the options page.
+    state.apply_profiles(Ok(vec![profile.clone()]));
+    let cmd = state.activate_profile(Action::Verify);
+    assert!(matches!(
+        cmd,
+        Some(GuiCommand::ActivateProfile {
+            action: Action::Verify,
+            ..
+        })
+    ));
+    state.apply_profile_loaded(&profile, Action::Verify);
+    assert_eq!(state.screen(), GuiScreen::Options);
+    assert_eq!(state.action(), Some(GuiAction::Verify));
+    let Some(GuiCommand::Verify(req)) = state.request_verify() else {
+        panic!("expected a Verify command from the loaded profile");
+    };
+    assert_eq!(req.action, Action::Verify);
+    assert_eq!(req.source, "game.torrent");
+    assert_eq!(req.peers, vec!["127.0.0.1:6881", "10.0.0.2:7000"]);
+
+    // Missing/corrupt storage is reported through the error page, and Back
+    // returns to the main menu.
+    let mut broken = GuiState::new();
+    broken.apply_profiles(Err("cannot load profiles: JSON error".into()));
+    assert_eq!(broken.screen(), GuiScreen::Error);
+    assert!(
+        broken
+            .error_text()
+            .unwrap_or_default()
+            .contains("cannot load profiles")
+    );
+    broken.back();
+    assert_eq!(broken.screen(), GuiScreen::Main);
+}

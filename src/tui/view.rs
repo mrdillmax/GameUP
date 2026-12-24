@@ -38,6 +38,7 @@ pub fn draw(model: &Model, frame: &mut Frame<'_>) {
     match model.screen() {
         Screen::Main => draw_main(model, frame, &regions),
         Screen::Source => draw_source(model, frame, &regions, width),
+        Screen::Profiles => draw_profiles(model, frame, &regions, width),
         Screen::Target | Screen::Prefix => draw_input_form(model, frame, &regions, width),
         Screen::Options => draw_options(model, frame, &regions, width),
         Screen::Working => draw_working(model, frame, width, height),
@@ -71,6 +72,7 @@ fn title(model: &Model) -> String {
     let screen = match model.screen() {
         Screen::Main => return "GameUP".to_string(),
         Screen::Source => "Source",
+        Screen::Profiles => "Profiles",
         Screen::Target => "Target",
         Screen::Prefix => "Prefix",
         Screen::Options => {
@@ -160,6 +162,46 @@ fn draw_source(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u
     );
     render_row(frame, regions.input, &model.source_text(), PLAIN);
     place_cursor(frame, regions.input, model.text_cursor(), width);
+}
+
+fn draw_profiles(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u16) {
+    let body_width = width.saturating_sub(4);
+    render_row(
+        frame,
+        Rect::new(2, 1, body_width, 1),
+        "Enter: open for update | v: verify | Esc: back",
+        HEADER_STYLE,
+    );
+    if model.profiles().is_empty() {
+        render_row(
+            frame,
+            Rect::new(2, 3, body_width, 1),
+            "No saved profiles. Save one with `gameup profile save ...`.",
+            PLAIN,
+        );
+        return;
+    }
+    for (i, profile) in model
+        .profiles()
+        .iter()
+        .take(regions.profile_rows.len())
+        .enumerate()
+    {
+        let selected = i == model.profile_selection();
+        let prefix = if selected { "> " } else { "  " };
+        let text = format!(
+            "{prefix}{}  {} -> {}",
+            profile.name,
+            profile.source.text(),
+            profile.target_dir.display()
+        );
+        render_row(
+            frame,
+            regions.profile_rows[i],
+            &text,
+            if selected { SELECT_STYLE } else { PLAIN },
+        );
+    }
 }
 
 fn draw_input_form(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u16) {
@@ -818,6 +860,7 @@ fn hint(screen: Screen, verify_can_repair: bool) -> &'static str {
         Screen::Main => "Enter: open   q: quit   Up/Down or j/k: move   mouse: click a row",
         Screen::Source => "Enter: continue   Esc: back   Tab: mode   mouse: click tabs/input",
         Screen::Target | Screen::Prefix => "Enter: continue   Esc: back",
+        Screen::Profiles => "Enter: open for update   v: verify   Esc: back",
         Screen::Options => "Space: toggle   Enter: start   Esc: back   mouse: click rows",
         Screen::Working => "Operation in progress - please wait (Ctrl+C is ignored)",
         Screen::Plan => "Tab: section   Space: keep   Enter: start   Esc: back   wheel: scroll",

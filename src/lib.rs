@@ -13,6 +13,7 @@
 //! * [`share`] — P2P folder-share primitives: multi-file torrent creation
 //!   with exclusions, copyable share code, and receiver metadata fetch.
 //! * [`verify`] — integrity verification and repair (SPEC C12).
+//! * [`profile`] — saved named target/source/options profiles (SPEC C15).
 //! * [`lifecycle`] — declared deferred cleanup for work and optional data.
 //! * [`flow`] — front-end-agnostic update/install flow: request/outcome
 //!   types and the plan/run worker bodies shared by the TUI and the GUI.
@@ -30,6 +31,7 @@ pub mod lifecycle;
 pub mod lt;
 pub mod manifest;
 pub mod pieces;
+pub mod profile;
 pub mod progress;
 pub mod reinstall;
 pub mod resume;

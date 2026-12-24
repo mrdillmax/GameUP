@@ -9,6 +9,7 @@ use crate::flow::{
 };
 use crate::lifecycle::CleanupReport;
 pub use crate::progress::{ResultView, WorkPhase, WorkingState};
+use crate::profile::Profile;
 use crate::share::{ShareEntry, ShareInfo};
 use crate::updater::UpdateEvent;
 use crate::verify::VerificationReport;
@@ -24,6 +25,8 @@ pub enum MenuItem {
     Install,
     /// Verify an installed target and optionally repair affected files.
     Verify,
+    /// Saved profiles/library list.
+    Profiles,
     /// Share a folder with another person (copyable share code).
     Share,
     /// Deferred-cleanup screen.
@@ -34,10 +37,11 @@ pub enum MenuItem {
 
 impl MenuItem {
     /// Menu rows in display order.
-    pub const ALL: [MenuItem; 6] = [
+    pub const ALL: [MenuItem; 7] = [
         MenuItem::Update,
         MenuItem::Install,
         MenuItem::Verify,
+        MenuItem::Profiles,
         MenuItem::Share,
         MenuItem::Cleanup,
         MenuItem::Quit,
@@ -49,6 +53,7 @@ impl MenuItem {
             MenuItem::Update => "Update",
             MenuItem::Install => "Install",
             MenuItem::Verify => "Verify",
+            MenuItem::Profiles => "Profiles",
             MenuItem::Share => "Share",
             MenuItem::Cleanup => "Cleanup",
             MenuItem::Quit => "Quit",
@@ -57,7 +62,7 @@ impl MenuItem {
 }
 
 /// Main-menu rows in display order.
-pub const MENU_ITEMS: [MenuItem; 6] = MenuItem::ALL;
+pub const MENU_ITEMS: [MenuItem; 7] = MenuItem::ALL;
 
 /// Screens of the GUI flow. One window: screens are pages within it and
 /// confirmations are modal dialogs over the same window.
@@ -67,6 +72,8 @@ pub enum GuiScreen {
     Main,
     /// Source, target, and prefix setup form.
     Setup,
+    /// Saved profiles/library list.
+    Profiles,
     /// Options page (checkboxes and peers).
     Options,
     /// Plan/run worker in progress.
@@ -110,6 +117,14 @@ pub enum GuiCommand {
     Quit,
     /// Load the deferred-cleanup registry for the cleanup screen.
     LoadCleanup,
+    /// Load saved profiles for the profiles page.
+    LoadProfiles,
+    /// Validate and load a saved profile, then open its options page for
+    /// `action`.
+    ActivateProfile {
+        profile: Box<Profile>,
+        action: Action,
+    },
     /// Run the plan phase against the library core.
     Plan(RunRequest),
     /// Classify the install target directory before planning.
@@ -245,6 +260,8 @@ pub struct GuiState {
     share_status: Option<ShareStatus>,
     verify_report: Option<VerificationReport>,
     verify_repaired: bool,
+    profiles: Vec<Profile>,
+    profile_selection: usize,
 }
 
 impl GuiState {
@@ -275,6 +292,8 @@ impl GuiState {
             share_status: None,
             verify_report: None,
             verify_repaired: false,
+            profiles: Vec::new(),
+            profile_selection: 0,
         }
     }
 
@@ -326,6 +345,13 @@ impl GuiState {
                 self.screen = GuiScreen::Setup;
                 None
             }
+            MenuItem::Profiles => {
+                self.action = None;
+                self.profile_selection = 0;
+                self.status = None;
+                self.screen = GuiScreen::Profiles;
+                Some(GuiCommand::LoadProfiles)
+            }
             MenuItem::Share => {
                 self.action = None;
                 self.share_folder_text.clear();
@@ -343,6 +369,93 @@ impl GuiState {
             }
             MenuItem::Quit => Some(GuiCommand::Quit),
         }
+    }
+
+    /// Saved profiles shown on the profiles page.
+    pub fn profiles(&self) -> &[Profile] {
+        &self.profiles
+    }
+
+    pub fn profile_selection(&self) -> usize {
+        self.profile_selection
+    }
+
+    /// Move the profile selection, clamping at both ends.
+    pub fn move_profile_selection(&mut self, delta: isize) {
+        let len = self.profiles.len();
+        if len == 0 {
+            self.profile_selection = 0;
+            return;
+        }
+        self.profile_selection = (self.profile_selection as isize + delta)
+            .clamp(0, len as isize - 1) as usize;
+    }
+
+    /// Select a profile row by index; out-of-range indices are ignored.
+    pub fn select_profile(&mut self, index: usize) {
+        if index < self.profiles.len() {
+            self.profile_selection = index;
+        }
+    }
+
+    /// Ask to open the selected profile for `action`.
+    pub fn activate_profile(&mut self, action: Action) -> Option<GuiCommand> {
+        let Some(profile) = self.profiles.get(self.profile_selection).cloned() else {
+            self.status = Some("No saved profiles.".into());
+            return None;
+        };
+        Some(GuiCommand::ActivateProfile {
+            profile: Box::new(profile),
+            action,
+        })
+    }
+
+    /// Feed the saved profiles loaded by the front-end.
+    pub fn apply_profiles(&mut self, result: Result<Vec<Profile>, String>) {
+        match result {
+            Ok(profiles) => {
+                self.profiles = profiles;
+                self.profile_selection = 0;
+                self.status = None;
+                self.screen = GuiScreen::Profiles;
+            }
+            Err(message) => self.fail(message),
+        }
+    }
+
+    /// Load a profile's source, target, prefix, and options into the form and
+    /// open the options page for `action`.
+    pub fn apply_profile_loaded(&mut self, profile: &Profile, action: Action) {
+        let action = match action {
+            Action::Verify => GuiAction::Verify,
+            _ => GuiAction::Update,
+        };
+        let opts = &profile.options;
+        self.action = Some(action);
+        self.source_mode = profile.source.mode();
+        self.source_text = profile.source.text();
+        self.target_text = profile.target_dir.to_string_lossy().into_owned();
+        self.prefix_text = profile.prefix.clone().unwrap_or_default();
+        self.options = GuiOptions {
+            force_reinstall: opts.force_reinstall,
+            manifest: opts.manifest,
+            delete_orphans: opts.delete_orphans,
+            low_space: opts.low_space,
+            dht: opts.dht,
+            lsd: opts.lsd,
+            peers_text: opts.peers.join(" "),
+            download_limit_kib: opts.download_limit_kib,
+            upload_limit_kib: opts.upload_limit_kib,
+            max_connections: opts.max_connections,
+            listen_port: opts.listen_port,
+        };
+        self.confirm = None;
+        self.plan = None;
+        self.result = None;
+        self.verify_report = None;
+        self.verify_repaired = false;
+        self.status = Some(format!("Loaded profile '{}'.", profile.name));
+        self.screen = GuiScreen::Options;
     }
 
     pub fn source_mode(&self) -> SourceMode {
@@ -479,6 +592,10 @@ impl GuiState {
                 self.screen = GuiScreen::Main;
                 self.action = None;
                 self.confirm = None;
+            }
+            GuiScreen::Profiles => {
+                self.screen = GuiScreen::Main;
+                self.status = None;
             }
             GuiScreen::Options => {
                 self.screen = GuiScreen::Setup;

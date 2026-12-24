@@ -13,6 +13,7 @@ use crate::flow::{
 };
 use crate::gui::state::{GuiCommand, GuiScreen, GuiState};
 use crate::lifecycle::{self, CleanupReport, WorkDir};
+use crate::profile::ProfileStore;
 use crate::share::{self, ShareEntry, ShareInfo};
 use crate::updater::{Progress, UpdateEvent};
 use crate::verify::VerificationReport;
@@ -158,6 +159,16 @@ impl GuiApp {
         match cmd {
             GuiCommand::Quit => self.quit = true,
             GuiCommand::LoadCleanup => self.spawn_cleanup_list(),
+            GuiCommand::LoadProfiles => {
+                let result = ProfileStore::load_optional(&ProfileStore::default_path())
+                    .map(|store| store.profiles().to_vec())
+                    .map_err(|err| format!("cannot load profiles: {err}"));
+                self.state.apply_profiles(result);
+            }
+            GuiCommand::ActivateProfile { profile, action } => match profile.check_paths() {
+                Ok(()) => self.state.apply_profile_loaded(&profile, action),
+                Err(err) => self.state.apply_error(err.to_string()),
+            },
             GuiCommand::Plan(req) => self.spawn_plan(req),
             GuiCommand::TargetCheck { target } => {
                 let check = check_target(&target);

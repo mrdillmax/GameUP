@@ -9,7 +9,7 @@
 use super::app::GuiApp;
 use super::state::{GuiAction, GuiCommand, GuiConfirm, GuiScreen, GuiState, MENU_ITEMS, WorkPhase};
 use crate::diff::ChangeReason;
-use crate::flow::{PlanOutcome, SourceMode};
+use crate::flow::{Action, PlanOutcome, SourceMode};
 use crate::format::{human, human_signed};
 use crate::settings::AppSettings;
 use crate::share::ShareChangeReason;
@@ -69,6 +69,7 @@ impl GuiWindow {
         match self.app.state().screen() {
             GuiScreen::Main => menu_page(ui, &mut self.app),
             GuiScreen::Setup => setup_page(ui, &mut self.app),
+            GuiScreen::Profiles => profiles_page(ui, &mut self.app),
             GuiScreen::Options => options_page(ui, &mut self.app),
             GuiScreen::Working => working_page(ui, self.app.state()),
             GuiScreen::Plan => plan_page(ui, &mut self.app),
@@ -131,6 +132,35 @@ fn screen_keys(ui: &mut egui::Ui, app: &mut GuiApp) {
                 && let Some(command) = app.state_mut().activate()
             {
                 app.execute(command);
+            }
+        }
+        GuiScreen::Profiles => {
+            let escape = escape_pressed(ui);
+            let down = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+            let up = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+            let verify_key = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::V));
+            let enter = !focused
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            if escape {
+                app.state_mut().back();
+            } else if down {
+                app.state_mut().move_profile_selection(1);
+                if let Some(id) = ui.memory(|m| m.focused()) {
+                    ui.memory_mut(|m| m.surrender_focus(id));
+                }
+            } else if up {
+                app.state_mut().move_profile_selection(-1);
+                if let Some(id) = ui.memory(|m| m.focused()) {
+                    ui.memory_mut(|m| m.surrender_focus(id));
+                }
+            } else if verify_key || enter {
+                let action = if verify_key {
+                    Action::Verify
+                } else {
+                    Action::Update
+                };
+                let command = app.state_mut().activate_profile(action);
+                run_command(app, command);
             }
         }
         GuiScreen::Setup
@@ -331,6 +361,57 @@ fn setup_page(ui: &mut egui::Ui, app: &mut GuiApp) {
 }
 
 /// Options page: checkboxes, network options for torrents, and the plan button.
+/// Saved profiles page: list rows, open the selected profile for update or
+/// verify, and go back.
+fn profiles_page(ui: &mut egui::Ui, app: &mut GuiApp) {
+    ui.heading("Profiles");
+    ui.add_space(8.0);
+    let profiles = app.state().profiles().to_vec();
+    let selected = app.state().profile_selection();
+    if profiles.is_empty() {
+        ui.label("No saved profiles. Save one with `gameup profile save ...`.");
+    } else {
+        scrollable(ui, "profiles_list", 260.0, |ui| {
+            for (index, profile) in profiles.iter().enumerate() {
+                let text = format!(
+                    "{}  -  {} -> {}",
+                    profile.name,
+                    profile.source.text(),
+                    profile.target_dir.display()
+                );
+                if ui.selectable_label(index == selected, text).clicked() {
+                    app.state_mut().select_profile(index);
+                }
+            }
+        });
+    }
+    if let Some(status) = app.state().status() {
+        ui.add_space(4.0);
+        ui.label(status);
+    }
+    ui.add_space(12.0);
+    let has_profiles = !profiles.is_empty();
+    ui.horizontal(|ui| {
+        if ui.button("Back").clicked() {
+            app.state_mut().back();
+        }
+        if ui
+            .add_enabled(has_profiles, egui::Button::new("Open for update"))
+            .clicked()
+        {
+            let command = app.state_mut().activate_profile(Action::Update);
+            run_command(app, command);
+        }
+        if ui
+            .add_enabled(has_profiles, egui::Button::new("Verify"))
+            .clicked()
+        {
+            let command = app.state_mut().activate_profile(Action::Verify);
+            run_command(app, command);
+        }
+    });
+}
+
 fn options_page(ui: &mut egui::Ui, app: &mut GuiApp) {
     ui.heading("Options");
     ui.add_space(8.0);

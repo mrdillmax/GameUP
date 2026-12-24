@@ -814,3 +814,47 @@ fn verify_pages_show_problems_repair_and_ok_controls() {
     harness.click_label("OK");
     assert_eq!(harness.state().screen(), GuiScreen::Main);
 }
+
+#[test]
+fn profiles_page_lists_saved_entries_and_opens_update_flow() {
+    use gameup::profile::{Profile, ProfileOptions, SourceDescriptor};
+
+    let dir = std::env::temp_dir().join(format!("gameup-gui-view-profiles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let profile = Profile {
+        name: "demo".into(),
+        target_dir: dir.clone(),
+        source: SourceDescriptor::Torrent("magnet:?xt=urn:btih:abc".into()),
+        prefix: Some("Game/".into()),
+        options: ProfileOptions::default(),
+    };
+
+    let mut state = GuiState::new();
+    state.apply_profiles(Ok(vec![profile.clone()]));
+    let mut harness = Harness::new(state);
+    assert_eq!(harness.state().screen(), GuiScreen::Profiles);
+    harness.find_text("demo");
+    harness.find_text("Open for update");
+    harness.find_text("Verify");
+
+    // Keyboard Enter opens the selected profile into the options page.
+    harness.key(Key::Enter);
+    assert_eq!(harness.state().screen(), GuiScreen::Options);
+    assert_eq!(harness.state().source_text(), "magnet:?xt=urn:btih:abc");
+    harness.find_text("Plan");
+    harness.click_label("Back");
+    assert_eq!(harness.state().screen(), GuiScreen::Setup);
+    harness.click_label("Back");
+    assert_eq!(harness.state().screen(), GuiScreen::Main);
+
+    // Empty state and mouse Back.
+    let mut empty = GuiState::new();
+    empty.apply_profiles(Ok(vec![]));
+    let mut harness = Harness::new(empty);
+    harness.find_text("No saved profiles");
+    harness.click_label("Back");
+    assert_eq!(harness.state().screen(), GuiScreen::Main);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

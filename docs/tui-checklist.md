@@ -119,3 +119,24 @@ confirmation removes them.
    extra user file is still present.
 5. Run **Verify** again and confirm it reports `OK` with no problems; `Enter`
    or `Esc` returns to the main menu.
+
+## Check saved profiles
+
+1. Save a profile from the CLI:
+
+   ```sh
+   gameup profile save demo --target-dir "/path/to/Target" --archive app.zip --prefix "App/" --manifest
+   ```
+
+2. Run `gameup`, move to **Profiles** on the main menu, and press `Enter`.
+   The profile list shows `demo`, its source, and its target. Check that an
+   empty list says no profiles are saved and `Esc` returns to the menu.
+3. Select a profile with `Up`/`Down` and press `Enter` to load it for an
+   update. The options screen reflects the saved source, target, prefix,
+   manifest, and transfer options. Press `Enter` to plan and then run; verify
+   the target receives the archive files.
+4. Reopen **Profiles** and press `v` on a profile to verify its target through
+   the same flow; `Esc` backs out without modifying anything. A profile whose
+   source or target path disappeared reports a readable missing-path error.
+5. Remove the profile with `gameup profile remove demo` and confirm it is gone
+   from `gameup profile list`.

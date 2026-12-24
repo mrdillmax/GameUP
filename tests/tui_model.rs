@@ -111,14 +111,25 @@ fn menu_items_open_their_screens() {
     assert_eq!(model.action(), Some(Action::Verify));
     model.handle_key(key(KeyCode::Esc));
 
-    // Share (item 3) opens the folder-share form.
+    // Profiles (item 3) opens the saved-profile list and asks the front-end
+    // to load profiles.
+    model.handle_key(key(KeyCode::Down));
+    assert_eq!(
+        model.handle_key(key(KeyCode::Enter)),
+        Some(Command::LoadProfiles)
+    );
+    assert_eq!(model.screen(), Screen::Profiles);
+    model.handle_key(key(KeyCode::Esc));
+    assert_eq!(model.screen(), Screen::Main);
+
+    // Share (item 4) opens the folder-share form.
     model.handle_key(key(KeyCode::Down));
     assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(model.screen(), Screen::ShareFolder);
     model.handle_key(key(KeyCode::Esc));
     assert_eq!(model.screen(), Screen::Main);
 
-    // Cleanup (item 4) opens the cleanup screen and asks the front-end to
+    // Cleanup (item 5) opens the cleanup screen and asks the front-end to
     // load the deferred-cleanup registry.
     model.handle_key(key(KeyCode::Down));
     assert_eq!(
@@ -129,14 +140,14 @@ fn menu_items_open_their_screens() {
     model.handle_key(key(KeyCode::Esc));
     assert_eq!(model.screen(), Screen::Main);
 
-    // Help (item 5) opens the help screen.
+    // Help (item 6) opens the help screen.
     model.handle_key(key(KeyCode::Down));
     assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(model.screen(), Screen::Help);
     model.handle_key(key(KeyCode::Esc));
     assert_eq!(model.screen(), Screen::Main);
 
-    // Quit (item 6) emits the Quit command.
+    // Quit (item 7) emits the Quit command.
     model.handle_key(key(KeyCode::Down));
     assert_eq!(model.handle_key(key(KeyCode::Enter)), Some(Command::Quit));
 }
@@ -661,7 +672,8 @@ fn cleanup_screen_lists_items_and_confirms_removal() {
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
-    model.handle_key(key(KeyCode::Down)); // Cleanup (item 4)
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Cleanup (item 5)
     model.handle_key(key(KeyCode::Enter)); // -> Cleanup + LoadCleanup
     assert_eq!(model.screen(), Screen::Cleanup);
     assert!(model.cleanup_items().is_empty());
@@ -693,10 +705,10 @@ fn mouse_clicks_map_to_menu_tabs_rows_and_buttons() {
 
     // Clicking the Cleanup menu row selects and activates it.
     let r = model.regions();
-    let cmd = model.handle_mouse(&click(r.menu[4]));
+    let cmd = model.handle_mouse(&click(r.menu[5]));
     assert_eq!(cmd, Some(Command::LoadCleanup));
     assert_eq!(model.screen(), Screen::Cleanup);
-    assert_eq!(model.main_selection(), 4);
+    assert_eq!(model.main_selection(), 5);
     model.handle_key(key(KeyCode::Esc));
     assert_eq!(model.screen(), Screen::Main);
 
@@ -832,7 +844,7 @@ fn mouse_clicks_drive_cleanup_and_error_screens() {
 
     // Cleanup screen: primary opens the confirmation, Yes removes now.
     let r = model.regions();
-    let cmd = model.handle_mouse(&click(r.menu[4]));
+    let cmd = model.handle_mouse(&click(r.menu[5]));
     assert_eq!(cmd, Some(Command::LoadCleanup));
     model.apply_cleanup_list(vec!["/tmp/gameup/work-1".into()]);
     let r = model.regions();
@@ -1077,7 +1089,8 @@ fn help_screen_scrolls_with_page_keys_and_wheel() {
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
-    model.handle_key(key(KeyCode::Down)); // Help (item 5)
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Help (item 6)
     model.handle_key(key(KeyCode::Enter));
     assert_eq!(model.screen(), Screen::Help);
 
@@ -1159,7 +1172,8 @@ fn tui_share_flow_lists_tree_excludes_and_reports_share_code() {
     let mut model = Model::new();
     model.handle_key(key(KeyCode::Down)); // Install
     model.handle_key(key(KeyCode::Down)); // Verify
-    model.handle_key(key(KeyCode::Down)); // Share (item 3)
+    model.handle_key(key(KeyCode::Down)); // Profiles
+    model.handle_key(key(KeyCode::Down)); // Share (item 4)
     assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(model.screen(), Screen::ShareFolder);
 
@@ -1261,6 +1275,7 @@ fn tui_share_flow_lists_tree_excludes_and_reports_share_code() {
     failing.handle_key(key(KeyCode::Down));
     failing.handle_key(key(KeyCode::Down));
     failing.handle_key(key(KeyCode::Down));
+    failing.handle_key(key(KeyCode::Down));
     failing.handle_key(key(KeyCode::Enter));
     type_text(&mut failing, "/missing");
     failing.handle_key(key(KeyCode::Enter));
@@ -1269,6 +1284,7 @@ fn tui_share_flow_lists_tree_excludes_and_reports_share_code() {
     assert!(failing.error_text().unwrap().contains("missing"));
     // Empty folders are rejected explicitly.
     let mut empty = Model::new();
+    empty.handle_key(key(KeyCode::Down));
     empty.handle_key(key(KeyCode::Down));
     empty.handle_key(key(KeyCode::Down));
     empty.handle_key(key(KeyCode::Down));
@@ -1323,6 +1339,7 @@ fn tui_share_tree_scrolls_and_mouse_clicks_visible_entries() {
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Down)); // Share (item 4)
     model.handle_key(key(KeyCode::Enter));
     type_text(&mut model, "/tmp/pack");
     model.handle_key(key(KeyCode::Enter));
@@ -1479,5 +1496,120 @@ fn torrent_options_expose_network_settings_and_validate_them() {
             .status()
             .unwrap_or_default()
             .contains("listen port must be an integer from 0 to 65535")
+    );
+}
+
+#[test]
+fn tui_profiles_select_a_saved_profile_and_reach_update_and_verify_flows() {
+    use gameup::profile::{Profile, ProfileOptions, SourceDescriptor};
+
+    let profile = Profile {
+        name: "demo".into(),
+        target_dir: "/tmp/target".into(),
+        source: SourceDescriptor::Torrent("game.torrent".into()),
+        prefix: Some("Game/".into()),
+        options: ProfileOptions {
+            force_reinstall: false,
+            manifest: true,
+            delete_orphans: false,
+            low_space: true,
+            dht: true,
+            lsd: true,
+            peers: vec!["127.0.0.1:6881".into(), "10.0.0.2:7000".into()],
+            download_limit_kib: 64,
+            upload_limit_kib: 32,
+            max_connections: 40,
+            listen_port: 6_899,
+        },
+    };
+
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    model.handle_key(key(KeyCode::Down)); // Install
+    model.handle_key(key(KeyCode::Down)); // Verify
+    model.handle_key(key(KeyCode::Down)); // Profiles (item 3)
+    assert_eq!(
+        model.handle_key(key(KeyCode::Enter)),
+        Some(Command::LoadProfiles)
+    );
+    assert_eq!(model.screen(), Screen::Profiles);
+
+    model.apply_profiles(Ok(vec![profile.clone()]));
+    assert_eq!(model.screen(), Screen::Profiles);
+    assert_eq!(model.profiles().len(), 1);
+    assert_eq!(model.profiles()[0].name, "demo");
+
+    let cmd = model.handle_key(key(KeyCode::Enter));
+    match cmd {
+        Some(Command::ActivateProfile {
+            profile: selected,
+            action,
+        }) => {
+            assert_eq!(selected.as_ref(), &profile);
+            assert_eq!(action, Action::Update);
+        }
+        other => panic!("expected an ActivateProfile command, got {other:?}"),
+    }
+    model.apply_profile_loaded(&profile, Action::Update);
+    assert_eq!(model.screen(), Screen::Options);
+    assert_eq!(model.action(), Some(Action::Update));
+    assert_eq!(model.source_mode(), SourceMode::Torrent);
+    assert_eq!(model.source_text(), "game.torrent");
+    assert_eq!(model.target_text(), "/tmp/target");
+    assert_eq!(model.prefix_text(), "Game/");
+    let Some(Command::Plan(req)) = model.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected a Plan command from the loaded profile");
+    };
+    assert_eq!(req.action, Action::Update);
+    assert_eq!(req.source_mode, SourceMode::Torrent);
+    assert_eq!(req.source, "game.torrent");
+    assert_eq!(req.target, PathBuf::from("/tmp/target"));
+    assert_eq!(req.prefix.as_deref(), Some("Game/"));
+    assert!(req.manifest);
+    assert!(!req.delete_orphans);
+    assert!(req.low_space);
+    assert!(req.dht);
+    assert!(req.lsd);
+    assert_eq!(req.peers, vec!["127.0.0.1:6881", "10.0.0.2:7000"]);
+    assert_eq!(req.download_limit_kib, 64);
+    assert_eq!(req.upload_limit_kib, 32);
+    assert_eq!(req.max_connections, 40);
+    assert_eq!(req.listen_port, 6_899);
+
+    // 'v' opens the same profile for verification.
+    model.apply_profiles(Ok(vec![profile.clone()]));
+    let cmd = model.handle_key(key(KeyCode::Char('v')));
+    assert!(matches!(
+        cmd,
+        Some(Command::ActivateProfile {
+            action: Action::Verify,
+            ..
+        })
+    ));
+    model.apply_profile_loaded(&profile, Action::Verify);
+    assert_eq!(model.screen(), Screen::Options);
+    assert_eq!(model.action(), Some(Action::Verify));
+    let Some(Command::Verify(req)) = model.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected a Verify command from the loaded profile");
+    };
+    assert_eq!(req.action, Action::Verify);
+    assert_eq!(req.source, "game.torrent");
+    assert_eq!(req.prefix.as_deref(), Some("Game/"));
+    assert!(req.manifest);
+    assert!(req.dht);
+    assert!(req.lsd);
+    assert_eq!(req.peers, vec!["127.0.0.1:6881", "10.0.0.2:7000"]);
+    assert_eq!(req.download_limit_kib, 64);
+    assert_eq!(req.listen_port, 6_899);
+
+    // Missing/corrupt storage is reported through the error screen.
+    let mut broken = Model::new();
+    broken.apply_profiles(Err("cannot load profiles: JSON error".into()));
+    assert_eq!(broken.screen(), Screen::Error);
+    assert!(
+        broken
+            .error_text()
+            .unwrap_or_default()
+            .contains("cannot load profiles")
     );
 }

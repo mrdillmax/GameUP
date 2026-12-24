@@ -172,3 +172,24 @@ its checkbox once enabled.
    clean; confirm the archive files are restored and the extra user file is
    still present. Click **OK** to return to the menu and verify again to see
    the clean report.
+
+## Check saved profiles
+
+1. Save a profile from the CLI:
+
+   ```sh
+   gameup profile save demo --target-dir "/path/to/Target" --archive app.zip --prefix "App/" --manifest
+   ```
+
+2. Run `gameup-gui` and choose **Profiles**. The page lists `demo` with its
+   source and target; with no saved profiles it shows an empty-state message
+   and **Back** returns to the menu.
+3. Select a profile (click or `ArrowUp`/`ArrowDown`) and click **Open for
+   update** (or press `Enter`). The Options page shows the saved source,
+   target, prefix, and options; choose **Plan** to reach the plan page, then
+   run the update and confirm the result.
+4. Reopen **Profiles**, select it, and click **Verify** (or press `V`) to run
+   verification through the update flow. A profile whose source or target path
+   disappeared shows a readable error page; **Back** returns safely.
+5. Remove the profile with `gameup profile remove demo` and confirm it is gone
+   from `gameup profile list`.

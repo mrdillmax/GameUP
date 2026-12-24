@@ -14,6 +14,7 @@ pub use crate::flow::{
 };
 use crate::lifecycle::CleanupReport;
 pub use crate::progress::{ResultView, WorkPhase, WorkingState};
+use crate::profile::Profile;
 use crate::share::{ShareEntry, ShareInfo};
 use crate::updater::UpdateEvent;
 use crate::verify::VerificationReport;
@@ -29,6 +30,8 @@ pub enum Screen {
     Main,
     /// Source selection: local archive path or torrent file/magnet.
     Source,
+    /// Saved profiles/library list.
+    Profiles,
     /// Target directory input.
     Target,
     /// Optional archive prefix input.
@@ -192,6 +195,13 @@ pub enum Command {
     Quit,
     /// Load the deferred-cleanup registry for the cleanup screen.
     LoadCleanup,
+    /// Load saved profiles for the profiles screen.
+    LoadProfiles,
+    /// Validate and load a saved profile, then open its form for `action`.
+    ActivateProfile {
+        profile: Box<Profile>,
+        action: Action,
+    },
     /// Plan the update/install described by the request.
     Plan(RunRequest),
     /// Check the install target directory before planning.
@@ -238,8 +248,8 @@ pub struct PlanView {
 }
 
 /// Main-menu entries, in order.
-pub const MENU_ITEMS: [&str; 7] = [
-    "Update", "Install", "Verify", "Share", "Cleanup", "Help", "Quit",
+pub const MENU_ITEMS: [&str; 8] = [
+    "Update", "Install", "Verify", "Profiles", "Share", "Cleanup", "Help", "Quit",
 ];
 
 /// Help-screen content: the single source of truth for the documented keys,
@@ -255,6 +265,7 @@ pub const HELP_LINES: &[&str] = &[
     "  Space            toggle checkboxes; keep a deletion row; exclude a share entry",
     "  c                copy the one-line share code (Share status screen)",
     "  r                repair problems from the Verify result screen",
+    "  v                verify with the selected profile (Profiles screen)",
     "  PageUp/PageDown  scroll lists (mouse-wheel equivalent)",
     "  Left/Right/Home/End  move the text cursor",
     "  Backspace/Delete edit the text at the cursor",
@@ -292,6 +303,8 @@ pub struct Regions {
     pub option_rows: Vec<Rect>,
     /// One row per share-tree entry.
     pub share_rows: Vec<Rect>,
+    /// One row per saved profile.
+    pub profile_rows: Vec<Rect>,
     /// Changes list on the plan screen.
     pub plan_changes: Rect,
     /// Deletions list on the plan screen.
@@ -348,6 +361,9 @@ pub struct Model {
     share_status: Option<ShareStatus>,
     verify_report: Option<VerificationReport>,
     verify_repaired: bool,
+    /// Saved profiles loaded from the profile store.
+    profiles: Vec<Profile>,
+    profile_selection: usize,
 }
 
 impl Default for Model {
@@ -398,6 +414,8 @@ impl Model {
             share_status: None,
             verify_report: None,
             verify_repaired: false,
+            profiles: Vec::new(),
+            profile_selection: 0,
         }
     }
 
@@ -442,6 +460,12 @@ impl Model {
                 .map(|i| Rect::new(2, 3 + i, body_w, 1))
                 .collect(),
             share_rows: (0..self.share_visible_rows().min(self.share_entries.len()) as u16)
+                .map(|i| Rect::new(2, 3 + i, body_w, 1))
+                .collect(),
+            profile_rows: (0..self
+                .profiles
+                .len()
+                .min(self.size.height.saturating_sub(5) as usize) as u16)
                 .map(|i| Rect::new(2, 3 + i, body_w, 1))
                 .collect(),
             plan_changes: Rect::new(2, 3, body_w, half),
@@ -490,6 +514,101 @@ impl Model {
 
     pub fn source_mode(&self) -> SourceMode {
         self.source_mode
+    }
+
+    /// Saved profiles shown by the profiles screen.
+    pub fn profiles(&self) -> &[Profile] {
+        &self.profiles
+    }
+
+    pub fn profile_selection(&self) -> usize {
+        self.profile_selection
+    }
+
+    /// Feed the saved profiles loaded by the front-end.
+    pub fn apply_profiles(&mut self, result: Result<Vec<Profile>, String>) {
+        match result {
+            Ok(profiles) => {
+                self.profiles = profiles;
+                self.profile_selection = 0;
+                self.status = None;
+                self.screen = Screen::Profiles;
+            }
+            Err(message) => self.fail(message),
+        }
+    }
+
+    /// Load one profile's source, target, prefix, and options into the form
+    /// and open the options screen for `action`.
+    pub fn apply_profile_loaded(&mut self, profile: &Profile, action: Action) {
+        let action = if action == Action::Install {
+            Action::Update
+        } else {
+            action
+        };
+        self.action = Some(action);
+        self.source_mode = profile.source.mode();
+        self.source = TextInput::from_text(&profile.source.text());
+        self.target = TextInput::from_text(&profile.target_dir.to_string_lossy());
+        self.prefix = TextInput::from_text(profile.prefix.as_deref().unwrap_or(""));
+        let opts = &profile.options;
+        self.options = OptionsState {
+            force_reinstall: opts.force_reinstall,
+            manifest: opts.manifest,
+            delete_orphans: opts.delete_orphans,
+            low_space: opts.low_space,
+            dht: opts.dht,
+            lsd: opts.lsd,
+        };
+        self.options_selection = 0;
+        self.peers_input = TextInput::from_text(&opts.peers.join(" "));
+        self.download_limit_input = TextInput::from_text(&opts.download_limit_kib.to_string());
+        self.upload_limit_input = TextInput::from_text(&opts.upload_limit_kib.to_string());
+        self.max_connections_input = TextInput::from_text(&opts.max_connections.to_string());
+        self.listen_port_input = TextInput::from_text(&opts.listen_port.to_string());
+        self.plan = None;
+        self.keep.clear();
+        self.result = None;
+        self.verify_report = None;
+        self.verify_repaired = false;
+        self.confirm = None;
+        self.status = Some(format!("Loaded profile '{}'.", profile.name));
+        self.screen = Screen::Options;
+    }
+
+    fn profiles_key(&mut self, key: KeyEvent) -> Option<Command> {
+        let len = self.profiles.len();
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.status = None;
+                self.screen = Screen::Main;
+                None
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.profile_selection = self.profile_selection.saturating_sub(1);
+                None
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if len > 0 {
+                    self.profile_selection = (self.profile_selection + 1).min(len - 1);
+                }
+                None
+            }
+            KeyCode::Enter => self.activate_profile(Action::Update),
+            KeyCode::Char('v') | KeyCode::Char('V') => self.activate_profile(Action::Verify),
+            _ => None,
+        }
+    }
+
+    fn activate_profile(&mut self, action: Action) -> Option<Command> {
+        let Some(profile) = self.profiles.get(self.profile_selection).cloned() else {
+            self.status = Some("No saved profiles.".into());
+            return None;
+        };
+        Some(Command::ActivateProfile {
+            profile: Box::new(profile),
+            action,
+        })
     }
 
     pub fn source_text(&self) -> String {
@@ -620,6 +739,7 @@ impl Model {
         match self.screen {
             Screen::Main => self.main_key(key),
             Screen::Source => self.source_key(key),
+            Screen::Profiles => self.profiles_key(key),
             Screen::Target => self.target_key(key),
             Screen::Prefix => self.prefix_key(key),
             Screen::Options => self.options_key(key),
@@ -1093,6 +1213,19 @@ impl Model {
                         return self.form_key(enter_key());
                     } else if regions.secondary.contains(at) {
                         return self.form_key(esc_key());
+                    }
+                }
+                None
+            }
+            Screen::Profiles => {
+                if clicked {
+                    if let Some(row) =
+                        regions.profile_rows.iter().position(|r| r.contains(at))
+                    {
+                        self.profile_selection = row;
+                        return self.activate_profile(Action::Update);
+                    } else if regions.secondary.contains(at) {
+                        self.profiles_key(esc_key());
                     }
                 }
                 None
@@ -1831,6 +1964,12 @@ impl Model {
                 None
             }
             3 => {
+                self.profile_selection = 0;
+                self.status = None;
+                self.screen = Screen::Profiles;
+                Some(Command::LoadProfiles)
+            }
+            4 => {
                 self.share_folder = TextInput::new();
                 self.share_entries.clear();
                 self.share_excluded.clear();
@@ -1842,11 +1981,11 @@ impl Model {
                 self.screen = Screen::ShareFolder;
                 None
             }
-            4 => {
+            5 => {
                 self.screen = Screen::Cleanup;
                 Some(Command::LoadCleanup)
             }
-            5 => {
+            6 => {
                 self.screen = Screen::Help;
                 None
             }

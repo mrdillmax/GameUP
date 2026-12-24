@@ -5,6 +5,7 @@ use gameup::disk;
 use gameup::flow::{self, ShareRequest, ShareSessionEvent};
 use gameup::format::{human, human_signed};
 use gameup::lifecycle::{DeferredCleanup, TemporaryGuard, deferred_cleanup_registry_path};
+use gameup::profile::{Profile, ProfileOptions, ProfileStore, SourceDescriptor};
 use gameup::reinstall::{self, ArchiveFormat, ReinstallOptions};
 use gameup::settings::AppSettings;
 use gameup::share::{
@@ -52,6 +53,9 @@ enum Command {
     Share(ShareArgs),
     /// Clean temporary work data deferred by a previous operation
     Cleanup,
+    /// Save, list, remove, and launch named profiles (remembered target,
+    /// source, prefix, and options)
+    Profile(ProfileArgs),
 }
 
 #[derive(Args, Clone, Copy, Default)]
@@ -265,6 +269,101 @@ struct ShareArgs {
 }
 
 #[derive(Args)]
+struct ProfileArgs {
+    #[command(subcommand)]
+    command: ProfileCommand,
+}
+
+#[derive(Subcommand)]
+enum ProfileCommand {
+    /// Save or replace a named profile
+    Save(ProfileSaveArgs),
+    /// List saved profiles and warn about missing paths
+    List,
+    /// Remove a saved profile by name
+    Remove(ProfileNameArgs),
+    /// Show the update plan for a saved profile (does not modify anything)
+    Plan(ProfileNameArgs),
+    /// Apply the update described by a saved profile
+    Update(ProfileNameArgs),
+    /// Verify the target of a saved profile (and optionally repair it)
+    Verify(ProfileVerifyArgs),
+}
+
+#[derive(Args)]
+struct ProfileNameArgs {
+    /// Profile name
+    name: String,
+}
+
+#[derive(Args)]
+struct ProfileVerifyArgs {
+    /// Profile name
+    name: String,
+
+    /// Repair detected missing/modified files through the update pipeline
+    #[arg(long)]
+    repair: bool,
+}
+
+#[derive(Args)]
+struct ProfileSaveArgs {
+    /// Profile name
+    name: String,
+
+    /// Installed target directory to update/verify
+    #[arg(long = "target-dir", visible_alias = "game-dir", value_name = "DIR")]
+    target_dir: PathBuf,
+
+    /// Local archive (.zip, .7z or .rar)
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["torrent", "share_code"])]
+    archive: Option<PathBuf>,
+
+    /// Torrent file (.torrent) or magnet URI
+    #[arg(long, value_name = "FILE|MAGNET", conflicts_with_all = ["archive", "share_code"])]
+    torrent: Option<String>,
+
+    /// Copyable share code (`gameup://share/1/...`)
+    #[arg(long = "share-code", value_name = "CODE", conflicts_with_all = ["archive", "torrent"])]
+    share_code: Option<String>,
+
+    /// Only use archive entries under this prefix and strip it
+    #[arg(long, value_name = "PREFIX")]
+    prefix: Option<String>,
+
+    /// Force full reinstall even for ZIP archives
+    #[arg(long)]
+    force_reinstall: bool,
+
+    /// Record/update the optional `.gameup-manifest`
+    #[arg(long)]
+    manifest: bool,
+
+    /// Use non-atomic low-space mode (requires --confirm-low-space-risk)
+    #[arg(long)]
+    low_space: bool,
+
+    /// Acknowledge that --low-space is non-atomic
+    #[arg(long)]
+    confirm_low_space_risk: bool,
+
+    /// Extra peer address for torrent mode (repeatable)
+    #[arg(long = "peer", value_name = "HOST:PORT")]
+    peers: Vec<String>,
+
+    /// Enable DHT in torrent mode
+    #[arg(long)]
+    dht: bool,
+
+    /// Enable local peer discovery in torrent mode
+    #[arg(long)]
+    lsd: bool,
+
+    #[command(flatten)]
+    network: NetworkArgs,
+}
+
+#[derive(Args)]
 struct SeedArgs {
     /// Single-file archive to seed
     archive: PathBuf,
@@ -303,8 +402,188 @@ fn main() -> Result<()> {
         Some(Command::Seed(args)) => cmd_seed(args)?,
         Some(Command::Share(args)) => cmd_share(args)?,
         Some(Command::Cleanup) => cmd_cleanup()?,
+        Some(Command::Profile(args)) => cmd_profile(args)?,
     }
     Ok(())
+}
+
+fn cmd_profile(args: ProfileArgs) -> Result<()> {
+    match args.command {
+        ProfileCommand::Save(save) => profile_save(save),
+        ProfileCommand::List => profile_list(),
+        ProfileCommand::Remove(args) => profile_remove(&args.name),
+        ProfileCommand::Plan(args) => profile_run(&args.name, ProfileRun::Plan),
+        ProfileCommand::Update(args) => profile_run(&args.name, ProfileRun::Update),
+        ProfileCommand::Verify(args) => profile_run(
+            &args.name,
+            ProfileRun::Verify {
+                repair: args.repair,
+            },
+        ),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ProfileRun {
+    Plan,
+    Update,
+    Verify { repair: bool },
+}
+
+fn profile_save(args: ProfileSaveArgs) -> Result<()> {
+    if args.low_space && !args.confirm_low_space_risk {
+        bail!("--low-space is non-atomic; pass --confirm-low-space-risk to save it in a profile");
+    }
+    let source = if let Some(archive) = args.archive {
+        SourceDescriptor::Archive(archive)
+    } else if let Some(torrent) = args.torrent {
+        SourceDescriptor::Torrent(torrent)
+    } else if let Some(code) = args.share_code {
+        SourceDescriptor::ShareCode(code)
+    } else {
+        bail!("a source is required: --archive <PATH>, --torrent <FILE|MAGNET>, or --share-code <CODE>");
+    };
+    let settings = load_settings();
+    let net = resolve_network(&args.network, &settings);
+    let profile = Profile {
+        name: args.name,
+        target_dir: args.target_dir,
+        source,
+        prefix: args.prefix,
+        options: ProfileOptions {
+            force_reinstall: args.force_reinstall,
+            manifest: args.manifest,
+            delete_orphans: true,
+            low_space: args.low_space,
+            dht: args.dht,
+            lsd: args.lsd,
+            peers: args.peers,
+            download_limit_kib: net.download_limit_kib,
+            upload_limit_kib: net.upload_limit_kib,
+            max_connections: net.max_connections,
+            listen_port: net.listen_port,
+        },
+    };
+    let path = ProfileStore::default_path();
+    let mut store = ProfileStore::load_optional(&path)
+        .with_context(|| format!("cannot read profiles '{}'", path.display()))?;
+    store.upsert(profile.clone())?;
+    store
+        .save(&path)
+        .with_context(|| format!("cannot write profiles '{}'", path.display()))?;
+    println!(
+        "Saved profile '{}': {} -> {}",
+        profile.name,
+        profile.source.text(),
+        profile.target_dir.display()
+    );
+    Ok(())
+}
+
+fn profile_list() -> Result<()> {
+    let path = ProfileStore::default_path();
+    let store = ProfileStore::load_optional(&path)
+        .with_context(|| format!("cannot read profiles '{}'", path.display()))?;
+    if store.profiles().is_empty() {
+        println!("No saved profiles.");
+        return Ok(());
+    }
+    for profile in store.profiles() {
+        let prefix = profile.prefix.as_deref().unwrap_or("(none)");
+        println!("{}", profile.name);
+        println!("  source: {}", profile.source.text());
+        println!("  target: {}", profile.target_dir.display());
+        println!("  prefix: {prefix}");
+        println!(
+            "  options: force_reinstall={} manifest={} delete_orphans={} low_space={} \
+             dht={} lsd={} peers=[{}] download_limit_kib={} upload_limit_kib={} \
+             max_connections={} listen_port={}",
+            profile.options.force_reinstall,
+            profile.options.manifest,
+            profile.options.delete_orphans,
+            profile.options.low_space,
+            profile.options.dht,
+            profile.options.lsd,
+            profile.options.peers.join(", "),
+            profile.options.download_limit_kib,
+            profile.options.upload_limit_kib,
+            profile.options.max_connections,
+            profile.options.listen_port
+        );
+        if let Err(err) = profile.check_paths() {
+            eprintln!("warning: {err}");
+        }
+    }
+    Ok(())
+}
+
+fn profile_remove(name: &str) -> Result<()> {
+    let path = ProfileStore::default_path();
+    let mut store = ProfileStore::load_optional(&path)
+        .with_context(|| format!("cannot read profiles '{}'", path.display()))?;
+    let removed = store.remove(name)?;
+    store
+        .save(&path)
+        .with_context(|| format!("cannot write profiles '{}'", path.display()))?;
+    println!("Removed profile '{}'.", removed.name);
+    Ok(())
+}
+
+fn profile_to_target(profile: &Profile) -> TargetArgs {
+    let options = &profile.options;
+    let (archive, torrent, share_code) = match &profile.source {
+        SourceDescriptor::Archive(path) => (Some(path.clone()), None, None),
+        SourceDescriptor::Torrent(source) => (None, Some(source.clone()), None),
+        SourceDescriptor::ShareCode(code) => (None, None, Some(code.clone())),
+    };
+    TargetArgs {
+        target_dir: profile.target_dir.clone(),
+        archive,
+        torrent,
+        share_code,
+        prefix: profile.prefix.clone(),
+        confirm_delete: false,
+        keep_files: Vec::new(),
+        manifest: options.manifest,
+        peers: options.peers.clone(),
+        dht: options.dht,
+        lsd: options.lsd,
+        timeout: 600,
+        force_reinstall: options.force_reinstall,
+        work_dir: None,
+        seven_zip: None,
+        low_space: options.low_space,
+        confirm_low_space_risk: options.low_space,
+        network: NetworkArgs {
+            download_limit: Some(options.download_limit_kib),
+            upload_limit: Some(options.upload_limit_kib),
+            max_connections: Some(options.max_connections),
+            listen_port: Some(options.listen_port),
+        },
+    }
+}
+
+fn profile_run(name: &str, run: ProfileRun) -> Result<()> {
+    let path = ProfileStore::default_path();
+    let store = ProfileStore::load_optional(&path)
+        .with_context(|| format!("cannot read profiles '{}'", path.display()))?;
+    let profile = store.get(name).cloned().ok_or_else(|| {
+        anyhow::anyhow!(
+            "profile '{name}' not found in '{}'",
+            path.display()
+        )
+    })?;
+    profile.check_paths()?;
+    let target = profile_to_target(&profile);
+    match run {
+        ProfileRun::Plan => cmd_plan(target),
+        ProfileRun::Update => cmd_update(UpdateArgs {
+            target,
+            resume: ResumeArgs::default(),
+            dry_run: false,
+        }),
+        ProfileRun::Verify { repair } => cmd_verify(VerifyArgs { target, repair }),
+    }
 }
 
 fn disk_budget_options(target: &TargetArgs) -> disk::DiskBudgetOptions {
