@@ -52,8 +52,10 @@ below only need `Enter`, `Tab`, `Down`, `y`, and typing paths.
 
 3. Continue to the target directory and prefix as above.
 
-4. On the options screen, move down to the **Peers** row (the last row) and
-   type `127.0.0.1:6881`. Press `Enter` to start.
+4. On the options screen, move down to the **Peers** row (above the Download
+   limit, Upload limit, Max connections, and Listen port rows) and type
+   `127.0.0.1:6881`. Leave the network rows at their settings defaults (or
+   enter custom limits/port) and press `Enter` to start.
 
 5. Confirm the working screen shows the torrent metadata line and piece
    progress, and that the run ends with the same result as the local-archive
@@ -93,8 +95,9 @@ confirmation removes them.
 
 4. Back on the main menu choose **Update**, press `Tab` twice to select
    **Share code**, paste the code from step 2, enter a new target directory,
-   skip the prefix, and review the options (DHT, LSD, and extra peer addresses
-   are available for share-code sources). Press `Enter` to plan: the plan
+   skip the prefix, and review the options (DHT, LSD, extra peer addresses, and
+   network limits/listen port are available for share-code sources). Press
+   `Enter` to plan: the plan
    lists 2 new files, no `skip.txt`, piece savings, and disk impact.
 
 5. Press `Enter` to run, confirm the result screen, and verify the target has
@@ -107,7 +110,8 @@ confirmation removes them.
    file that is not in the archive.
 3. Run `gameup`, choose **Verify**, enter the archive path, target directory,
    skip the prefix with `Enter`, and press `Enter` on the Options screen (for
-   torrent/share-code sources this is where peers, DHT, and LSD are set). The
+   torrent/share-code sources this is where peers, DHT, LSD, and network
+   limits/listen port are set). The
    **Verify result** screen lists exactly the modified and missing files (no
    entry for the extra user file).
 4. Press `Enter` or `r` (or click **Repair**). After repair the screen reports

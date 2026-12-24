@@ -294,15 +294,32 @@ Updated: 2026-12-23
   parser/state-collision/traversal unit tests. README and AGENTS architecture
   updated.
 
+- [x] T10 (C14) — configurable transfer limits and network settings:
+  `AppSettings` persists `download_limit_kib`, `upload_limit_kib`,
+  `max_connections`, and `listen_port` with backward-compatible defaults;
+  `TorrentConfig`/`TorrentReader`, `Seeder`, and share sessions pass them to a
+  new `NetworkLimits` FFI/shim surface. The shim reads back effective values
+  (`configured_network`) and applies rate/connection limits to libtorrent's
+  local peer class as well, so loopback/LAN transfers are throttled instead of
+  bypassing limits. CLI `--download-limit`, `--upload-limit`,
+  `--max-connections`, and `--listen-port` override settings for
+  update/install/plan/verify/seed/share; TUI and GUI options load the settings
+  defaults and expose editable network rows/fields (share uses settings
+  defaults). Tests: settings round-trip/legacy defaults, shim readback,
+  throttled loopback reader-download and seeder-upload transfers, CLI
+  settings throttle plus `--download-limit` override, CLI resolution unit
+  tests, and TUI/GUI state/view exposure. README and checklists updated.
+
 ## In progress
 
-- None; T9 (resume, C13) is complete. T8 (`verify`, C12) was completed earlier.
+- None; T10 (transfer limits/network settings, C14) is complete. T9 (resume,
+  C13) and T8 (`verify`, C12) were completed earlier.
 
 ## Next
 
-1. Next optional tasks: T10 (transfer limits/network settings), T11
-   (profiles), T12/T13 (rollback, filters), T14 (multi-volume), T15 (`doctor`),
-   T16 (SHA-256), then T17 release hardening, per `PLAN.md` dependencies.
+1. Next optional tasks: T11 (profiles), T12/T13 (rollback, filters), T14
+   (multi-volume), T15 (`doctor`), T16 (SHA-256), then T17 release hardening,
+   per `PLAN.md` dependencies.
 
 ## Blocked / Open questions
 

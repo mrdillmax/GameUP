@@ -28,6 +28,13 @@ UI; the CLI subcommands below cover the same operations.
   differing pieces, write changed files atomically, and apply the deletion
   warning/keep-selection flow. Plans and progress are UI-agnostic events shared
   by the TUI and GUI.
+- **Transfer limits and network settings**: `download_limit_kib`,
+  `upload_limit_kib`, `max_connections`, and `listen_port` in
+  `~/.config/gameup/settings.json` (environment `XDG_CONFIG_HOME` places it
+  under `gameup/settings.json`) provide defaults for torrent and share
+  sessions, including loopback/LAN peers. The CLI flags `--download-limit`,
+  `--upload-limit`, `--max-connections`, and `--listen-port` override them for
+  one run, and the TUI/GUI options screens expose the same fields.
 - **Resume interrupted torrent updates** is opt-in: `update`/`install` with
   `--resume` keeps partial piece data in a stable per-info-hash cache
   directory, the next `--resume` run continues from the pieces already saved,
@@ -54,6 +61,8 @@ gameup plan --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/
 gameup update --archive app.zip --target-dir "/path/to/App" --confirm-delete
 gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/to/App"
 gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/to/App" --force-reinstall
+# Throttle a torrent transfer for this run (limits are KiB/s; 0 = unlimited)
+gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --download-limit 512 --upload-limit 128 --target-dir "/path/to/App"
 # Opt-in resume for interrupted torrent updates (discard starts fresh)
 gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --resume --target-dir "/path/to/App"
 gameup update --torrent app.zip.torrent --peer 127.0.0.1:6881 --discard-resume --target-dir "/path/to/App"

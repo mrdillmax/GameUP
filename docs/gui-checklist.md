@@ -103,7 +103,9 @@ its checkbox once enabled.
 3. Click the **Torrent** source-type tab and enter the path to
    `GAME.ZIP.torrent`; enter a target directory path and continue to Options.
 4. On Options enter `127.0.0.1:6881` in **Extra peer addresses** (DHT and local
-   peer discovery can stay off). Choose **Plan**: the plan screen should list
+   peer discovery can stay off; the download/upload limits, max connections,
+   and listen port fields load their defaults from settings and can be edited
+   for this run). Choose **Plan**: the plan screen should list
    the two new files from the torrent metadata without downloading the whole
    archive.
 5. Choose **Run update**. The working screen shows the torrent metadata line,
@@ -163,7 +165,8 @@ its checkbox once enabled.
    file that is not in the archive.
 3. Run `gameup-gui`, choose **Verify**, enter the source archive and target
    directory, click **Next: Options** (where torrent/share-code verify can set
-   peers, DHT, and LSD), and click **Verify target**. The result page lists
+   peers, DHT, LSD, and network limits/listen port), and click **Verify
+   target**. The result page lists
    exactly the modified and missing files; the extra user file is not listed.
 4. Click **Repair** (or press `Enter`). The page reports that the target is
    clean; confirm the archive files are restored and the extra user file is
