@@ -1,6 +1,6 @@
 # GameUP PLAN
 
-Status: Active — P0.1, T1–T11 are complete; task ordering and dependencies
+Status: Active — P0.1, T1–T12 are complete; task ordering and dependencies
 continue in [`PROGRESS.md`](PROGRESS.md), with acceptance criteria in
 [`SPEC.md`](SPEC.md).
 
@@ -184,7 +184,7 @@ Implementation proceeds task by task in dependency order; tests come first.
   TUI/GUI select profile and reach update flow.
 - Independent of: T5, T6, T7, T8, T9, T10, T12–T16 apart from T4.
 
-### T12 — Optional rollback history (C16)
+### T12 — Optional rollback history (C16) ✅
 
 - Dependencies: T2 (manifest/ownership), T4 (settings/cleanup lifecycle).
 - Scope: opt-in only, off by default; keep previous replaced files/state; restore

@@ -11,6 +11,7 @@
 
 use crate::diff::{self, DeletionNotConfirmed, DeletionOptions, DiffOptions};
 use crate::disk::{self, DiskAccounting, DiskBudgetError, DiskBudgetOptions};
+use crate::history::{self, HistoryOptions};
 use crate::manifest::ManifestError;
 use crate::updater::{PlanSummary, Progress, UpdateEvent};
 use crate::ziparch::ZipEntry;
@@ -87,6 +88,8 @@ pub enum ReinstallError {
     DeletionNotConfirmed(#[from] DeletionNotConfirmed),
     #[error(transparent)]
     Manifest(#[from] ManifestError),
+    #[error(transparent)]
+    History(#[from] history::HistoryError),
     #[error("unsafe path in keep/deletion list: '{0}'")]
     UnsafePath(PathBuf),
 }
@@ -115,6 +118,8 @@ pub struct ReinstallOptions {
     /// Optional opt-in manifest mode: record GameUP-installed files in
     /// `.gameup-manifest` (off by default).
     pub use_manifest: bool,
+    /// Optional opt-in rollback history (off by default).
+    pub history: HistoryOptions,
     /// Disk-space budget and low-space mode options.
     pub disk: DiskBudgetOptions,
 }
@@ -396,6 +401,15 @@ fn plan_reinstall_with_format(
         // Low-space mode removes the old install before extracting.
         low_space_peak_bytes: net_change.max(0).min(i128::from(u64::MAX)) as u64,
     };
+    if options.history.enabled {
+        let preview = history::preview_reinstall(game_dir)?;
+        plan.history_enabled = true;
+        plan.history_bytes = preview.bytes;
+        if disk::same_filesystem(&options.history.effective_root(), game_dir) {
+            plan.disk_accounting =
+                disk::add_persistent_bytes(plan.disk_accounting, preview.bytes);
+        }
+    }
     plan.required_disk_bytes =
         disk::required_free_bytes(plan.disk_accounting, options.disk.low_space_mode);
     if let Some(space) = disk::disk_space_for_path(game_dir) {
@@ -566,6 +580,9 @@ pub fn reinstall_archive(
         plan.plan.disk_accounting,
         &options.disk,
     )?;
+    if options.history.enabled {
+        history::capture_reinstall(&options.history, game_dir)?;
+    }
 
     let game_dir = normalize_game_dir(game_dir)?;
     let name = game_dir

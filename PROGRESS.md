@@ -1,6 +1,6 @@
 # GameUP PROGRESS
 
-Updated: 2026-12-24
+Updated: 2026-12-25
 
 ## Done
 
@@ -218,6 +218,23 @@ Updated: 2026-12-24
   CLI two-process/flow tests and TUI/GUI share state/view tests; 162 tests
   green, clippy clean.
 
+- [x] T12 (C16) — optional opt-in rollback history: `src/history.rs` stores
+  per-target snapshots under `<cache>/gameup/history/` only when enabled via
+  `--history` (off by default; also a TUI/GUI option and saved profile field),
+  backing up replaced/deleted files plus the optional manifest for
+  selective/share updates (and removing newly added files on rollback) or the
+  whole previous tree (files and directories) for clean reinstall. Plans expose
+  projected history bytes (CLI/TUI/GUI) and the disk budget includes history
+  bytes on the target filesystem; disabled capture writes nothing. Rollback is
+  atomic after pre-validating every saved path/backup, preserves file
+  permissions, and rejects traversal before touching the target. CLI `history
+  [--target-dir DIR] [--clear]` reports stored bytes and removes only valid
+  entries; `rollback --target-dir DIR` restores the previous version.
+  Integration/unit tests cover disabled no-artifacts, plan cost/budget,
+  selective/manifest/reinstall rollback, permissions, cleanup byte reporting,
+  lookalike-entry safety, traversal rejection, and CLI end-to-end.
+  README/AGENTS updated. All tests green, clippy clean.
+
 ## Agreed decisions
 
 - [x] C4 deletion policy: default warning + exact list of local files absent
@@ -324,14 +341,13 @@ Updated: 2026-12-24
 
 ## In progress
 
-- None; T11 (profiles/library, C15) is complete. T10 (transfer limits/network
-  settings, C14) was completed earlier.
+- None; T12 (rollback history, C16) is complete. T11 (profiles/library, C15)
+  and T10 (transfer limits/network settings, C14) were completed earlier.
 
 ## Next
 
-1. Next optional tasks: T12 (rollback history), T13 (filters), T14
-   (multi-volume), T15 (`doctor`), T16 (SHA-256), then T17 release hardening,
-   per `PLAN.md` dependencies.
+1. Next optional tasks: T13 (filters), T14 (multi-volume), T15 (`doctor`), T16
+   (SHA-256), then T17 release hardening, per `PLAN.md` dependencies.
 
 ## Blocked / Open questions
 

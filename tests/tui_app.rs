@@ -18,6 +18,7 @@ fn request() -> RunRequest {
         prefix: Some("Game/".into()),
         force_reinstall: false,
         manifest: true,
+        history: true,
         delete_orphans: false,
         low_space: true,
         confirm_delete: true,
@@ -40,6 +41,7 @@ fn selective_options_map_the_run_request() {
     assert!(opts.deletion.confirm_delete);
     assert!(opts.deletion.keep_files.contains(Path::new("old.bin")));
     assert!(opts.use_manifest);
+    assert!(opts.history.enabled);
     // The model only sets low_space after the risk confirmation, so both
     // disk flags derive from it.
     assert!(opts.disk.low_space_mode);

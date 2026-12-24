@@ -4,6 +4,7 @@ use gameup::diff::ChangeReason;
 use gameup::disk;
 use gameup::flow::{self, ShareRequest, ShareSessionEvent};
 use gameup::format::{human, human_signed};
+use gameup::history::{self, HistoryInfo};
 use gameup::lifecycle::{DeferredCleanup, TemporaryGuard, deferred_cleanup_registry_path};
 use gameup::profile::{Profile, ProfileOptions, ProfileStore, SourceDescriptor};
 use gameup::reinstall::{self, ArchiveFormat, ReinstallOptions};
@@ -53,9 +54,31 @@ enum Command {
     Share(ShareArgs),
     /// Clean temporary work data deferred by a previous operation
     Cleanup,
+    /// Show disk usage of stored rollback history, or remove it with --clear
+    History(HistoryArgs),
+    /// Restore the previous version saved by an update run with --history
+    Rollback(RollbackArgs),
     /// Save, list, remove, and launch named profiles (remembered target,
     /// source, prefix, and options)
     Profile(ProfileArgs),
+}
+
+#[derive(Args)]
+struct HistoryArgs {
+    /// Target directory to inspect/clear (omit to show or clear all targets)
+    #[arg(long = "target-dir", visible_alias = "game-dir", value_name = "DIR")]
+    target_dir: Option<PathBuf>,
+
+    /// Delete stored rollback history instead of listing it
+    #[arg(long)]
+    clear: bool,
+}
+
+#[derive(Args)]
+struct RollbackArgs {
+    /// Installed target directory to restore from rollback history
+    #[arg(long = "target-dir", visible_alias = "game-dir", value_name = "DIR")]
+    target_dir: PathBuf,
 }
 
 #[derive(Args, Clone, Copy, Default)]
@@ -112,6 +135,11 @@ struct TargetArgs {
     /// Record/update the optional `.gameup-manifest` for installed files.
     #[arg(long)]
     manifest: bool,
+
+    /// Keep previous replaced/deleted files for `gameup rollback` (opt-in;
+    /// history is also cleaned up by `gameup history --clear`)
+    #[arg(long)]
+    history: bool,
 
     /// Extra peer address for torrent mode, e.g. 127.0.0.1:6881 (repeatable)
     #[arg(long = "peer", value_name = "HOST:PORT")]
@@ -339,6 +367,10 @@ struct ProfileSaveArgs {
     #[arg(long)]
     manifest: bool,
 
+    /// Save opt-in rollback history (--history) in the profile
+    #[arg(long)]
+    history: bool,
+
     /// Use non-atomic low-space mode (requires --confirm-low-space-risk)
     #[arg(long)]
     low_space: bool,
@@ -402,6 +434,8 @@ fn main() -> Result<()> {
         Some(Command::Seed(args)) => cmd_seed(args)?,
         Some(Command::Share(args)) => cmd_share(args)?,
         Some(Command::Cleanup) => cmd_cleanup()?,
+        Some(Command::History(args)) => cmd_history(args)?,
+        Some(Command::Rollback(args)) => cmd_rollback(args)?,
         Some(Command::Profile(args)) => cmd_profile(args)?,
     }
     Ok(())
@@ -453,6 +487,7 @@ fn profile_save(args: ProfileSaveArgs) -> Result<()> {
         options: ProfileOptions {
             force_reinstall: args.force_reinstall,
             manifest: args.manifest,
+            history: args.history,
             delete_orphans: true,
             low_space: args.low_space,
             dht: args.dht,
@@ -495,11 +530,12 @@ fn profile_list() -> Result<()> {
         println!("  target: {}", profile.target_dir.display());
         println!("  prefix: {prefix}");
         println!(
-            "  options: force_reinstall={} manifest={} delete_orphans={} low_space={} \
+            "  options: force_reinstall={} manifest={} history={} delete_orphans={} low_space={} \
              dht={} lsd={} peers=[{}] download_limit_kib={} upload_limit_kib={} \
              max_connections={} listen_port={}",
             profile.options.force_reinstall,
             profile.options.manifest,
+            profile.options.history,
             profile.options.delete_orphans,
             profile.options.low_space,
             profile.options.dht,
@@ -545,6 +581,7 @@ fn profile_to_target(profile: &Profile) -> TargetArgs {
         confirm_delete: false,
         keep_files: Vec::new(),
         manifest: options.manifest,
+        history: options.history,
         peers: options.peers.clone(),
         dht: options.dht,
         lsd: options.lsd,
@@ -604,7 +641,15 @@ fn selective_options(target: &TargetArgs) -> SelectiveOptions {
             confirm_delete: target.confirm_delete,
         },
         use_manifest: target.manifest,
+        history: history_options(target),
         disk: disk_budget_options(target),
+    }
+}
+
+fn history_options(target: &TargetArgs) -> history::HistoryOptions {
+    history::HistoryOptions {
+        enabled: target.history,
+        root: None,
     }
 }
 
@@ -621,6 +666,7 @@ fn reinstall_options(target: &TargetArgs) -> ReinstallOptions {
             confirm_delete: target.confirm_delete,
         },
         use_manifest: target.manifest,
+        history: history_options(target),
         disk: disk_budget_options(target),
     }
 }
@@ -642,6 +688,7 @@ fn share_options(target: &TargetArgs) -> ShareOptions {
         },
         delete_orphans: true,
         use_manifest: target.manifest,
+        history: history_options(target),
         disk: disk_budget_options(target),
     }
 }
@@ -727,6 +774,67 @@ impl WorkDir {
         }
         Ok(())
     }
+}
+
+fn cmd_history(args: HistoryArgs) -> Result<()> {
+    let root = history::default_root();
+    if args.clear {
+        let report = history::cleanup(&root, args.target_dir.as_deref())?;
+        if report.removed_entries == 0 {
+            println!("No rollback history to clear.");
+        } else {
+            println!(
+                "Cleared {} rollback history entr{} ({} bytes freed).",
+                report.removed_entries,
+                if report.removed_entries == 1 { "y" } else { "ies" },
+                report.bytes_freed
+            );
+        }
+        return Ok(());
+    }
+    if let Some(target) = args.target_dir {
+        match history::lookup(&root, &target)? {
+            Some(info) => print_history(&info),
+            None => println!("No rollback history for '{}'.", target.display()),
+        }
+        return Ok(());
+    }
+    let entries = history::list(&root)?;
+    if entries.is_empty() {
+        println!("No rollback history.");
+    } else {
+        for info in &entries {
+            print_history(info);
+        }
+    }
+    Ok(())
+}
+
+fn print_history(info: &HistoryInfo) {
+    println!("Rollback history for {}:", info.state.target.display());
+    println!("  mode: {}", info.state.mode.label());
+    println!("  backed up files: {}", info.state.files.len());
+    println!("  added files: {}", info.state.added.len());
+    println!(
+        "  stored: {} ({} bytes stored)",
+        human(info.stored_bytes),
+        info.stored_bytes
+    );
+    println!("  created (unix): {}", info.state.created_unix_secs);
+}
+
+fn cmd_rollback(args: RollbackArgs) -> Result<()> {
+    let root = history::default_root();
+    let report = history::rollback(&root, &args.target_dir)?;
+    println!(
+        "Restored {} file(s) ({} bytes restored); removed {} file(s) added by the update; \
+         freed {} history bytes.",
+        report.restored_files,
+        report.bytes_restored,
+        report.removed_added,
+        report.history_bytes_freed
+    );
+    Ok(())
 }
 
 fn cmd_cleanup() -> Result<()> {
@@ -1504,6 +1612,12 @@ fn print_share_plan(plan: &share::SharePlan) {
             human(needed)
         );
     }
+    if plan.history_enabled {
+        println!(
+            "Rollback history: {} would be stored before writing (on target filesystem where applicable).",
+            human(plan.history_bytes)
+        );
+    }
 }
 
 fn print_share_report(report: &ShareUpdateReport) {
@@ -1717,6 +1831,12 @@ fn print_plan(plan: &PlanSummary, orphans_checked: bool) {
             human(free),
             human(total),
             human(needed)
+        );
+    }
+    if plan.history_enabled {
+        println!(
+            "Rollback history: {} would be stored before writing (on target filesystem where applicable).",
+            human(plan.history_bytes)
         );
     }
     if !orphans_checked {

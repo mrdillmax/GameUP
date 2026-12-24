@@ -107,6 +107,20 @@ pub fn account_space(ops: &[SpaceOp], work_bytes: u64) -> DiskAccounting {
     }
 }
 
+/// Add rollback-history bytes that live on the target filesystem to an
+/// accounting: the backup is permanent until cleanup and peaks alongside the
+/// update's own temporary files.
+pub fn add_persistent_bytes(acct: DiskAccounting, bytes: u64) -> DiskAccounting {
+    let history = i128::from(bytes);
+    let net = (i128::from(acct.net_change_bytes) + history)
+        .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+    DiskAccounting {
+        net_change_bytes: net,
+        temporary_peak_bytes: acct.temporary_peak_bytes.saturating_add(bytes),
+        low_space_peak_bytes: acct.low_space_peak_bytes.saturating_add(bytes),
+    }
+}
+
 /// Bytes of free space required on the target filesystem for the chosen mode.
 pub fn required_free_bytes(acct: DiskAccounting, low_space_mode: bool) -> u64 {
     if low_space_mode {

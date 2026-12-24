@@ -86,6 +86,9 @@ impl SourceDescriptor {
 pub struct ProfileOptions {
     pub force_reinstall: bool,
     pub manifest: bool,
+    /// C16 opt-in rollback history.
+    #[serde(default)]
+    pub history: bool,
     /// C4 default: files missing from the new content are scheduled for
     /// deletion unless the user keeps them.
     pub delete_orphans: bool,
@@ -106,6 +109,7 @@ impl Default for ProfileOptions {
         Self {
             force_reinstall: false,
             manifest: false,
+            history: false,
             delete_orphans: true,
             low_space: false,
             dht: false,

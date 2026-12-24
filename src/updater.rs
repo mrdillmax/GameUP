@@ -10,6 +10,7 @@ use crate::diff::{
     self, ChangeReason, DeletionNotConfirmed, DeletionOptions, DiffManifest, DiffOptions,
 };
 use crate::disk::{self, DiskAccounting, DiskBudgetError, DiskBudgetOptions, SpaceOp};
+use crate::history::{self, HistoryOptions};
 use crate::manifest::ManifestError;
 use crate::reinstall::{self, ArchiveFormat, ReinstallOptions, ReinstallReport};
 use crate::torrent::{TorrentConfig, TorrentError, TorrentReader, TorrentSourceSpec};
@@ -46,6 +47,8 @@ pub enum UpdateError {
     DeletionNotConfirmed(#[from] DeletionNotConfirmed),
     #[error(transparent)]
     Manifest(#[from] ManifestError),
+    #[error(transparent)]
+    History(#[from] history::HistoryError),
     #[error("unsafe path in deletion list: '{0}'")]
     UnsafeDeletePath(PathBuf),
 }
@@ -87,6 +90,10 @@ pub struct PlanSummary {
     pub disk_accounting: DiskAccounting,
     /// Work/cache bytes on the target filesystem during the update.
     pub work_disk_bytes: u64,
+    /// Whether optional rollback history is enabled for this plan.
+    pub history_enabled: bool,
+    /// Bytes enabling rollback history would store (exposed before use).
+    pub history_bytes: u64,
     /// Free bytes on the filesystem containing the game directory.
     pub free_disk_bytes: Option<u64>,
     /// Total size of the filesystem containing the game directory.
@@ -219,6 +226,9 @@ pub struct SelectiveOptions {
     /// Optional opt-in manifest mode: record GameUP-installed files in
     /// `.gameup-manifest` (off by default).
     pub use_manifest: bool,
+    /// Optional opt-in rollback history: keep replaced/deleted files for
+    /// `gameup rollback` (off by default).
+    pub history: HistoryOptions,
     /// Disk-space budget and low-space mode options.
     pub disk: DiskBudgetOptions,
 }
@@ -230,6 +240,7 @@ impl Default for SelectiveOptions {
             delete_orphans: true,
             deletion: DeletionOptions::default(),
             use_manifest: false,
+            history: HistoryOptions::default(),
             disk: DiskBudgetOptions::default(),
         }
     }
@@ -297,6 +308,8 @@ pub(crate) fn plan_from_manifest(
         required_disk_bytes,
         disk_accounting,
         work_disk_bytes: 0,
+        history_enabled: false,
+        history_bytes: 0,
         free_disk_bytes: None,
         disk_total_bytes: None,
     }
@@ -307,6 +320,23 @@ fn diff_options(options: &SelectiveOptions) -> DiffOptions {
         include_prefix: options.include_prefix.clone(),
         compute_delete_list: options.delete_orphans,
     }
+}
+
+/// Paths that an optional rollback history must preserve for this update:
+/// changed entries, scheduled orphan deletions, and the manifest if enabled.
+pub(crate) fn history_paths(
+    manifest: &DiffManifest,
+    use_manifest: bool,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut changed: Vec<PathBuf> = manifest
+        .changed
+        .iter()
+        .map(|change| change.local_path.clone())
+        .collect();
+    if use_manifest {
+        changed.push(PathBuf::from(crate::manifest::MANIFEST_FILENAME));
+    }
+    (changed, manifest.delete_list.files.clone())
 }
 
 /// Parse the tail/central directory and diff, without modifying the game dir.
@@ -351,6 +381,17 @@ fn prepare<R: Read + Seek>(
         let ops = space_ops_from_manifest(&manifest, &plan.changed);
         plan.work_disk_bytes = work_bytes;
         plan.disk_accounting = disk::account_space(&ops, work_bytes);
+    }
+    if options.history.enabled {
+        let (changed_paths, delete_files) = history_paths(&manifest, options.use_manifest);
+        let preview =
+            history::preview_selective(game_dir, &changed_paths, &delete_files)?;
+        plan.history_enabled = true;
+        plan.history_bytes = preview.bytes;
+        if disk::same_filesystem(&options.history.effective_root(), game_dir) {
+            plan.disk_accounting =
+                disk::add_persistent_bytes(plan.disk_accounting, preview.bytes);
+        }
     }
     plan.required_disk_bytes =
         disk::required_free_bytes(plan.disk_accounting, options.disk.low_space_mode);
@@ -486,6 +527,15 @@ fn selective_update_inner<R: Read + Seek>(
         prepare(reader, archive_len, game_dir, options, work_dir, progress)?;
     diff::enforce_deletion_confirmation(&plan.delete_files, options.deletion.confirm_delete)?;
     disk::enforce_budget(plan.free_disk_bytes, plan.disk_accounting, &options.disk)?;
+    if options.history.enabled {
+        let (changed_paths, delete_files) = history_paths(&manifest, options.use_manifest);
+        history::capture_selective(
+            &options.history,
+            game_dir,
+            &changed_paths,
+            &delete_files,
+        )?;
+    }
 
     let total = manifest.changed.len();
     let mut files_written = 0usize;

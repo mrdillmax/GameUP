@@ -181,6 +181,8 @@ fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
             low_space_peak_bytes: 0,
         },
         work_disk_bytes: 0,
+        history_enabled: false,
+        history_bytes: 0,
         free_disk_bytes: Some(1_000_000),
         disk_total_bytes: Some(10_000_000),
     }
@@ -551,14 +553,17 @@ fn keyboard_tab_and_space_toggle_options_and_confirm_low_space_risk() {
     let mut harness = Harness::new(update_state());
     assert_eq!(harness.state().screen(), GuiScreen::Options);
 
-    // Focus order: four checkboxes (force reinstall, manifest, orphan
-    // deletion, low-space), then Back and Plan.
+    // Focus order: five checkboxes (force reinstall, manifest, history,
+    // orphan deletion, low-space), then Back and Plan.
     harness.tab();
     harness.key(Key::Space);
     assert!(harness.state().options().force_reinstall);
     harness.tab();
     harness.key(Key::Space);
     assert!(harness.state().options().manifest);
+    harness.tab();
+    harness.key(Key::Space);
+    assert!(harness.state().options().history);
     harness.tab();
     harness.key(Key::Space);
     assert!(!harness.state().options().delete_orphans);

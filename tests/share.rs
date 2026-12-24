@@ -1695,6 +1695,7 @@ fn shared_flow_plan_and_run_work_use_share_code_source() {
         prefix: None,
         force_reinstall: false,
         manifest: true,
+        history: false,
         delete_orphans: true,
         low_space: false,
         confirm_delete: false,

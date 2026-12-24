@@ -102,6 +102,8 @@ fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
             low_space_peak_bytes: 0,
         },
         work_disk_bytes: 0,
+        history_enabled: false,
+        history_bytes: 0,
         free_disk_bytes: Some(1_000_000),
         disk_total_bytes: Some(10_000_000),
     }
@@ -209,10 +211,11 @@ fn options_screen_shows_rows_selection_and_buttons() {
     let (lines, _) = render(&model, 80, 24);
     assert!(lines[3].contains("Force full reinstall"), "{}", lines[3]);
     assert!(lines[4].contains("Record manifest"), "{}", lines[4]);
+    assert!(lines[5].contains("Keep rollback history"), "{}", lines[5]);
     assert!(
-        lines[5].contains("[x] Delete files missing from the archive"),
+        lines[6].contains("[x] Delete files missing from the archive"),
         "default-on row is checked: {}",
-        lines[5]
+        lines[6]
     );
     assert!(lines[3].contains("[ ]"), "unchecked row shows [ ]");
     assert!(lines[3].contains('>'), "selected row is marked");
@@ -227,16 +230,16 @@ fn torrent_options_show_dht_lsd_and_peers_rows() {
     model.set_size(80, 24);
     to_torrent_options(&mut model, "game.torrent", "/tmp/target");
     let (lines, _) = render(&model, 80, 24);
-    assert!(lines[7].contains("Enable DHT"), "{}", lines[7]);
+    assert!(lines[8].contains("Enable DHT"), "{}", lines[8]);
     assert!(
-        lines[8].contains("Enable local peer discovery"),
-        "{}", lines[8]
+        lines[9].contains("Enable local peer discovery"),
+        "{}", lines[9]
     );
-    assert!(lines[9].contains("Peers"), "{}", lines[9]);
-    assert!(lines[10].contains("Download limit"), "{}", lines[10]);
-    assert!(lines[11].contains("Upload limit"), "{}", lines[11]);
-    assert!(lines[12].contains("Max connections"), "{}", lines[12]);
-    assert!(lines[13].contains("Listen port"), "{}", lines[13]);
+    assert!(lines[10].contains("Peers"), "{}", lines[10]);
+    assert!(lines[11].contains("Download limit"), "{}", lines[11]);
+    assert!(lines[12].contains("Upload limit"), "{}", lines[12]);
+    assert!(lines[13].contains("Max connections"), "{}", lines[13]);
+    assert!(lines[14].contains("Listen port"), "{}", lines[14]);
 }
 
 #[test]
@@ -337,6 +340,7 @@ fn confirm_modal_shows_warning_and_clickable_buttons() {
     let mut model = Model::new();
     model.set_size(80, 24);
     to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down)); // low-space row

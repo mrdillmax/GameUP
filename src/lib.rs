@@ -13,6 +13,7 @@
 //! * [`share`] — P2P folder-share primitives: multi-file torrent creation
 //!   with exclusions, copyable share code, and receiver metadata fetch.
 //! * [`verify`] — integrity verification and repair (SPEC C12).
+//! * [`history`] — optional opt-in rollback history (SPEC C16).
 //! * [`profile`] — saved named target/source/options profiles (SPEC C15).
 //! * [`lifecycle`] — declared deferred cleanup for work and optional data.
 //! * [`flow`] — front-end-agnostic update/install flow: request/outcome
@@ -27,6 +28,7 @@ pub mod disk;
 pub mod flow;
 pub mod format;
 pub mod gui;
+pub mod history;
 pub mod lifecycle;
 pub mod lt;
 pub mod manifest;

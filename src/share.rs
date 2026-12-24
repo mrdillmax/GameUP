@@ -5,6 +5,7 @@
 
 use crate::diff;
 use crate::disk::{self, DiskAccounting, DiskBudgetError, DiskBudgetOptions, SpaceOp};
+use crate::history::{self, HistoryOptions};
 use crate::lt::{self, LtError, LtSession};
 use crate::manifest::{InstallManifest, ManifestEntry, ManifestError};
 use crate::torrent::{PieceFetcher, TorrentConfig, TorrentError, TorrentSourceSpec};
@@ -64,6 +65,8 @@ pub enum ShareError {
     DiskBudget(#[from] DiskBudgetError),
     #[error(transparent)]
     Manifest(#[from] ManifestError),
+    #[error(transparent)]
+    History(#[from] history::HistoryError),
     #[error("local piece {piece} changed after planning and no longer matches the shared content")]
     LocalPieceChanged { piece: usize },
     #[error("failed to write '{path}': {message}")]
@@ -138,6 +141,8 @@ pub struct ShareOptions {
     /// Optional opt-in manifest mode: record installed files in
     /// `.gameup-manifest` (off by default).
     pub use_manifest: bool,
+    /// Optional opt-in rollback history (off by default).
+    pub history: HistoryOptions,
     /// C5 disk-space accounting and low-space mode options.
     pub disk: DiskBudgetOptions,
 }
@@ -148,6 +153,7 @@ impl Default for ShareOptions {
             deletion: diff::DeletionOptions::default(),
             delete_orphans: true,
             use_manifest: false,
+            history: HistoryOptions::default(),
             disk: DiskBudgetOptions::default(),
         }
     }
@@ -203,6 +209,10 @@ pub struct SharePlan {
     pub disk_accounting: DiskAccounting,
     /// Work/staging bytes on the target filesystem during the update.
     pub work_disk_bytes: u64,
+    /// Whether optional rollback history is enabled for this plan.
+    pub history_enabled: bool,
+    /// Bytes enabling rollback history would store (exposed before use).
+    pub history_bytes: u64,
     /// Free bytes on the filesystem containing the target directory.
     pub free_disk_bytes: Option<u64>,
     /// Total size of the filesystem containing the target directory.
@@ -1106,6 +1116,14 @@ struct PlanWithLocalMatches {
     local_match: Vec<bool>,
 }
 
+fn history_changed_paths(changed: &[ShareFileChange], use_manifest: bool) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = changed.iter().map(|change| change.path.clone()).collect();
+    if use_manifest {
+        paths.push(PathBuf::from(crate::manifest::MANIFEST_FILENAME));
+    }
+    paths
+}
+
 fn plan_with_local_matches(
     meta: TorrentMeta,
     target: &Path,
@@ -1180,7 +1198,19 @@ fn plan_with_local_matches(
     {
         work_disk_bytes = bytes_to_download;
     }
-    let disk_accounting = disk::account_space(&ops, work_disk_bytes);
+    let mut disk_accounting = disk::account_space(&ops, work_disk_bytes);
+    let mut history_enabled = false;
+    let mut history_bytes = 0u64;
+    if options.history.enabled {
+        let changed_paths = history_changed_paths(&changed, options.use_manifest);
+        let preview =
+            history::preview_selective(target, &changed_paths, &delete_list.files)?;
+        history_enabled = true;
+        history_bytes = preview.bytes;
+        if disk::same_filesystem(&options.history.effective_root(), target) {
+            disk_accounting = disk::add_persistent_bytes(disk_accounting, preview.bytes);
+        }
+    }
     let required_disk_bytes =
         disk::required_free_bytes(disk_accounting, options.disk.low_space_mode);
     let mut free_disk_bytes = None;
@@ -1206,6 +1236,8 @@ fn plan_with_local_matches(
         required_disk_bytes,
         disk_accounting,
         work_disk_bytes,
+        history_enabled,
+        history_bytes,
         free_disk_bytes,
         disk_total_bytes,
     };
@@ -1608,6 +1640,16 @@ pub fn receive_share_update(
 
     let needed = plan.pieces_needed.clone();
     session.fetcher.download_pieces(&needed)?;
+
+    if options.history.enabled {
+        let changed_paths = history_changed_paths(&plan.changed, options.use_manifest);
+        history::capture_selective(
+            &options.history,
+            target,
+            &changed_paths,
+            &plan.delete_list.files,
+        )?;
+    }
 
     ensure_target_root(target)?;
     let low_space = options.disk.low_space_mode;

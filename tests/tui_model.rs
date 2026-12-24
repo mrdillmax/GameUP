@@ -264,18 +264,18 @@ fn mouse_click_on_the_peers_row_places_the_cursor_in_the_text() {
     let mut model = Model::new();
     to_torrent_options(&mut model, "game.torrent", "/tmp/target", "");
 
-    // Move to the peers row (the last of the seven torrent rows).
-    for _ in 0..6 {
+    // Move to the peers row (the torrent options include history now).
+    for _ in 0..7 {
         model.handle_key(key(KeyCode::Down));
     }
-    assert_eq!(model.options_selection(), 6);
+    assert_eq!(model.options_selection(), 7);
     type_text(&mut model, "127.0.0.1:6881");
 
     // The row renders the selection prefix and the peers label before the
     // text; a click on the 4th character of the text must place the cursor
     // there, not somewhere inside the label.
     let r = model.regions();
-    let row = r.option_rows[6];
+    let row = r.option_rows[7];
     let column = row.x + peers_text_column() as u16 + 3;
     model.handle_mouse(&click_at(column, row.y));
     assert_eq!(model.text_cursor(), 3);
@@ -387,6 +387,8 @@ fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
             low_space_peak_bytes: 0,
         },
         work_disk_bytes: 0,
+        history_enabled: false,
+        history_bytes: 0,
         free_disk_bytes: Some(1_000_000),
         disk_total_bytes: Some(10_000_000),
     }
@@ -736,7 +738,7 @@ fn mouse_click_toggles_option_rows_and_starts_plan() {
     to_options(&mut model, "game.zip", "/tmp/target");
 
     let r = model.regions();
-    assert_eq!(r.option_rows.len(), 4);
+    assert_eq!(r.option_rows.len(), 5);
 
     // Clicking a checkbox row selects and toggles it.
     model.handle_mouse(&click(r.option_rows[1])); // manifest
@@ -810,6 +812,7 @@ fn mouse_clicks_resolve_confirmation_and_result_screens() {
 
     // Low-space risk dialog: the Yes button confirms.
     to_options(&mut model, "game.zip", "/tmp/target");
+    model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down)); // low-space row
@@ -912,6 +915,7 @@ fn options_defaults_and_toggles() {
     let opts = model.options();
     assert!(!opts.force_reinstall);
     assert!(!opts.manifest);
+    assert!(!opts.history);
     assert!(opts.delete_orphans, "orphan deletion is on by default");
     assert!(!opts.low_space);
     assert_eq!(model.options_selection(), 0);
@@ -921,15 +925,19 @@ fn options_defaults_and_toggles() {
     model.handle_key(key(KeyCode::Char(' ')));
     assert!(model.options().manifest);
 
+    model.handle_key(key(KeyCode::Down)); // history
+    model.handle_key(key(KeyCode::Char(' ')));
+    assert!(model.options().history);
+
     model.handle_key(key(KeyCode::Down)); // delete orphans
     model.handle_key(key(KeyCode::Char(' ')));
     assert!(!model.options().delete_orphans);
 
     // Selection clamps at the last row (no low-space confirm yet).
-    model.handle_key(key(KeyCode::Down)); // low-space row index 3
-    assert_eq!(model.options_selection(), 3);
+    model.handle_key(key(KeyCode::Down)); // low-space row index 4
+    assert_eq!(model.options_selection(), 4);
     model.handle_key(key(KeyCode::Down));
-    assert_eq!(model.options_selection(), 3);
+    assert_eq!(model.options_selection(), 4);
 }
 
 #[test]
@@ -942,7 +950,8 @@ fn low_space_toggle_requires_risk_confirmation() {
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
     model.handle_key(key(KeyCode::Down));
-    assert_eq!(model.options_selection(), 3);
+    model.handle_key(key(KeyCode::Down));
+    assert_eq!(model.options_selection(), 4);
     model.handle_key(key(KeyCode::Char(' ')));
     assert_eq!(model.confirm(), Some(&Confirm::LowSpaceRisk));
     assert!(!model.options().low_space);
@@ -973,8 +982,10 @@ fn options_enter_emits_plan_request_with_form_snapshot() {
     // Turn manifest and low-space (confirmed) on.
     model.handle_key(key(KeyCode::Down)); // manifest (row 1)
     model.handle_key(key(KeyCode::Char(' ')));
-    model.handle_key(key(KeyCode::Down)); // orphans (row 2)
-    model.handle_key(key(KeyCode::Down)); // low-space (row 3)
+    model.handle_key(key(KeyCode::Down)); // history (row 2)
+    model.handle_key(key(KeyCode::Char(' ')));
+    model.handle_key(key(KeyCode::Down)); // orphans (row 3)
+    model.handle_key(key(KeyCode::Down)); // low-space (row 4)
     model.handle_key(key(KeyCode::Char(' ')));
     model.handle_key(key(KeyCode::Char('y')));
 
@@ -989,6 +1000,7 @@ fn options_enter_emits_plan_request_with_form_snapshot() {
     assert_eq!(req.target, std::path::Path::new("/tmp/target"));
     assert_eq!(req.prefix, None);
     assert!(req.manifest);
+    assert!(req.history);
     assert!(req.delete_orphans);
     assert!(req.low_space);
     assert!(!req.force_reinstall);
@@ -1001,16 +1013,15 @@ fn torrent_options_expose_peers_dht_and_lsd() {
     let mut model = Model::new();
     to_torrent_options(&mut model, "game.torrent", "/tmp/target", "Game/");
 
-    // Torrent mode has DHT, LSD, and peers rows after the four common ones.
-    model.handle_key(key(KeyCode::Down));
-    model.handle_key(key(KeyCode::Down));
-    model.handle_key(key(KeyCode::Down));
-    model.handle_key(key(KeyCode::Down)); // DHT (row 4)
+    // Torrent mode has DHT, LSD, and peers rows after the common ones.
+    for _ in 0..5 {
+        model.handle_key(key(KeyCode::Down));
+    }
+    model.handle_key(key(KeyCode::Char(' '))); // DHT (row 5)
+    model.handle_key(key(KeyCode::Down)); // LSD (row 6)
     model.handle_key(key(KeyCode::Char(' ')));
-    model.handle_key(key(KeyCode::Down)); // LSD (row 5)
-    model.handle_key(key(KeyCode::Char(' ')));
-    model.handle_key(key(KeyCode::Down)); // peers (row 6)
-    assert_eq!(model.options_selection(), 6);
+    model.handle_key(key(KeyCode::Down)); // peers (row 7)
+    assert_eq!(model.options_selection(), 7);
 
     // Printable keys type into the peers input.
     type_text(&mut model, "127.0.0.1:6881 10.0.0.2:51413");
@@ -1142,8 +1153,8 @@ fn text_cursor_follows_the_active_form_input() {
     // In torrent mode the peers row reports the peers-input cursor.
     let mut torrent = Model::new();
     to_torrent_options(&mut torrent, "game.torrent", "/tmp/target", "");
-    for _ in 0..6 {
-        torrent.handle_key(key(KeyCode::Down)); // peers row (last of 7)
+    for _ in 0..7 {
+        torrent.handle_key(key(KeyCode::Down)); // peers row
     }
     type_text(&mut torrent, "1.2.3.4:1");
     assert_eq!(torrent.text_cursor(), 9);
@@ -1313,8 +1324,8 @@ fn tui_share_code_receiver_exposes_dht_lsd_and_peers() {
     assert!(rows.contains(&gameup::tui::model::OptionRow::Lsd));
     assert!(rows.contains(&gameup::tui::model::OptionRow::Peers));
 
-    // Manifest, DeleteOrphans, LowSpace, Dht, Lsd, Peers.
-    for _ in 0..3 {
+    // History, DeleteOrphans, LowSpace, Dht, Lsd, Peers.
+    for _ in 0..4 {
         model.handle_key(key(KeyCode::Down));
     }
     model.handle_key(key(KeyCode::Char(' ')));
@@ -1483,10 +1494,10 @@ fn torrent_options_expose_network_settings_and_validate_them() {
     // An out-of-range port is rejected on the options screen.
     let mut model = Model::new();
     to_torrent_options(&mut model, "game.torrent", "/tmp/target", "");
-    for _ in 0..10 {
+    for _ in 0..11 {
         model.handle_key(key(KeyCode::Down));
     }
-    assert_eq!(model.options_selection(), 10);
+    assert_eq!(model.options_selection(), 11);
     model.handle_key(key(KeyCode::Backspace));
     type_text(&mut model, "70000");
     assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
@@ -1511,6 +1522,7 @@ fn tui_profiles_select_a_saved_profile_and_reach_update_and_verify_flows() {
         options: ProfileOptions {
             force_reinstall: false,
             manifest: true,
+            history: true,
             delete_orphans: false,
             low_space: true,
             dht: true,

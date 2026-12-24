@@ -67,6 +67,7 @@ pub enum Screen {
 pub struct OptionsState {
     pub force_reinstall: bool,
     pub manifest: bool,
+    pub history: bool,
     pub delete_orphans: bool,
     pub low_space: bool,
     pub dht: bool,
@@ -79,6 +80,7 @@ pub struct OptionsState {
 pub enum OptionRow {
     ForceReinstall,
     Manifest,
+    History,
     DeleteOrphans,
     LowSpace,
     Dht,
@@ -91,17 +93,19 @@ pub enum OptionRow {
 }
 
 /// Rows shown in archive mode.
-const OPTION_ROWS_ARCHIVE: [OptionRow; 4] = [
+const OPTION_ROWS_ARCHIVE: [OptionRow; 5] = [
     OptionRow::ForceReinstall,
     OptionRow::Manifest,
+    OptionRow::History,
     OptionRow::DeleteOrphans,
     OptionRow::LowSpace,
 ];
 
 /// Rows shown in share-code mode (folder shares have no prefix/reinstall,
 /// but still accept DHT/LSD/extra peers for VPN or internet shares).
-const OPTION_ROWS_SHARE: [OptionRow; 10] = [
+const OPTION_ROWS_SHARE: [OptionRow; 11] = [
     OptionRow::Manifest,
+    OptionRow::History,
     OptionRow::DeleteOrphans,
     OptionRow::LowSpace,
     OptionRow::Dht,
@@ -114,9 +118,10 @@ const OPTION_ROWS_SHARE: [OptionRow; 10] = [
 ];
 
 /// Rows shown in torrent mode (everything, including DHT/LSD/peers/network).
-const OPTION_ROWS_TORRENT: [OptionRow; 11] = [
+const OPTION_ROWS_TORRENT: [OptionRow; 12] = [
     OptionRow::ForceReinstall,
     OptionRow::Manifest,
+    OptionRow::History,
     OptionRow::DeleteOrphans,
     OptionRow::LowSpace,
     OptionRow::Dht,
@@ -134,6 +139,7 @@ impl OptionRow {
         match self {
             OptionRow::ForceReinstall => "Force full reinstall",
             OptionRow::Manifest => "Record manifest (.gameup-manifest)",
+            OptionRow::History => "Keep rollback history (opt-in)",
             OptionRow::DeleteOrphans => "Delete files missing from the archive",
             OptionRow::LowSpace => "Low-space mode (non-atomic)",
             OptionRow::Dht => "Enable DHT",
@@ -152,6 +158,7 @@ impl OptionRow {
             self,
             OptionRow::ForceReinstall
                 | OptionRow::Manifest
+                | OptionRow::History
                 | OptionRow::DeleteOrphans
                 | OptionRow::LowSpace
                 | OptionRow::Dht
@@ -555,6 +562,7 @@ impl Model {
         self.options = OptionsState {
             force_reinstall: opts.force_reinstall,
             manifest: opts.manifest,
+            history: opts.history,
             delete_orphans: opts.delete_orphans,
             low_space: opts.low_space,
             dht: opts.dht,
@@ -1819,6 +1827,7 @@ impl Model {
                 self.options.force_reinstall = !self.options.force_reinstall
             }
             OptionRow::Manifest => self.options.manifest = !self.options.manifest,
+            OptionRow::History => self.options.history = !self.options.history,
             OptionRow::DeleteOrphans => self.options.delete_orphans = !self.options.delete_orphans,
             OptionRow::LowSpace => {
                 if self.options.low_space {
@@ -1894,6 +1903,7 @@ impl Model {
             },
             force_reinstall: self.options.force_reinstall,
             manifest: self.options.manifest,
+            history: self.options.history,
             delete_orphans: self.options.delete_orphans,
             low_space: self.options.low_space,
             confirm_delete,

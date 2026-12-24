@@ -42,6 +42,8 @@ fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
             low_space_peak_bytes: 0,
         },
         work_disk_bytes: 0,
+        history_enabled: false,
+        history_bytes: 0,
         free_disk_bytes: Some(1_000_000),
         disk_total_bytes: Some(10_000_000),
     }
@@ -836,6 +838,7 @@ fn gui_profiles_select_a_saved_profile_and_reach_update_and_verify_flows() {
         options: ProfileOptions {
             force_reinstall: false,
             manifest: true,
+            history: true,
             delete_orphans: false,
             low_space: true,
             dht: true,

@@ -429,6 +429,10 @@ fn options_page(ui: &mut egui::Ui, app: &mut GuiApp) {
             }
             ui.checkbox(&mut options.manifest, "Record .gameup-manifest");
             ui.checkbox(
+                &mut options.history,
+                "Keep rollback history (opt-in, stores old files)",
+            );
+            ui.checkbox(
                 &mut options.delete_orphans,
                 "Delete local files absent from the new archive",
             );
@@ -587,6 +591,9 @@ fn plan_page(ui: &mut egui::Ui, app: &mut GuiApp) {
                 human(share.bytes_to_download),
                 share.pieces_reused
             );
+            if share.history_enabled {
+                disk.push_str(&format!(" - history {}", human(share.history_bytes)));
+            }
             if let (Some(free), Some(total)) = (share.free_disk_bytes, share.disk_total_bytes) {
                 disk.push_str(&format!(
                     " - {} free of {} on target",
@@ -643,6 +650,9 @@ fn plan_page(ui: &mut egui::Ui, app: &mut GuiApp) {
             human_signed(plan.disk_accounting.net_change_bytes),
             human(plan.disk_accounting.temporary_peak_bytes)
         );
+        if plan.history_enabled {
+            disk.push_str(&format!(" - history {}", human(plan.history_bytes)));
+        }
         if let (Some(free), Some(total)) = (plan.free_disk_bytes, plan.disk_total_bytes) {
             disk.push_str(&format!(
                 " - {} free of {} on target",

@@ -234,6 +234,7 @@ pub struct RunRequest {
     pub prefix: Option<String>,
     pub force_reinstall: bool,
     pub manifest: bool,
+    pub history: bool,
     pub delete_orphans: bool,
     /// Low-space mode already confirmed through the risk dialog.
     pub low_space: bool,
@@ -333,6 +334,13 @@ pub fn torrent_spec(source: &str) -> Result<TorrentSourceSpec, FlowError> {
     }
 }
 
+fn history_options(req: &RunRequest) -> crate::history::HistoryOptions {
+    crate::history::HistoryOptions {
+        enabled: req.history,
+        root: None,
+    }
+}
+
 /// Map a run request onto the core selective-update options. A front-end only
 /// sets `low_space` after the risk confirmation, so both disk flags derive
 /// from it.
@@ -345,6 +353,7 @@ pub fn selective_options(req: &RunRequest) -> SelectiveOptions {
             confirm_delete: req.confirm_delete,
         },
         use_manifest: req.manifest,
+        history: history_options(req),
         disk: disk_options(req),
     }
 }
@@ -359,6 +368,7 @@ pub fn reinstall_options(req: &RunRequest) -> ReinstallOptions {
             confirm_delete: req.confirm_delete,
         },
         use_manifest: req.manifest,
+        history: history_options(req),
         disk: disk_options(req),
     }
 }
@@ -380,6 +390,7 @@ pub fn share_options(req: &RunRequest) -> ShareOptions {
         },
         delete_orphans: req.delete_orphans,
         use_manifest: req.manifest,
+        history: history_options(req),
         disk: disk_options(req),
     }
 }

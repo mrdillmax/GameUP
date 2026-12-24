@@ -47,6 +47,17 @@ UI; the CLI subcommands below cover the same operations.
   without these flags leave no persistent cache; a later run reports any saved
   resume data and its size so the user can choose `--resume` or
   `--discard-resume`. Successful completion removes the resume artifacts.
+- **Rollback history** is opt-in (`--history` on CLI plan/update/install/verify,
+  the TUI/GUI options screens, or saved profiles): before modifying the target,
+  GameUP backs up replaced/deleted files, the manifest when enabled, or the
+  whole previous tree for a clean reinstall under
+  `~/.cache/gameup/history/`. Plans expose the projected history bytes and the
+  disk budget includes them when history shares the target filesystem.
+  `gameup history` shows stored usage and `gameup history --clear` removes it;
+  `gameup rollback --target-dir DIR` restores the saved previous version
+  atomically, preserving file permissions and removing files added by the
+  update. Without `--history` no history is created, and future update runs
+  without it leave any existing saved history untouched for explicit cleanup.
 
 ## Commands
 
@@ -80,6 +91,12 @@ gameup install --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/pa
 gameup verify --archive app.zip --target-dir "/path/to/App"
 gameup verify --repair --archive app.zip --target-dir "/path/to/App"
 # Also works with --torrent/--peer, --share-code, and --prefix
+
+# Opt-in rollback history: update with --history, inspect usage, roll back, clear
+gameup update --archive app.zip --target-dir "/path/to/App" --confirm-delete --history
+gameup history --target-dir "/path/to/App"
+gameup rollback --target-dir "/path/to/App"
+gameup history --target-dir "/path/to/App" --clear
 
 # Share a folder directly and print a one-line `gameup://share/1/...` code
 gameup share "/path/to/Folder" --exclude "cache" --peer-ip 192.168.1.10 --port 6881

@@ -229,6 +229,7 @@ fn option_checked(options: &OptionsState, row: OptionRow) -> bool {
     match row {
         OptionRow::ForceReinstall => options.force_reinstall,
         OptionRow::Manifest => options.manifest,
+        OptionRow::History => options.history,
         OptionRow::DeleteOrphans => options.delete_orphans,
         OptionRow::LowSpace => options.low_space,
         OptionRow::Dht => options.dht,
@@ -393,6 +394,9 @@ fn draw_plan(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u16
                 human(share.bytes_to_download),
                 share.pieces_reused
             );
+            if share.history_enabled {
+                disk.push_str(&format!(" - history {}", human(share.history_bytes)));
+            }
             if let (Some(free), Some(total)) = (share.free_disk_bytes, share.disk_total_bytes) {
                 disk.push_str(&format!(" - {free} free of {total} on target"));
             }
@@ -454,6 +458,9 @@ fn draw_plan(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u16
             human_signed(plan.disk_accounting.net_change_bytes),
             human(plan.disk_accounting.temporary_peak_bytes)
         );
+        if plan.history_enabled {
+            disk.push_str(&format!(" - history {}", human(plan.history_bytes)));
+        }
         if let (Some(free), Some(total)) = (plan.free_disk_bytes, plan.disk_total_bytes) {
             disk.push_str(&format!(" - {free} free of {total} on target"));
         }

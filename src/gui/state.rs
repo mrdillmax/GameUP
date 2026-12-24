@@ -177,6 +177,7 @@ pub enum GuiConfirm {
 pub struct GuiOptions {
     pub force_reinstall: bool,
     pub manifest: bool,
+    pub history: bool,
     pub delete_orphans: bool,
     pub low_space: bool,
     pub dht: bool,
@@ -197,6 +198,7 @@ impl Default for GuiOptions {
         Self {
             force_reinstall: false,
             manifest: false,
+            history: false,
             // C4: by default the deletion list is selected for deletion.
             delete_orphans: true,
             low_space: false,
@@ -439,6 +441,7 @@ impl GuiState {
         self.options = GuiOptions {
             force_reinstall: opts.force_reinstall,
             manifest: opts.manifest,
+            history: opts.history,
             delete_orphans: opts.delete_orphans,
             low_space: opts.low_space,
             dht: opts.dht,
@@ -1095,6 +1098,7 @@ impl GuiState {
             },
             force_reinstall: self.options.force_reinstall,
             manifest: self.options.manifest,
+            history: self.options.history,
             delete_orphans: self.options.delete_orphans,
             low_space: self.options.low_space,
             confirm_delete,

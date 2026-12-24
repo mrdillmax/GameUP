@@ -25,6 +25,7 @@ fn sample_profile(name: &str, archive: &Path, target: &Path) -> Profile {
         options: ProfileOptions {
             force_reinstall: true,
             manifest: true,
+            history: true,
             delete_orphans: false,
             low_space: true,
             dht: true,
@@ -91,6 +92,7 @@ fn profile_store_round_trips_all_fields_and_variants() {
             prefix: Some("Sub/".into()),
             options: ProfileOptions {
                 manifest: true,
+                history: true,
                 lsd: true,
                 ..ProfileOptions::default()
             },
@@ -110,6 +112,7 @@ fn profile_store_round_trips_all_fields_and_variants() {
         ProfileOptions {
             force_reinstall: true,
             manifest: true,
+            history: true,
             delete_orphans: false,
             low_space: true,
             dht: true,
