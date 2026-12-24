@@ -230,10 +230,13 @@ fn torrent_options_show_dht_lsd_and_peers_rows() {
     assert!(lines[7].contains("Enable DHT"), "{}", lines[7]);
     assert!(
         lines[8].contains("Enable local peer discovery"),
-        "{}",
-        lines[8]
+        "{}", lines[8]
     );
     assert!(lines[9].contains("Peers"), "{}", lines[9]);
+    assert!(lines[10].contains("Download limit"), "{}", lines[10]);
+    assert!(lines[11].contains("Upload limit"), "{}", lines[11]);
+    assert!(lines[12].contains("Max connections"), "{}", lines[12]);
+    assert!(lines[13].contains("Listen port"), "{}", lines[13]);
 }
 
 #[test]

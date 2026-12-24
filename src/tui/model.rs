@@ -81,6 +81,10 @@ pub enum OptionRow {
     Dht,
     Lsd,
     Peers,
+    DownloadLimit,
+    UploadLimit,
+    MaxConnections,
+    ListenPort,
 }
 
 /// Rows shown in archive mode.
@@ -93,17 +97,21 @@ const OPTION_ROWS_ARCHIVE: [OptionRow; 4] = [
 
 /// Rows shown in share-code mode (folder shares have no prefix/reinstall,
 /// but still accept DHT/LSD/extra peers for VPN or internet shares).
-const OPTION_ROWS_SHARE: [OptionRow; 6] = [
+const OPTION_ROWS_SHARE: [OptionRow; 10] = [
     OptionRow::Manifest,
     OptionRow::DeleteOrphans,
     OptionRow::LowSpace,
     OptionRow::Dht,
     OptionRow::Lsd,
     OptionRow::Peers,
+    OptionRow::DownloadLimit,
+    OptionRow::UploadLimit,
+    OptionRow::MaxConnections,
+    OptionRow::ListenPort,
 ];
 
-/// Rows shown in torrent mode (everything, including DHT/LSD/peers).
-const OPTION_ROWS_TORRENT: [OptionRow; 7] = [
+/// Rows shown in torrent mode (everything, including DHT/LSD/peers/network).
+const OPTION_ROWS_TORRENT: [OptionRow; 11] = [
     OptionRow::ForceReinstall,
     OptionRow::Manifest,
     OptionRow::DeleteOrphans,
@@ -111,6 +119,10 @@ const OPTION_ROWS_TORRENT: [OptionRow; 7] = [
     OptionRow::Dht,
     OptionRow::Lsd,
     OptionRow::Peers,
+    OptionRow::DownloadLimit,
+    OptionRow::UploadLimit,
+    OptionRow::MaxConnections,
+    OptionRow::ListenPort,
 ];
 
 impl OptionRow {
@@ -124,13 +136,39 @@ impl OptionRow {
             OptionRow::Dht => "Enable DHT",
             OptionRow::Lsd => "Enable local peer discovery",
             OptionRow::Peers => "Peers (host:port, space-separated)",
+            OptionRow::DownloadLimit => "Download limit (KiB/s, 0 = unlimited)",
+            OptionRow::UploadLimit => "Upload limit (KiB/s, 0 = unlimited)",
+            OptionRow::MaxConnections => "Max connections (0 = default)",
+            OptionRow::ListenPort => "Listen port (0 = auto)",
         }
     }
 
-    /// Checkbox rows toggle with Space; the peers row takes text input.
+    /// Checkbox rows toggle with Space; text rows edit their input.
     pub fn is_checkbox(self) -> bool {
-        !matches!(self, OptionRow::Peers)
+        matches!(
+            self,
+            OptionRow::ForceReinstall
+                | OptionRow::Manifest
+                | OptionRow::DeleteOrphans
+                | OptionRow::LowSpace
+                | OptionRow::Dht
+                | OptionRow::Lsd
+        )
     }
+
+    /// Whether this row edits a text field.
+    pub fn is_text(self) -> bool {
+        !self.is_checkbox()
+    }
+}
+
+/// Default network values loaded from persisted settings.
+#[derive(Debug, Clone, Copy, Default)]
+struct NetworkDefaults {
+    download_limit_kib: u32,
+    upload_limit_kib: u32,
+    max_connections: u32,
+    listen_port: u16,
 }
 
 /// Confirmation dialogs; while one is open it intercepts every key.
@@ -279,6 +317,11 @@ pub struct Model {
     options: OptionsState,
     options_selection: usize,
     peers_input: TextInput,
+    download_limit_input: TextInput,
+    upload_limit_input: TextInput,
+    max_connections_input: TextInput,
+    listen_port_input: TextInput,
+    network_defaults: NetworkDefaults,
     confirm: Option<Confirm>,
     error: Option<String>,
     status: Option<String>,
@@ -329,6 +372,11 @@ impl Model {
             },
             options_selection: 0,
             peers_input: TextInput::new(),
+            download_limit_input: TextInput::from_text("0"),
+            upload_limit_input: TextInput::from_text("0"),
+            max_connections_input: TextInput::from_text("0"),
+            listen_port_input: TextInput::from_text("0"),
+            network_defaults: NetworkDefaults::default(),
             confirm: None,
             error: None,
             status: None,
@@ -420,9 +468,9 @@ impl Model {
             Screen::ShareFolder => self.share_folder.cursor,
             Screen::Options => {
                 let rows = self.option_rows();
-                let on_peers = rows.last() == Some(&OptionRow::Peers)
-                    && self.options_selection == rows.len() - 1;
-                if on_peers { self.peers_input.cursor } else { 0 }
+                rows.get(self.options_selection)
+                    .and_then(|row| self.option_input(*row))
+                    .map_or(0, |input| input.cursor)
             }
             _ => 0,
         }
@@ -1058,13 +1106,14 @@ impl Model {
                         let option = self.option_rows()[row];
                         if option.is_checkbox() {
                             self.toggle_option(option);
-                        } else {
-                            // The peers text starts after the selection
-                            // prefix and the row label.
+                        } else if let Some(input) = self.option_input_mut(option) {
+                            // The text starts after the selection prefix and
+                            // the row label.
                             click_cursor(
-                                &mut self.peers_input,
+                                input,
                                 &regions.option_rows[row],
-                                mouse.column.saturating_sub(peers_text_column() as u16),
+                                mouse.column
+                                    .saturating_sub(option_text_column(option) as u16),
                             );
                         }
                     } else if regions.primary.contains(at) {
@@ -1319,9 +1368,18 @@ impl Model {
                     self.status = Some("Folder has no files to share".into());
                     return None;
                 }
+                let defaults = self.network_defaults;
                 let req = ShareRequest {
                     folder: PathBuf::from(self.share_folder.text().trim()),
                     excluded: self.share_excluded.clone(),
+                    port: if defaults.listen_port == 0 {
+                        6881
+                    } else {
+                        defaults.listen_port
+                    },
+                    download_limit: defaults.download_limit_kib.saturating_mul(1024),
+                    upload_limit: defaults.upload_limit_kib.saturating_mul(1024),
+                    max_connections: defaults.max_connections,
                     ..ShareRequest::default()
                 };
                 self.share_info = None;
@@ -1503,10 +1561,78 @@ impl Model {
         self.peers_input.text()
     }
 
+    /// Current value text of an option row (empty for checkbox rows).
+    pub fn option_text(&self, row: OptionRow) -> String {
+        self.option_input(row).map(|i| i.text()).unwrap_or_default()
+    }
+
+    /// Load persisted network defaults into the options form.
+    pub fn set_network_options(
+        &mut self,
+        download_limit_kib: u32,
+        upload_limit_kib: u32,
+        max_connections: u32,
+        listen_port: u16,
+    ) {
+        self.network_defaults = NetworkDefaults {
+            download_limit_kib,
+            upload_limit_kib,
+            max_connections,
+            listen_port,
+        };
+        self.reset_network_inputs();
+    }
+
+    fn reset_network_inputs(&mut self) {
+        let d = self.network_defaults;
+        self.download_limit_input = TextInput::from_text(&d.download_limit_kib.to_string());
+        self.upload_limit_input = TextInput::from_text(&d.upload_limit_kib.to_string());
+        self.max_connections_input = TextInput::from_text(&d.max_connections.to_string());
+        self.listen_port_input = TextInput::from_text(&d.listen_port.to_string());
+    }
+
+    fn option_input(&self, row: OptionRow) -> Option<&TextInput> {
+        match row {
+            OptionRow::Peers => Some(&self.peers_input),
+            OptionRow::DownloadLimit => Some(&self.download_limit_input),
+            OptionRow::UploadLimit => Some(&self.upload_limit_input),
+            OptionRow::MaxConnections => Some(&self.max_connections_input),
+            OptionRow::ListenPort => Some(&self.listen_port_input),
+            _ => None,
+        }
+    }
+
+    fn option_input_mut(&mut self, row: OptionRow) -> Option<&mut TextInput> {
+        match row {
+            OptionRow::Peers => Some(&mut self.peers_input),
+            OptionRow::DownloadLimit => Some(&mut self.download_limit_input),
+            OptionRow::UploadLimit => Some(&mut self.upload_limit_input),
+            OptionRow::MaxConnections => Some(&mut self.max_connections_input),
+            OptionRow::ListenPort => Some(&mut self.listen_port_input),
+            _ => None,
+        }
+    }
+
+    fn parse_network_options(&self) -> Result<(u32, u32, u32, u16), String> {
+        let download = parse_u32_input(&self.download_limit_input, "download limit")?;
+        let upload = parse_u32_input(&self.upload_limit_input, "upload limit")?;
+        let connections = parse_u32_input(&self.max_connections_input, "max connections")?;
+        let port_text = self.listen_port_input.text();
+        let port_trimmed = port_text.trim();
+        let port = if port_trimmed.is_empty() {
+            0
+        } else {
+            port_trimmed
+                .parse::<u16>()
+                .map_err(|_| "listen port must be an integer from 0 to 65535".to_string())?
+        };
+        Ok((download, upload, connections, port))
+    }
+
     fn options_key(&mut self, key: KeyEvent) -> Option<Command> {
         let rows = self.option_rows();
         let row = rows.get(self.options_selection).copied();
-        let on_peers_row = row == Some(OptionRow::Peers);
+        let on_text_row = row.is_some_and(OptionRow::is_text);
         match key.code {
             KeyCode::Esc => {
                 self.screen = Screen::Prefix;
@@ -1521,23 +1647,33 @@ impl Model {
                 None
             }
             KeyCode::Enter => self.start_plan_or_check(),
-            KeyCode::Char(' ') if !on_peers_row => {
+            KeyCode::Char(' ') if !on_text_row => {
                 if let Some(row) = row {
                     self.toggle_option(row);
                 }
                 None
             }
-            KeyCode::Char('k') if !on_peers_row => {
+            KeyCode::Char('k') if !on_text_row => {
                 self.options_selection = self.options_selection.saturating_sub(1);
                 None
             }
-            KeyCode::Char('j') if !on_peers_row => {
+            KeyCode::Char('j') if !on_text_row => {
                 self.options_selection = (self.options_selection + 1).min(rows.len() - 1);
                 None
             }
-            code if on_peers_row => {
-                // Peers row: every remaining key edits the peer list.
-                apply_text_key(&mut self.peers_input, KeyEvent::new(code, key.modifiers));
+            code if on_text_row => {
+                // Text rows edit their own field; peers accepts text, numeric
+                // fields accept digits and editing keys only.
+                if let Some(row) = row
+                    && let Some(input) = self.option_input_mut(row)
+                {
+                    let event = KeyEvent::new(code, key.modifiers);
+                    if row == OptionRow::Peers {
+                        apply_text_key(input, event);
+                    } else {
+                        apply_digit_key(input, event);
+                    }
+                }
                 None
             }
             _ => None,
@@ -1575,11 +1711,19 @@ impl Model {
             {
                 self.options.lsd = !self.options.lsd
             }
-            OptionRow::Dht | OptionRow::Lsd | OptionRow::Peers => {}
+            _ => {}
         }
     }
 
     fn start_plan_or_check(&mut self) -> Option<Command> {
+        if matches!(
+            self.source_mode,
+            SourceMode::Torrent | SourceMode::ShareCode
+        ) && let Err(message) = self.parse_network_options()
+        {
+            self.status = Some(message);
+            return None;
+        }
         self.work_data = matches!(
             self.source_mode,
             SourceMode::Torrent | SourceMode::ShareCode
@@ -1596,6 +1740,15 @@ impl Model {
 
     fn build_run_request(&self, confirm_delete: bool) -> RunRequest {
         let prefix = self.prefix.text();
+        let (download_limit_kib, upload_limit_kib, max_connections, listen_port) =
+            if matches!(
+                self.source_mode,
+                SourceMode::Torrent | SourceMode::ShareCode
+            ) {
+                self.parse_network_options().unwrap_or_default()
+            } else {
+                (0, 0, 0, 0)
+            };
         RunRequest {
             action: self.action.unwrap_or(Action::Update),
             source_mode: self.source_mode,
@@ -1620,6 +1773,10 @@ impl Model {
                 .split_whitespace()
                 .map(str::to_string)
                 .collect(),
+            download_limit_kib,
+            upload_limit_kib,
+            max_connections,
+            listen_port,
         }
     }
 
@@ -1634,6 +1791,7 @@ impl Model {
         };
         self.options_selection = 0;
         self.peers_input = TextInput::new();
+        self.reset_network_inputs();
         self.confirm = None;
         self.status = None;
         self.verify_report = None;
@@ -1737,7 +1895,45 @@ fn click_cursor(input: &mut TextInput, rect: &Rect, column: u16) {
 /// the click-to-cursor mapping both derive it from here, so the rendered
 /// caret and the click position always agree.
 pub fn peers_text_column() -> usize {
-    2 + OptionRow::Peers.label().chars().count() + ": ".chars().count()
+    option_text_column(OptionRow::Peers)
+}
+
+/// Display width before a text option row's value (selection prefix, row
+/// label, and ": ").
+pub fn option_text_column(row: OptionRow) -> usize {
+    2 + row.label().chars().count() + ": ".chars().count()
+}
+
+fn parse_u32_input(input: &TextInput, name: &str) -> Result<u32, String> {
+    let text = input.text();
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        Ok(0)
+    } else {
+        trimmed
+            .parse::<u32>()
+            .map_err(|_| format!("{name} must be a non-negative integer"))
+    }
+}
+
+fn apply_digit_key(input: &mut TextInput, key: KeyEvent) {
+    match key.code {
+        KeyCode::Char(ch)
+            if ch.is_ascii_digit()
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            input.insert(ch)
+        }
+        KeyCode::Backspace => input.backspace(),
+        KeyCode::Delete => input.delete(),
+        KeyCode::Left => input.left(),
+        KeyCode::Right => input.right(),
+        KeyCode::Home => input.home(),
+        KeyCode::End => input.end(),
+        _ => {}
+    }
 }
 
 /// Synthetic Enter key event: clicking a form/button that stands for Enter
@@ -1754,6 +1950,12 @@ fn esc_key() -> KeyEvent {
 impl TextInput {
     fn new() -> Self {
         Self::default()
+    }
+
+    fn from_text(text: &str) -> Self {
+        let chars: Vec<char> = text.chars().collect();
+        let cursor = chars.len();
+        Self { chars, cursor }
     }
 
     fn insert(&mut self, ch: char) {

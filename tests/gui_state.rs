@@ -634,6 +634,9 @@ fn share_flow_lists_tree_excludes_starts_and_stops() {
             port: 6881,
             dht: false,
             lsd: false,
+            download_limit: 0,
+            upload_limit: 0,
+            max_connections: 0,
             peer_ip: None,
         }
     );
@@ -779,4 +782,44 @@ fn verify_flow_requests_check_repairs_and_returns_to_menu() {
     state.back();
     assert_eq!(state.screen(), GuiScreen::Main);
     assert!(state.verify_report().is_none());
+}
+
+#[test]
+fn network_settings_flow_into_gui_requests_and_survive_form_reset() {
+    let mut state = GuiState::new();
+    state.set_network_options(64, 32, 40, 6_899);
+    state.select(0);
+    state.activate();
+    state.set_source_mode(SourceMode::Torrent);
+    state.set_source_text("game.torrent");
+    state.set_target_text("/tmp/target");
+    state.open_options();
+    let Some(GuiCommand::Plan(req)) = state.request_plan() else {
+        panic!("expected a Plan command");
+    };
+    assert_eq!(req.download_limit_kib, 64);
+    assert_eq!(req.upload_limit_kib, 32);
+    assert_eq!(req.max_connections, 40);
+    assert_eq!(req.listen_port, 6_899);
+
+    // Per-run edits map into the next request.
+    let mut edited = GuiState::new();
+    edited.set_network_options(0, 0, 0, 0);
+    edited.select(0);
+    edited.activate();
+    edited.set_source_mode(SourceMode::Torrent);
+    edited.set_source_text("game.torrent");
+    edited.set_target_text("/tmp/target");
+    edited.open_options();
+    edited.options_mut().download_limit_kib = 128;
+    edited.options_mut().upload_limit_kib = 16;
+    edited.options_mut().max_connections = 12;
+    edited.options_mut().listen_port = 7_001;
+    let Some(GuiCommand::Plan(req)) = edited.request_plan() else {
+        panic!("expected a Plan command");
+    };
+    assert_eq!(req.download_limit_kib, 128);
+    assert_eq!(req.upload_limit_kib, 16);
+    assert_eq!(req.max_connections, 12);
+    assert_eq!(req.listen_port, 7_001);
 }

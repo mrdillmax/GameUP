@@ -129,6 +129,12 @@ fn event_loop(terminal: &mut TuiTerminal) -> std::io::Result<()> {
     // Settings: the post-run completion prompt is opt-in.
     if let Ok(settings) = AppSettings::load_optional(&AppSettings::default_path()) {
         model.set_completion_prompt(settings.completion_prompt);
+        model.set_network_options(
+            settings.download_limit_kib,
+            settings.upload_limit_kib,
+            settings.max_connections,
+            settings.listen_port,
+        );
     }
 
     let (tx, rx) = channel::<WorkerMsg>();

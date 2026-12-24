@@ -8,7 +8,7 @@ use crate::diff::ChangeReason;
 use crate::format::{human, human_signed};
 use crate::tui::model::{
     Action, Confirm, HELP_LINES, MENU_ITEMS, Model, OptionRow, OptionsState, PlanOutcome,
-    PlanSection, Regions, Screen, SourceMode, WorkPhase, peers_text_column,
+    PlanSection, Regions, Screen, SourceMode, WorkPhase, option_text_column,
 };
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
@@ -191,25 +191,24 @@ fn option_checked(options: &OptionsState, row: OptionRow) -> bool {
         OptionRow::LowSpace => options.low_space,
         OptionRow::Dht => options.dht,
         OptionRow::Lsd => options.lsd,
-        OptionRow::Peers => false,
+        _ => false,
     }
 }
 
 fn draw_options(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u16) {
     let rows = model.option_rows();
-    let peers_label = format!("{}: ", OptionRow::Peers.label());
     for (i, row) in rows.iter().enumerate() {
         let selected = i == model.options_selection();
         let prefix = if selected { "> " } else { "  " };
-        let text = if *row == OptionRow::Peers {
-            format!("{prefix}{peers_label}{}", model.peers_text())
-        } else {
+        let text = if row.is_checkbox() {
             let mark = if option_checked(model.options(), *row) {
                 "[x]"
             } else {
                 "[ ]"
             };
             format!("{prefix}{mark} {}", row.label())
+        } else {
+            format!("{prefix}{}: {}", row.label(), model.option_text(*row))
         };
         render_row(
             frame,
@@ -218,10 +217,10 @@ fn draw_options(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: 
             if selected { SELECT_STYLE } else { PLAIN },
         );
     }
-    // The peers row edits text: show its caret where the text starts.
-    if rows.last() == Some(&OptionRow::Peers) && model.options_selection() + 1 == rows.len() {
-        let input = regions.option_rows[rows.len() - 1];
-        let column = peers_text_column() + model.text_cursor();
+    // Text rows edit a field: show the caret where the value starts.
+    if let Some(row) = rows.get(model.options_selection()).filter(|row| row.is_text()) {
+        let input = regions.option_rows[model.options_selection()];
+        let column = option_text_column(*row) + model.text_cursor();
         place_cursor(frame, input, column, width);
     }
 }

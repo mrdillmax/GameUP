@@ -167,6 +167,14 @@ pub struct GuiOptions {
     pub dht: bool,
     pub lsd: bool,
     pub peers_text: String,
+    /// Download limit in KiB/s (`0` = unlimited).
+    pub download_limit_kib: u32,
+    /// Upload limit in KiB/s (`0` = unlimited).
+    pub upload_limit_kib: u32,
+    /// Maximum peer connections (`0` = default).
+    pub max_connections: u32,
+    /// TCP listen port (`0` = auto).
+    pub listen_port: u16,
 }
 
 impl Default for GuiOptions {
@@ -180,8 +188,21 @@ impl Default for GuiOptions {
             dht: false,
             lsd: false,
             peers_text: String::new(),
+            download_limit_kib: 0,
+            upload_limit_kib: 0,
+            max_connections: 0,
+            listen_port: 0,
         }
     }
+}
+
+/// Persisted network defaults restored across flow form resets.
+#[derive(Debug, Clone, Copy, Default)]
+struct NetworkDefaults {
+    download_limit_kib: u32,
+    upload_limit_kib: u32,
+    max_connections: u32,
+    listen_port: u16,
 }
 
 /// Review state of the plan screen.
@@ -212,6 +233,8 @@ pub struct GuiState {
     cleanup: Vec<PathBuf>,
     /// Whether the settings enable the post-run completion prompt.
     completion_prompt: bool,
+    /// Persisted network defaults for the options form.
+    network_defaults: NetworkDefaults,
     /// Whether the current flow produced torrent work data.
     work_data: bool,
     /// Sender folder-share flow state.
@@ -243,6 +266,7 @@ impl GuiState {
             result: None,
             cleanup: Vec::new(),
             completion_prompt: false,
+            network_defaults: NetworkDefaults::default(),
             work_data: false,
             share_folder_text: String::new(),
             share_entries: Vec::new(),
@@ -370,6 +394,26 @@ impl GuiState {
 
     pub fn set_peers_text(&mut self, text: impl Into<String>) {
         self.options.peers_text = text.into();
+    }
+
+    /// Load persisted network defaults into the options form.
+    pub fn set_network_options(
+        &mut self,
+        download_limit_kib: u32,
+        upload_limit_kib: u32,
+        max_connections: u32,
+        listen_port: u16,
+    ) {
+        self.network_defaults = NetworkDefaults {
+            download_limit_kib,
+            upload_limit_kib,
+            max_connections,
+            listen_port,
+        };
+        self.options.download_limit_kib = download_limit_kib;
+        self.options.upload_limit_kib = upload_limit_kib;
+        self.options.max_connections = max_connections;
+        self.options.listen_port = listen_port;
     }
 
     /// Toggle low-space mode from the options page. Enabling it first opens
@@ -540,9 +584,18 @@ impl GuiState {
             self.status = Some("Folder has no files to share".into());
             return None;
         }
+        let defaults = self.network_defaults;
         let req = ShareRequest {
             folder: PathBuf::from(self.share_folder_text.trim()),
             excluded: self.share_excluded.clone(),
+            port: if defaults.listen_port == 0 {
+                6881
+            } else {
+                defaults.listen_port
+            },
+            download_limit: defaults.download_limit_kib.saturating_mul(1024),
+            upload_limit: defaults.upload_limit_kib.saturating_mul(1024),
+            max_connections: defaults.max_connections,
             ..ShareRequest::default()
         };
         self.share_info = None;
@@ -941,6 +994,10 @@ impl GuiState {
                 .split_whitespace()
                 .map(str::to_string)
                 .collect(),
+            download_limit_kib: self.options.download_limit_kib,
+            upload_limit_kib: self.options.upload_limit_kib,
+            max_connections: self.options.max_connections,
+            listen_port: self.options.listen_port,
         }
     }
 
@@ -950,13 +1007,19 @@ impl GuiState {
         let screen = self.screen;
         // Persistent settings survive a per-flow form reset.
         let completion_prompt = self.completion_prompt;
+        let network_defaults = self.network_defaults;
         *self = Self {
             action,
             menu_selection,
             screen,
             completion_prompt,
+            network_defaults,
             ..Self::new()
         };
+        self.options.download_limit_kib = network_defaults.download_limit_kib;
+        self.options.upload_limit_kib = network_defaults.upload_limit_kib;
+        self.options.max_connections = network_defaults.max_connections;
+        self.options.listen_port = network_defaults.listen_port;
     }
 }
 

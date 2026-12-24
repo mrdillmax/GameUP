@@ -10,8 +10,8 @@ use gameup::disk::DiskAccounting;
 use gameup::lifecycle::CleanupReport;
 use gameup::reinstall::{ArchiveFormat, ReinstallPlan, ReinstallReport};
 use gameup::tui::model::{
-    Action, Command, Confirm, Model, PlanOutcome, PlanSection, RunOutcome, Screen, SourceMode,
-    TargetState, WorkPhase, peers_text_column,
+    Action, Command, Confirm, Model, OptionRow, PlanOutcome, PlanSection, RunOutcome, Screen,
+    SourceMode, TargetState, WorkPhase, peers_text_column,
 };
 use gameup::updater::{PlanSummary, PlannedChange, UpdateEvent, UpdateReport};
 use ratatui::layout::Rect;
@@ -1217,6 +1217,9 @@ fn tui_share_flow_lists_tree_excludes_and_reports_share_code() {
             port: 6881,
             dht: false,
             lsd: false,
+            download_limit: 0,
+            upload_limit: 0,
+            max_connections: 0,
             peer_ip: None,
         }
     );
@@ -1438,4 +1441,43 @@ fn verify_flow_checks_reports_and_repairs_through_keyboard_and_mouse() {
     let r = back_model.regions();
     assert_eq!(back_model.handle_mouse(&click(r.secondary)), None);
     assert_eq!(back_model.screen(), Screen::Main);
+}
+
+#[test]
+fn torrent_options_expose_network_settings_and_validate_them() {
+    let mut model = Model::new();
+    model.set_network_options(64, 32, 40, 6_899);
+    to_torrent_options(&mut model, "game.torrent", "/tmp/target", "");
+    assert_eq!(model.option_text(OptionRow::DownloadLimit), "64");
+    assert_eq!(model.option_text(OptionRow::UploadLimit), "32");
+    assert_eq!(model.option_text(OptionRow::MaxConnections), "40");
+    assert_eq!(model.option_text(OptionRow::ListenPort), "6899");
+
+    let cmd = model.handle_key(key(KeyCode::Enter));
+    let req = match cmd {
+        Some(Command::Plan(req)) => req,
+        other => panic!("expected a Plan command, got {other:?}"),
+    };
+    assert_eq!(req.download_limit_kib, 64);
+    assert_eq!(req.upload_limit_kib, 32);
+    assert_eq!(req.max_connections, 40);
+    assert_eq!(req.listen_port, 6_899);
+
+    // An out-of-range port is rejected on the options screen.
+    let mut model = Model::new();
+    to_torrent_options(&mut model, "game.torrent", "/tmp/target", "");
+    for _ in 0..10 {
+        model.handle_key(key(KeyCode::Down));
+    }
+    assert_eq!(model.options_selection(), 10);
+    model.handle_key(key(KeyCode::Backspace));
+    type_text(&mut model, "70000");
+    assert_eq!(model.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(model.screen(), Screen::Options);
+    assert!(
+        model
+            .status()
+            .unwrap_or_default()
+            .contains("listen port must be an integer from 0 to 65535")
+    );
 }

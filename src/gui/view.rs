@@ -34,6 +34,12 @@ impl GuiWindow {
         let mut state = GuiState::new();
         if let Ok(settings) = AppSettings::load_optional(&AppSettings::default_path()) {
             state.set_completion_prompt(settings.completion_prompt);
+            state.set_network_options(
+                settings.download_limit_kib,
+                settings.upload_limit_kib,
+                settings.max_connections,
+                settings.listen_port,
+            );
         }
         Self {
             app: GuiApp::new(state),
@@ -365,6 +371,22 @@ fn options_page(ui: &mut egui::Ui, app: &mut GuiApp) {
         if torrent {
             ui.checkbox(&mut options.dht, "Enable DHT");
             ui.checkbox(&mut options.lsd, "Enable local peer discovery");
+            ui.horizontal(|ui| {
+                ui.label("Download limit (KiB/s, 0 = unlimited)");
+                ui.add(egui::DragValue::new(&mut options.download_limit_kib));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Upload limit (KiB/s, 0 = unlimited)");
+                ui.add(egui::DragValue::new(&mut options.upload_limit_kib));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Max connections (0 = default)");
+                ui.add(egui::DragValue::new(&mut options.max_connections));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Listen port (0 = auto)");
+                ui.add(egui::DragValue::new(&mut options.listen_port).range(0..=65535));
+            });
         }
     }
     if torrent {

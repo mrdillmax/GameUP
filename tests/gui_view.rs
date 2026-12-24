@@ -656,6 +656,18 @@ fn setup_form_accepts_install_flow_and_shows_mode_dependent_fields() {
             .iter()
             .any(|(label, _)| label.contains("Extra peer addresses"))
     );
+    for label in [
+        "Download limit (KiB/s, 0 = unlimited)",
+        "Upload limit (KiB/s, 0 = unlimited)",
+        "Max connections (0 = default)",
+        "Listen port (0 = auto)",
+    ] {
+        assert!(
+            harness.texts.iter().any(|(text, _)| text == label),
+            "torrent options must expose {label}: {:?}",
+            harness.texts
+        );
+    }
 }
 
 #[test]
