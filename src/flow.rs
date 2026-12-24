@@ -6,6 +6,7 @@
 use crate::diff::DeletionOptions;
 use crate::disk::DiskBudgetOptions;
 use crate::format::human;
+use crate::lt::NetworkLimits;
 use crate::reinstall::{self, ArchiveFormat, ReinstallOptions, ReinstallReport, ToolConfig};
 use crate::share::{
     self, PreparedShare, ShareCode, ShareEvent, ShareInfo, ShareOptions, SharePlan, ShareProgress,
@@ -107,6 +108,12 @@ pub struct ShareRequest {
     pub port: u16,
     pub dht: bool,
     pub lsd: bool,
+    /// Download rate limit in bytes per second (`0` = unlimited).
+    pub download_limit: u32,
+    /// Upload rate limit in bytes per second (`0` = unlimited).
+    pub upload_limit: u32,
+    /// Maximum peer connections (`0` = default).
+    pub max_connections: u32,
     /// Address written into the share code; `None` auto-detects the local IP.
     pub peer_ip: Option<String>,
 }
@@ -120,6 +127,9 @@ impl Default for ShareRequest {
             port: 6881,
             dht: false,
             lsd: false,
+            download_limit: 0,
+            upload_limit: 0,
+            max_connections: 0,
             peer_ip: None,
         }
     }
@@ -180,12 +190,17 @@ pub fn run_share(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
-    let mut seeder = Seeder::start_in_with(
+    let mut seeder = Seeder::start_in_with_limits(
         prepared.build.torrent.clone(),
         &save_dir,
         req.port,
         req.dht,
         req.lsd,
+        NetworkLimits {
+            download_limit: req.download_limit,
+            upload_limit: req.upload_limit,
+            max_connections: req.max_connections,
+        },
     )?;
     on_event(ShareSessionEvent::Ready(prepared.info.clone()));
     let mut last: Option<(i32, u64, String)> = None;
@@ -229,6 +244,14 @@ pub struct RunRequest {
     pub dht: bool,
     pub lsd: bool,
     pub peers: Vec<String>,
+    /// Download limit in KiB/s (`0` = unlimited).
+    pub download_limit_kib: u32,
+    /// Upload limit in KiB/s (`0` = unlimited).
+    pub upload_limit_kib: u32,
+    /// Maximum peer connections (`0` = default).
+    pub max_connections: u32,
+    /// TCP listen port (`0` = pick a free local port).
+    pub listen_port: u16,
 }
 
 /// Result of the plan phase, ready for review on the plan screen.
@@ -435,13 +458,21 @@ pub fn check_target(path: &Path) -> TargetState {
 }
 
 fn torrent_config(req: &RunRequest, save_dir: &Path) -> Result<TorrentConfig, FlowError> {
+    let listen_port = if req.listen_port == 0 {
+        torrent::pick_free_port().map_err(FlowError::PickPort)?
+    } else {
+        req.listen_port
+    };
     Ok(TorrentConfig {
         save_dir: save_dir.to_path_buf(),
-        listen_port: torrent::pick_free_port().map_err(FlowError::PickPort)?,
+        listen_port,
         initial_peers: req.peers.clone(),
         enable_dht: req.dht,
         enable_lsd: req.lsd,
         enable_upnp: false,
+        download_limit: req.download_limit_kib.saturating_mul(1024),
+        upload_limit: req.upload_limit_kib.saturating_mul(1024),
+        max_connections: req.max_connections,
         timeout: Duration::from_secs(TORRENT_TIMEOUT_SECS),
         ..TorrentConfig::default()
     })

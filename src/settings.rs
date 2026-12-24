@@ -16,6 +16,18 @@ pub enum SettingsError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AppSettings {
     pub completion_prompt: bool,
+    /// Torrent download limit in KiB/s (`0` = unlimited).
+    #[serde(default)]
+    pub download_limit_kib: u32,
+    /// Torrent upload limit in KiB/s (`0` = unlimited).
+    #[serde(default)]
+    pub upload_limit_kib: u32,
+    /// Maximum peer connections (`0` = libtorrent default).
+    #[serde(default)]
+    pub max_connections: u32,
+    /// TCP listen port for torrent sessions (`0` = pick a free port).
+    #[serde(default)]
+    pub listen_port: u16,
 }
 
 impl AppSettings {

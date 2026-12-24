@@ -25,6 +25,10 @@ fn request() -> RunRequest {
         dht: true,
         lsd: false,
         peers: vec!["127.0.0.1:6881".into()],
+        download_limit_kib: 0,
+        upload_limit_kib: 0,
+        max_connections: 0,
+        listen_port: 0,
     }
 }
 

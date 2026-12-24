@@ -33,6 +33,25 @@ struct LtStatusRaw {
     error_msg: [c_char; 256],
 }
 
+/// Network limits passed to the libtorrent session. Limits are in bytes per
+/// second; `0` keeps libtorrent's default (unlimited rates, default
+/// connection limit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NetworkLimits {
+    pub download_limit: u32,
+    pub upload_limit: u32,
+    pub max_connections: u32,
+}
+
+/// Effective values read back from libtorrent after session creation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetworkSnapshot {
+    pub download_limit: u32,
+    pub upload_limit: u32,
+    pub max_connections: u32,
+    pub listen_port: u16,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LtStatus {
     pub state: i32,
@@ -78,10 +97,22 @@ unsafe extern "C" {
         enable_dht: c_int,
         enable_lsd: c_int,
         enable_upnp: c_int,
+        download_limit: c_int,
+        upload_limit: c_int,
+        max_connections: c_int,
         errbuf: *mut c_char,
         errlen: usize,
     ) -> *mut OpaqueSession;
     fn lt_session_free(s: *mut OpaqueSession);
+    fn lt_session_get_network(
+        s: *mut OpaqueSession,
+        out_download_limit: *mut c_int,
+        out_upload_limit: *mut c_int,
+        out_max_connections: *mut c_int,
+        out_listen_port: *mut c_ushort,
+        errbuf: *mut c_char,
+        errlen: usize,
+    ) -> c_int;
     fn lt_session_add_torrent(
         s: *mut OpaqueSession,
         data: *const c_uchar,
@@ -242,6 +273,7 @@ impl LtSession {
         enable_dht: bool,
         enable_lsd: bool,
         enable_upnp: bool,
+        limits: NetworkLimits,
     ) -> Result<Self, LtError> {
         let (ptr, msg) = with_errbuf(|err, len| unsafe {
             lt_session_new(
@@ -249,6 +281,9 @@ impl LtSession {
                 enable_dht as c_int,
                 enable_lsd as c_int,
                 enable_upnp as c_int,
+                limits.download_limit.min(i32::MAX as u32) as c_int,
+                limits.upload_limit.min(i32::MAX as u32) as c_int,
+                limits.max_connections.min(i32::MAX as u32) as c_int,
                 err,
                 len,
             )
@@ -327,6 +362,38 @@ impl LtSession {
 
     pub fn is_listening(&self) -> bool {
         unsafe { lt_session_is_listening(self.ptr) != 0 }
+    }
+
+    /// Read back the effective network settings from the libtorrent session.
+    pub fn configured_network(&mut self) -> Result<NetworkSnapshot, LtError> {
+        let mut download: c_int = 0;
+        let mut upload: c_int = 0;
+        let mut connections: c_int = 0;
+        let mut port: c_ushort = 0;
+        let (rc, msg) = with_errbuf(|err, len| unsafe {
+            lt_session_get_network(
+                self.ptr,
+                &mut download,
+                &mut upload,
+                &mut connections,
+                &mut port,
+                err,
+                len,
+            )
+        });
+        if rc != 0 {
+            return Err(LtError::msg(if msg.is_empty() {
+                "failed to read network settings"
+            } else {
+                &msg
+            }));
+        }
+        Ok(NetworkSnapshot {
+            download_limit: download.max(0) as u32,
+            upload_limit: upload.max(0) as u32,
+            max_connections: connections.max(0) as u32,
+            listen_port: port,
+        })
     }
 
     /// Whether libtorrent has finished the initial file check for the torrent.

@@ -187,7 +187,8 @@ void drain_alerts(LtSession *s, ReadPieceCapture *rp = nullptr) {
 extern "C" {
 
 LtSession *lt_session_new(unsigned short listen_port, int enable_dht, int enable_lsd,
-                          int enable_upnp, char *errbuf, size_t errlen) {
+                          int enable_upnp, int download_limit, int upload_limit,
+                          int max_connections, char *errbuf, size_t errlen) {
   try {
     lt::settings_pack sp;
     std::string iface = "0.0.0.0:" + std::to_string(static_cast<unsigned>(listen_port));
@@ -199,6 +200,15 @@ LtSession *lt_session_new(unsigned short listen_port, int enable_dht, int enable
     sp.set_bool(lt::settings_pack::enable_natpmp, enable_upnp != 0);
     sp.set_str(lt::settings_pack::user_agent, "gameup/0.1 libtorrent/" LIBTORRENT_VERSION);
     sp.set_bool(lt::settings_pack::allow_multiple_connections_per_ip, true);
+    if (download_limit > 0) {
+      sp.set_int(lt::settings_pack::download_rate_limit, download_limit);
+    }
+    if (upload_limit > 0) {
+      sp.set_int(lt::settings_pack::upload_rate_limit, upload_limit);
+    }
+    if (max_connections > 0) {
+      sp.set_int(lt::settings_pack::connections_limit, max_connections);
+    }
     // Prefer plain TCP for deterministic connection setup (uTP can spend many
     // seconds timing out before falling back on some hosts/firewalls).
     sp.set_bool(lt::settings_pack::enable_outgoing_utp, false);
@@ -206,6 +216,22 @@ LtSession *lt_session_new(unsigned short listen_port, int enable_dht, int enable
     lt::session_params params(std::move(sp));
     auto *s = new LtSession();
     s->ses = std::make_unique<lt::session>(std::move(params));
+    // libtorrent assigns local-network peers to the local peer class, which
+    // is unlimited by default. Apply the configured limits and normal
+    // connection-limit factor to that class as well so loopback/LAN
+    // transfers respect them too. The get_peer_class() call below is a
+    // synchronous barrier ensuring the async set_peer_class() takes effect
+    // before the first torrent/peer is added.
+    lt::peer_class_info local = s->ses->get_peer_class(lt::session::local_peer_class_id);
+    if (download_limit > 0) {
+      local.download_limit = download_limit;
+    }
+    if (upload_limit > 0) {
+      local.upload_limit = upload_limit;
+    }
+    local.connection_limit_factor = 100;
+    s->ses->set_peer_class(lt::session::local_peer_class_id, local);
+    (void)s->ses->get_peer_class(lt::session::local_peer_class_id);
     return s;
   } catch (std::exception const &e) {
     set_err(errbuf, errlen, std::string("failed to create libtorrent session: ") + e.what());
@@ -213,6 +239,37 @@ LtSession *lt_session_new(unsigned short listen_port, int enable_dht, int enable
   } catch (...) {
     set_err(errbuf, errlen, "failed to create libtorrent session: unknown error");
     return nullptr;
+  }
+}
+
+int lt_session_get_network(LtSession *s, int *out_download_limit, int *out_upload_limit,
+                           int *out_max_connections, unsigned short *out_listen_port,
+                           char *errbuf, size_t errlen) {
+  try {
+    if (!s || !s->ses) {
+      set_err(errbuf, errlen, "invalid session");
+      return -1;
+    }
+    lt::settings_pack sp = s->ses->get_settings();
+    if (out_download_limit) {
+      *out_download_limit = sp.get_int(lt::settings_pack::download_rate_limit);
+    }
+    if (out_upload_limit) {
+      *out_upload_limit = sp.get_int(lt::settings_pack::upload_rate_limit);
+    }
+    if (out_max_connections) {
+      *out_max_connections = sp.get_int(lt::settings_pack::connections_limit);
+    }
+    if (out_listen_port) {
+      *out_listen_port = s->ses->listen_port();
+    }
+    return 0;
+  } catch (std::exception const &e) {
+    set_err(errbuf, errlen, e.what());
+    return -1;
+  } catch (...) {
+    set_err(errbuf, errlen, "failed to read network settings: unknown error");
+    return -1;
   }
 }
 

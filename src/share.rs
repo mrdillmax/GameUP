@@ -717,6 +717,11 @@ fn start_session(config: &TorrentConfig) -> Result<LtSession, ShareError> {
         config.enable_dht,
         config.enable_lsd,
         config.enable_upnp,
+        crate::lt::NetworkLimits {
+            download_limit: config.download_limit,
+            upload_limit: config.upload_limit,
+            max_connections: config.max_connections,
+        },
     )?)
 }
 

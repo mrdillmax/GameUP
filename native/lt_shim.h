@@ -32,8 +32,12 @@ typedef struct LtEvent {
 } LtEvent;
 
 LtSession *lt_session_new(unsigned short listen_port, int enable_dht, int enable_lsd,
-                          int enable_upnp, char *errbuf, size_t errlen);
+                          int enable_upnp, int download_limit, int upload_limit,
+                          int max_connections, char *errbuf, size_t errlen);
 void lt_session_free(LtSession *s);
+int lt_session_get_network(LtSession *s, int *out_download_limit, int *out_upload_limit,
+                           int *out_max_connections, unsigned short *out_listen_port,
+                           char *errbuf, size_t errlen);
 
 int lt_session_add_torrent(LtSession *s, const unsigned char *data, size_t len,
                            const char *save_path, int seed_mode, const char *initial_peers_csv,

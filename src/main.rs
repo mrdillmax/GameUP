@@ -10,6 +10,7 @@ use gameup::settings::AppSettings;
 use gameup::share::{
     self, ShareCode, ShareEvent, ShareInfo, ShareOptions, ShareProgress, ShareUpdateReport,
 };
+use gameup::lt::NetworkLimits;
 use gameup::torrent::{self, Seeder, TorrentConfig, TorrentReader, TorrentSourceSpec};
 use gameup::updater::{self, PlanSummary, Progress, SelectiveOptions, UpdateEvent, UpdateReport};
 use gameup::verify::{self, VerificationReport};
@@ -51,6 +52,25 @@ enum Command {
     Share(ShareArgs),
     /// Clean temporary work data deferred by a previous operation
     Cleanup,
+}
+
+#[derive(Args, Clone, Copy, Default)]
+struct NetworkArgs {
+    /// Torrent download limit in KiB/s (0 = unlimited; default from settings)
+    #[arg(long, value_name = "KIB_PER_SEC")]
+    download_limit: Option<u32>,
+
+    /// Torrent upload limit in KiB/s (0 = unlimited; default from settings)
+    #[arg(long, value_name = "KIB_PER_SEC")]
+    upload_limit: Option<u32>,
+
+    /// Maximum torrent peer connections (0 = libtorrent default)
+    #[arg(long, value_name = "N")]
+    max_connections: Option<u32>,
+
+    /// TCP listen port for torrent sessions (0 = pick a free local port)
+    #[arg(long, value_name = "PORT")]
+    listen_port: Option<u16>,
 }
 
 #[derive(Args, Clone)]
@@ -127,6 +147,9 @@ struct TargetArgs {
     /// corrupt or lose replaced files
     #[arg(long)]
     confirm_low_space_risk: bool,
+
+    #[command(flatten)]
+    network: NetworkArgs,
 }
 
 #[derive(Args, Clone, Copy, Default)]
@@ -211,9 +234,13 @@ struct ShareArgs {
     #[arg(long, default_value_t = 0)]
     piece_size_kib: u32,
 
-    /// TCP port to listen on for incoming peers
-    #[arg(short, long, default_value_t = 6881)]
-    port: u16,
+    /// TCP port to listen on for incoming peers (default: settings listen_port
+    /// or 6881)
+    #[arg(short, long)]
+    port: Option<u16>,
+
+    #[command(flatten)]
+    network: NetworkArgs,
 
     /// Enable DHT (public internet peers; optional)
     #[arg(long)]
@@ -251,9 +278,12 @@ struct SeedArgs {
     #[arg(long, default_value_t = 0)]
     piece_size_kib: u32,
 
-    /// TCP port to listen on
-    #[arg(short, long, default_value_t = 6881)]
-    port: u16,
+    /// TCP port to listen on (default: settings listen_port or 6881)
+    #[arg(short, long)]
+    port: Option<u16>,
+
+    #[command(flatten)]
+    network: NetworkArgs,
 
     /// Enable DHT while seeding
     #[arg(long)]
@@ -459,18 +489,62 @@ fn completion_prompt_enabled() -> bool {
         .unwrap_or(false)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ResolvedNetwork {
+    download_limit_kib: u32,
+    upload_limit_kib: u32,
+    max_connections: u32,
+    listen_port: u16,
+}
+
+fn load_settings() -> AppSettings {
+    AppSettings::load_optional(&AppSettings::default_path()).unwrap_or_default()
+}
+
+fn resolve_network(network: &NetworkArgs, settings: &AppSettings) -> ResolvedNetwork {
+    ResolvedNetwork {
+        download_limit_kib: network.download_limit.unwrap_or(settings.download_limit_kib),
+        upload_limit_kib: network.upload_limit.unwrap_or(settings.upload_limit_kib),
+        max_connections: network.max_connections.unwrap_or(settings.max_connections),
+        listen_port: network.listen_port.unwrap_or(settings.listen_port),
+    }
+}
+
+fn network_limits(net: &ResolvedNetwork) -> NetworkLimits {
+    NetworkLimits {
+        download_limit: net.download_limit_kib.saturating_mul(1024),
+        upload_limit: net.upload_limit_kib.saturating_mul(1024),
+        max_connections: net.max_connections,
+    }
+}
+
+fn resolved_port(cli_port: Option<u16>, net_port: u16, fallback: u16) -> u16 {
+    cli_port.unwrap_or(if net_port == 0 { fallback } else { net_port })
+}
+
 fn torrent_config(
     target: &TargetArgs,
     work: &WorkDir,
     resume: ResumeArgs,
 ) -> Result<TorrentConfig> {
+    let settings = load_settings();
+    let net = resolve_network(&target.network, &settings);
+    let listen_port = if net.listen_port == 0 {
+        torrent::pick_free_port().context("cannot pick a free local port")?
+    } else {
+        net.listen_port
+    };
+    let limits = network_limits(&net);
     Ok(TorrentConfig {
         save_dir: work.path().to_path_buf(),
-        listen_port: torrent::pick_free_port().context("cannot pick a free local port")?,
+        listen_port,
         initial_peers: target.peers.clone(),
         enable_dht: target.dht,
         enable_lsd: target.lsd,
         enable_upnp: false,
+        download_limit: limits.download_limit,
+        upload_limit: limits.upload_limit,
+        max_connections: limits.max_connections,
         timeout: Duration::from_secs(target.timeout.max(1)),
         resume_root: (resume.resume || resume.discard_resume)
             .then(gameup::resume::default_root),
@@ -947,7 +1021,16 @@ fn cmd_seed(args: SeedArgs) -> Result<()> {
         }
     };
 
-    let mut seeder = Seeder::start(torrent_bytes, &args.archive, args.port, args.dht)?;
+    let settings = load_settings();
+    let net = resolve_network(&args.network, &settings);
+    let port = resolved_port(args.port, net.listen_port, 6881);
+    let mut seeder = Seeder::start_with_limits(
+        torrent_bytes,
+        &args.archive,
+        port,
+        args.dht,
+        network_limits(&net),
+    )?;
     println!(
         "Seeding {} (torrent {}) on TCP port {}",
         args.archive.display(),
@@ -979,13 +1062,19 @@ fn cmd_seed(args: SeedArgs) -> Result<()> {
 }
 
 fn cmd_share(args: ShareArgs) -> Result<()> {
+    let settings = load_settings();
+    let net = resolve_network(&args.network, &settings);
+    let limits = network_limits(&net);
     let req = ShareRequest {
         folder: args.folder,
         excluded: args.exclude.into_iter().collect(),
         piece_size: args.piece_size_kib.saturating_mul(1024),
-        port: args.port,
+        port: resolved_port(args.port, net.listen_port, 6881),
         dht: args.dht,
         lsd: args.lsd,
+        download_limit: limits.download_limit,
+        upload_limit: limits.upload_limit,
+        max_connections: limits.max_connections,
         peer_ip: args.peer_ip,
     };
     let prepared = flow::prepare_share(&req)?;
@@ -1385,4 +1474,62 @@ fn print_report(report: &UpdateReport) {
         human_signed(acct.net_change_bytes),
         human(acct.temporary_peak_bytes),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_resolution_defaults_to_settings_and_cli_overrides() {
+        let settings = AppSettings {
+            completion_prompt: false,
+            download_limit_kib: 64,
+            upload_limit_kib: 32,
+            max_connections: 40,
+            listen_port: 6_889,
+        };
+        let resolved = resolve_network(&NetworkArgs::default(), &settings);
+        assert_eq!(
+            resolved,
+            ResolvedNetwork {
+                download_limit_kib: 64,
+                upload_limit_kib: 32,
+                max_connections: 40,
+                listen_port: 6_889,
+            }
+        );
+        let limits = network_limits(&resolved);
+        assert_eq!(limits.download_limit, 64 * 1024);
+        assert_eq!(limits.upload_limit, 32 * 1024);
+        assert_eq!(limits.max_connections, 40);
+
+        let args = NetworkArgs {
+            download_limit: Some(0),
+            upload_limit: Some(128),
+            max_connections: Some(12),
+            listen_port: Some(7_001),
+        };
+        let resolved = resolve_network(&args, &settings);
+        assert_eq!(
+            resolved,
+            ResolvedNetwork {
+                download_limit_kib: 0,
+                upload_limit_kib: 128,
+                max_connections: 12,
+                listen_port: 7_001,
+            }
+        );
+        let limits = network_limits(&resolved);
+        assert_eq!(limits.download_limit, 0);
+        assert_eq!(limits.upload_limit, 128 * 1024);
+        assert_eq!(limits.max_connections, 12);
+    }
+
+    #[test]
+    fn resolved_port_prefers_explicit_port_then_network_setting_then_fallback() {
+        assert_eq!(resolved_port(Some(7_002), 6_889, 6_881), 7_002);
+        assert_eq!(resolved_port(None, 6_889, 6_881), 6_889);
+        assert_eq!(resolved_port(None, 0, 6_881), 6_881);
+    }
 }

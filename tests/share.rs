@@ -1481,6 +1481,9 @@ fn flow_share_session_reports_ready_and_stops_cleanly() {
         port,
         dht: false,
         lsd: false,
+        download_limit: 0,
+        upload_limit: 0,
+        max_connections: 0,
         peer_ip: Some("127.0.0.1".into()),
     };
     let prepared = flow::prepare_share(&req).unwrap();
@@ -1661,6 +1664,9 @@ fn shared_flow_plan_and_run_work_use_share_code_source() {
         port,
         dht: false,
         lsd: false,
+        download_limit: 0,
+        upload_limit: 0,
+        max_connections: 0,
         peer_ip: Some("127.0.0.1".into()),
     };
     let prepared = flow::prepare_share(&req).unwrap();
@@ -1696,6 +1702,10 @@ fn shared_flow_plan_and_run_work_use_share_code_source() {
         dht: false,
         lsd: false,
         peers: Vec::new(),
+        download_limit_kib: 0,
+        upload_limit_kib: 0,
+        max_connections: 0,
+        listen_port: 0,
     };
     let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let events_plan = events.clone();

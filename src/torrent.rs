@@ -5,7 +5,7 @@
 //! other pieces stay unselected (priority 0), which is what lets the updater
 //! transfer strictly less than the full archive.
 
-use crate::lt::{LtEvent, LtSession, LtStatus};
+use crate::lt::{LtEvent, LtSession, LtStatus, NetworkLimits};
 use crate::resume::{self, ResumeState};
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -52,6 +52,12 @@ pub struct TorrentConfig {
     pub enable_dht: bool,
     pub enable_lsd: bool,
     pub enable_upnp: bool,
+    /// Download rate limit in bytes per second (`0` = unlimited).
+    pub download_limit: u32,
+    /// Upload rate limit in bytes per second (`0` = unlimited).
+    pub upload_limit: u32,
+    /// Maximum peer connections (`0` = libtorrent default).
+    pub max_connections: u32,
     /// Timeout for waiting on metadata and on each batch of requested pieces.
     pub timeout: Duration,
     /// Optional persistent resume storage (root directory). When set, the
@@ -73,6 +79,9 @@ impl Default for TorrentConfig {
             enable_dht: true,
             enable_lsd: false,
             enable_upnp: false,
+            download_limit: 0,
+            upload_limit: 0,
+            max_connections: 0,
             timeout: Duration::from_secs(600),
             resume_root: None,
             discard_resume: false,
@@ -432,6 +441,11 @@ impl TorrentReader {
             config.enable_dht,
             config.enable_lsd,
             config.enable_upnp,
+            NetworkLimits {
+                download_limit: config.download_limit,
+                upload_limit: config.upload_limit,
+                max_connections: config.max_connections,
+            },
         )
         .map_err(|e| TorrentError::Backend(e.to_string()))?;
         match &spec {
@@ -664,6 +678,28 @@ impl Seeder {
         Self::start_in(torrent_bytes, &save_dir, listen_port, enable_dht)
     }
 
+    /// Like [`Seeder::start`] with explicit network rate/connection limits.
+    pub fn start_with_limits(
+        torrent_bytes: Vec<u8>,
+        archive_path: &Path,
+        listen_port: u16,
+        enable_dht: bool,
+        limits: NetworkLimits,
+    ) -> Result<Self, TorrentError> {
+        let save_dir = archive_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        Self::start_in_with_limits(
+            torrent_bytes,
+            &save_dir,
+            listen_port,
+            enable_dht,
+            false,
+            limits,
+        )
+    }
+
     /// Seed `torrent_bytes` with libtorrent's `save_path` set to `save_dir`.
     /// For a folder share, `save_dir` is the parent of the shared folder so
     /// the torrent's root directory resolves to that folder.
@@ -684,9 +720,29 @@ impl Seeder {
         enable_dht: bool,
         enable_lsd: bool,
     ) -> Result<Self, TorrentError> {
+        Self::start_in_with_limits(
+            torrent_bytes,
+            save_dir,
+            listen_port,
+            enable_dht,
+            enable_lsd,
+            NetworkLimits::default(),
+        )
+    }
+
+    /// Like [`Seeder::start_in_with`] with network rate/connection limits.
+    pub fn start_in_with_limits(
+        torrent_bytes: Vec<u8>,
+        save_dir: &Path,
+        listen_port: u16,
+        enable_dht: bool,
+        enable_lsd: bool,
+        limits: NetworkLimits,
+    ) -> Result<Self, TorrentError> {
         let save_dir = save_dir.to_path_buf();
-        let mut session = LtSession::new(listen_port, enable_dht, enable_lsd, false)
-            .map_err(|e| TorrentError::Backend(e.to_string()))?;
+        let mut session =
+            LtSession::new(listen_port, enable_dht, enable_lsd, false, limits)
+                .map_err(|e| TorrentError::Backend(e.to_string()))?;
         session
             .add_torrent_bytes(&torrent_bytes, &save_dir, true, &[])
             .map_err(|e| TorrentError::Backend(e.to_string()))?;

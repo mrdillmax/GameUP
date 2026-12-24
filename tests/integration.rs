@@ -31,6 +31,7 @@ fn settings_round_trip_and_default_have_no_persistent_artifacts() {
 
     let settings = AppSettings {
         completion_prompt: true,
+        ..Default::default()
     };
     settings.save(&path).unwrap();
 
