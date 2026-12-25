@@ -16,7 +16,7 @@ use crate::history::{self, HistoryOptions};
 use crate::manifest::ManifestError;
 use crate::updater::{PlanSummary, Progress, UpdateEvent};
 use crate::ziparch::ZipEntry;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read;
@@ -384,38 +384,53 @@ fn plan_reinstall_with_format(
     };
     let matcher = options.filters.matcher()?;
     let mut filtered_preserved = Vec::new();
-    let mut filtered_out_paths = Vec::new();
+    let mut filtered_files = Vec::new();
+    let mut filtered_dirs = Vec::new();
+    let mut allowed_dirs: BTreeSet<PathBuf> = BTreeSet::new();
     let mut installed_bytes = 0u64;
+    for entry in listed.iter().filter(|e| e.is_dir) {
+        let trimmed = entry.path.trim_end_matches(['/', '\\']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(rel) = diff::map_entry_path(trimmed, resolved_prefix.as_deref())? else {
+            continue;
+        };
+        if matcher.allows(&rel) {
+            add_dir_and_ancestors(&mut allowed_dirs, &rel);
+        } else {
+            filtered_dirs.push(rel);
+        }
+    }
     for entry in &zip_entries {
         let Some(rel) = diff::map_entry_path(&entry.filename, resolved_prefix.as_deref())? else {
             continue;
         };
         if matcher.allows(&rel) {
             installed_bytes = installed_bytes.saturating_add(entry.uncompressed_size);
-        } else {
-            filtered_out_paths.push(rel.clone());
-            if fs::symlink_metadata(game_dir.join(&rel)).is_ok() {
-                filtered_preserved.push(rel);
+            if let Some(parent) = rel.parent() {
+                add_dir_and_ancestors(&mut allowed_dirs, parent);
             }
+        } else {
+            if let Ok(meta) = fs::symlink_metadata(game_dir.join(&rel))
+                && (meta.is_file() || meta.file_type().is_symlink())
+            {
+                filtered_preserved.push(rel.clone());
+            }
+            filtered_files.push(rel);
         }
     }
-    for entry in listed.iter().filter(|e| e.is_dir) {
-        let trimmed = entry.path.trim_end_matches(['/', '\\']);
-        if trimmed.is_empty() {
-            continue;
-        }
-        let probe = format!("{trimmed}/x");
-        let Some(rel) = diff::map_entry_path(&probe, resolved_prefix.as_deref())? else {
-            continue;
-        };
-        let Some(dir) = rel.parent().filter(|p| !p.as_os_str().is_empty()) else {
-            continue;
-        };
-        let dir = dir.to_path_buf();
-        if !matcher.allows(&dir) {
-            filtered_out_paths.push(dir);
-        }
+    // Remove every filtered-out file and every directory that is neither an
+    // explicit allowed directory nor a parent of an allowed file.
+    let mut removal: BTreeSet<PathBuf> = BTreeSet::new();
+    for rel in &filtered_files {
+        removal.insert(rel.clone());
+        add_missing_ancestors(&mut removal, rel.parent(), &allowed_dirs);
     }
+    for dir in &filtered_dirs {
+        add_missing_ancestors(&mut removal, Some(dir), &allowed_dirs);
+    }
+    let filtered_out_paths: Vec<PathBuf> = removal.into_iter().collect();
     let mut manifest = diff::diff_archive(
         &zip_entries,
         game_dir,
@@ -538,6 +553,35 @@ fn remove_existing_target(game_dir: &Path) -> std::io::Result<()> {
     }
 }
 
+fn add_dir_and_ancestors(dirs: &mut BTreeSet<PathBuf>, dir: &Path) {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        dirs.insert(ancestor.to_path_buf());
+    }
+}
+
+fn add_missing_ancestors(
+    removal: &mut BTreeSet<PathBuf>,
+    dir: Option<&Path>,
+    allowed: &BTreeSet<PathBuf>,
+) {
+    let Some(mut current) = dir else {
+        return;
+    };
+    while !current.as_os_str().is_empty() {
+        if allowed.contains(current) {
+            break;
+        }
+        removal.insert(current.to_path_buf());
+        current = match current.parent() {
+            Some(parent) => parent,
+            None => break,
+        };
+    }
+}
+
 fn move_kept_files(
     src_root: &Path,
     dst_root: &Path,
@@ -589,10 +633,26 @@ fn copy_kept_files(
             if let Some(parent) = dst.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::copy(&src, &dst)?;
+            let meta = fs::symlink_metadata(&src)?;
+            if meta.file_type().is_symlink() {
+                copy_symlink(&src, &dst)?;
+            } else {
+                fs::copy(&src, &dst)?;
+            }
         }
     }
     Ok(())
+}
+
+fn copy_symlink(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(fs::read_link(src)?, dst)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::copy(src, dst).map(|_| ())
+    }
 }
 
 /// Full reinstall: in default atomic mode, extract the entire archive into a
@@ -715,34 +775,8 @@ pub fn reinstall_archive(
         });
     }
 
-    // Filtered-out archive entries were extracted into staging for the tool's
-    // convenience; remove them so the swap installs only matching entries.
-    let prefix = normalized_prefix(options.include_prefix.as_deref());
-    let content = match &prefix {
-        Some(rel) => staging.join(rel),
-        None => staging.clone(),
-    };
-    for rel in &plan.filtered_out_paths {
-        let path = content.join(rel);
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => {
-                fs::remove_file(&path)?;
-                crate::updater::prune_empty_dirs(&content, path.parent());
-            }
-            _ => {}
-        }
-    }
-    let mut filtered_dirs: Vec<&PathBuf> = plan
-        .filtered_out_paths
-        .iter()
-        .filter(|rel| content.join(rel).is_dir())
-        .collect();
-    filtered_dirs.sort_by_key(|rel| std::cmp::Reverse(rel.components().count()));
-    for rel in filtered_dirs {
-        let _ = fs::remove_dir(content.join(rel));
-    }
-
     // Locate the extracted content root.
+    let prefix = normalized_prefix(options.include_prefix.as_deref());
     let content = match &prefix {
         Some(rel) => {
             let root = staging.join(rel);
@@ -755,6 +789,33 @@ pub fn reinstall_archive(
         }
         None => staging.clone(),
     };
+
+    // Filtered-out archive entries were extracted into staging for the tool's
+    // convenience; remove them (and now-unused directories) so the swap
+    // installs only matching entries while preserving allowed directories.
+    for rel in &plan.filtered_out_paths {
+        let path = content.join(rel);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => {
+                fs::remove_file(&path)?;
+            }
+            _ => {}
+        }
+    }
+    let mut filtered_dirs: Vec<&PathBuf> = plan
+        .filtered_out_paths
+        .iter()
+        .filter(|rel| {
+            matches!(
+                fs::symlink_metadata(content.join(rel)),
+                Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink()
+            )
+        })
+        .collect();
+    filtered_dirs.sort_by_key(|rel| std::cmp::Reverse(rel.components().count()));
+    for rel in filtered_dirs {
+        let _ = fs::remove_dir(content.join(rel));
+    }
 
     // --- Preserve kept files & swap: delete old install, move new tree ---
     if let Some(ref mut kept_guard) = kept_staging_guard {
@@ -778,7 +839,7 @@ pub fn reinstall_archive(
     }
     guard.active = false;
 
-    for path in &plan.plan.kept_files {
+    for path in &preserve_files {
         progress.emit(&UpdateEvent::FileKept { path: path.clone() });
     }
 
@@ -805,7 +866,7 @@ pub fn reinstall_archive(
     Ok(ReinstallReport {
         extracted_entries: plan.total_entries,
         extracted_bytes: plan.total_uncompressed,
-        files_kept: plan.plan.kept_files.clone(),
+        files_kept: preserve_files,
         plan,
     })
 }

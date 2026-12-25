@@ -527,3 +527,116 @@ fn reinstall_installs_only_filtered_entries_and_preserves_excluded_local_files()
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reinstall_filter_keeps_allowed_empty_dirs_and_reports_preserved_files() {
+    if !seven_zip_available() {
+        eprintln!("skipping: 7z not available");
+        return;
+    }
+    let dir = temp_dir("reinstall-dirs-and-report");
+    let archive = dir.join("game.zip");
+    build_zip_with_dirs(
+        &archive,
+        &[
+            ("App/a.txt", b"new-a"),
+            ("App/keep.bin", b"archive-keep"),
+            ("App/link.bin", b"archive-link"),
+            ("App/mixed/skip.bin", b"archive-skip"),
+        ],
+        &["App/empty/", "App/mixed/"],
+    );
+    let target = dir.join("installed");
+    write_file(&target, "a.txt", b"old-a");
+    write_file(&target, "keep.bin", b"LOCAL-KEEP");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("keep.bin", target.join("link.bin")).unwrap();
+
+    let opts = ReinstallOptions {
+        filters: filters(&[], &["**/*.bin"]),
+        ..Default::default()
+    };
+    let plan = reinstall::plan_reinstall(&archive, &target, &opts).unwrap();
+    assert!(plan.filtered_preserved.contains(&PathBuf::from("keep.bin")));
+    #[cfg(unix)]
+    assert!(plan.filtered_preserved.contains(&PathBuf::from("link.bin")));
+
+    let report = reinstall::reinstall_archive(&archive, &target, &opts, &Progress::silent()).unwrap();
+    assert_eq!(std::fs::read(target.join("a.txt")).unwrap(), b"new-a");
+    assert_eq!(
+        std::fs::read(target.join("keep.bin")).unwrap(),
+        b"LOCAL-KEEP"
+    );
+    assert!(
+        target.join("empty").is_dir(),
+        "allowed empty directory must survive filtered extraction cleanup"
+    );
+    assert!(
+        target.join("mixed").is_dir(),
+        "allowed directory emptied by removing a filtered file must remain"
+    );
+    assert_eq!(
+        std::fs::read_dir(target.join("mixed")).unwrap().count(),
+        0
+    );
+    assert!(report.files_kept.contains(&PathBuf::from("keep.bin")));
+    #[cfg(unix)]
+    {
+        let link = target.join("link.bin");
+        let meta = std::fs::symlink_metadata(&link).unwrap();
+        assert!(meta.file_type().is_symlink(), "filtered symlink must stay a symlink");
+        assert_eq!(std::fs::read_link(&link).unwrap(), PathBuf::from("keep.bin"));
+    }
+
+    let verify_opts = SelectiveOptions {
+        filters: opts.filters.clone(),
+        ..Default::default()
+    };
+    let verification = verify::verify_local_archive(
+        &archive,
+        &target,
+        &verify_opts,
+        &opts,
+        &Progress::silent(),
+    )
+    .unwrap();
+    assert!(verification.is_clean(), "{verification:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reinstall_low_space_with_filters_preserves_filtered_local_files() {
+    if !seven_zip_available() {
+        eprintln!("skipping: 7z not available");
+        return;
+    }
+    let dir = temp_dir("reinstall-low-space");
+    let archive = dir.join("game.zip");
+    build_zip(
+        &archive,
+        &[("App/a.txt", b"new-a"), ("App/keep.bin", b"archive-keep")],
+    );
+    let target = dir.join("installed");
+    write_file(&target, "a.txt", b"old-a");
+    write_file(&target, "keep.bin", b"LOCAL-KEEP");
+
+    let opts = ReinstallOptions {
+        filters: filters(&[], &["**/*.bin"]),
+        disk: gameup::disk::DiskBudgetOptions {
+            low_space_mode: true,
+            confirm_low_space_risk: true,
+            available_space_override: None,
+        },
+        ..Default::default()
+    };
+    let report = reinstall::reinstall_archive(&archive, &target, &opts, &Progress::silent()).unwrap();
+    assert_eq!(std::fs::read(target.join("a.txt")).unwrap(), b"new-a");
+    assert_eq!(
+        std::fs::read(target.join("keep.bin")).unwrap(),
+        b"LOCAL-KEEP"
+    );
+    assert!(report.files_kept.contains(&PathBuf::from("keep.bin")));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

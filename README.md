@@ -51,7 +51,8 @@ UI; the CLI subcommands below cover the same operations.
   `--include GLOB` / `--exclude GLOB` flags (or the TUI/GUI options fields and
   saved profiles) restrict which archive entries are installed or updated;
   patterns match installed relative paths after prefix stripping, `**` crosses
-  folders, and exclude wins over include. Plans show the effective filter and
+  folders, and exclude wins over include. Use `dir/**` to exclude a directory's
+  contents (`dir` matches only that path). Plans show the effective filter and
   warn that a partial install can break the program. Filtered-out entries count
   as expected files for deletion safety, so existing local copies are kept and
   never become orphan deletions; a clean reinstall preserves excluded local

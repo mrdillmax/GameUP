@@ -352,7 +352,12 @@ Updated: 2026-12-25
   plans display the warning. Tests cover included/excluded application, exclude
   precedence, deletion safety, manifest/verify behavior, reinstall filtering,
   CLI validation/share rejection, profile round-trip/validation, and TUI/GUI
-  plan/options exposure. README and checklists updated. T13 complete.
+  plan/options exposure. Review fixes: reinstall filter cleanup removes only
+  filtered files and directories not needed by allowed files or allowed empty
+  directories (no pruning of allowed dirs), filtered-preserved local files
+  (including symlinks) are reported as kept and preserved in low-space mode,
+  and SPEC/README document the share-code rejection and `dir/**` semantics.
+  README and checklists updated. T13 complete.
 
 ## In progress
 

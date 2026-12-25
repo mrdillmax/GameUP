@@ -278,7 +278,9 @@ history.
 
 - Off by default. Optional glob include/exclude patterns restrict which archive
   entries are installed/updated; warns that partial installs can break the
-  program and shows the effective filter in the plan.
+  program and shows the effective filter in the plan. Filters apply to
+  archive/torrent sources; share-code folder shares have no archive entries and
+  reject active filters.
 
 Ready when tests verify included/excluded entries are applied/skipped, deletion
 respects filtered expected files safely, warnings appear, and default no-filter
