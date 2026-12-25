@@ -339,6 +339,18 @@ Updated: 2026-12-25
   path reporting, CLI profile launch, and TUI/GUI state/view flow to the
   plan/update/verify commands. README and checklists updated. T11 complete.
 
+- [x] T14 (C18) — multi-volume archives: split ZIP/7z/RAR volume names
+  (`.zip.001`, `.7z.001`, `.rar.001`, `.partN.rar`) are recognized by
+  `reinstall::format_from_name`/`detect_format`; volume gaps fail with an
+  explicit `MissingVolume(path)` before invoking `7z`, a missing final volume
+  (including split ZIP, where 7z exits nonzero with a partial listing and no
+  error text) is mapped to `IncompleteVolumes`, and archive size sums all
+  volumes. Split ZIP sources route to the reinstall path instead of selective
+  ZIP parsing in CLI/TUI/GUI/verify flows. Integration tests cover split 7z,
+  split ZIP via CLI plan/update and final/middle missing volumes, plus a
+  multi-part RAR fixture/test (skipping only when `7z`/`rar` is absent).
+  README/AGENTS updated. All tests green, clippy clean.
+
 - [x] T13 (C17) — optional include/exclude filters: `src/filter.rs` defines
   opt-in `FilterOptions` (off by default), glob validation/matching (`*`/`?`
   within a segment, `**` across segments, character classes), plan description,
@@ -361,13 +373,12 @@ Updated: 2026-12-25
 
 ## In progress
 
-- None; T13 (filters, C17) is complete. T12 (rollback history, C16) and
-  earlier optional tasks are complete.
+- None; T14 (multi-volume archives, C18) is complete.
 
 ## Next
 
-1. Next optional tasks: T14 (multi-volume), T15 (`doctor`), T16 (SHA-256), then
-   T17 release hardening, per `PLAN.md` dependencies.
+1. Next optional tasks: T15 (`doctor`), T16 (SHA-256), then T17 release
+   hardening, per `PLAN.md` dependencies.
 
 ## Blocked / Open questions
 

@@ -20,6 +20,10 @@ UI; the CLI subcommands below cover the same operations.
   listed with the external `7z` executable, changes are shown, the archive is
   extracted to a sibling staging folder, and only then is the old target folder
   replaced. On extraction failure the old install is untouched.
+- **Multi-volume archives** (split `.7z.001`, `.zip.001`, and multi-part RAR
+  volumes) are listed and extracted through the same reinstall path: pass the
+  first volume (for example `game.7z.001`), keep all volumes in one folder, and
+  GameUP reports a missing volume explicitly before changing the target.
 - RAR support delegates extraction to the system `7z` process (7-Zip); GameUP
   does not link or bundle UnRAR code, so there are no UnRAR licensing issues.
 - **Folder sharing between people** builds one multi-file torrent directly from
@@ -147,7 +151,8 @@ two-machine ZeroTier walkthrough with firewall and address instructions.
 - `g++` (C++17) and `pkg-config` with `libtorrent-rasterbar`
 - Boost headers, found via `BOOST_ROOT`, `/usr/include`, `/usr/local/include`,
   or `~/.local/boost/include`
-- `7z` for 7z/RAR listing and extraction (`GAMEUP_7Z` overrides the executable)
+- `7z` for 7z/RAR listing and extraction (`GAMEUP_7Z` overrides the executable);
+  split archives are extracted by `7z` and need all of their volumes present
 
 Run `cargo test` for unit and integration tests. Integration tests use local
 loopback seeding and require no external network; the 7z/RAR reinstall tests

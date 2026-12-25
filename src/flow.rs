@@ -542,7 +542,9 @@ pub fn plan_work(
     match req.source_mode {
         SourceMode::Archive => {
             let format = reinstall::detect_format(&source)?;
-            if format == ArchiveFormat::Zip && !req.force_reinstall {
+            if !req.force_reinstall
+                && reinstall::can_selectively_update_archive(&format, &source)
+            {
                 let result =
                     updater::plan_from_local_archive(&source, &req.target, &selective, progress)?;
                 Ok(PlanOutcome::Selective { plan: result.plan })
@@ -610,7 +612,9 @@ pub fn run_work(
     match req.source_mode {
         SourceMode::Archive => {
             let format = reinstall::detect_format(&source)?;
-            if format == ArchiveFormat::Zip && !req.force_reinstall {
+            if !req.force_reinstall
+                && reinstall::can_selectively_update_archive(&format, &source)
+            {
                 let report = updater::selective_update_from_archive(
                     &source,
                     &req.target,

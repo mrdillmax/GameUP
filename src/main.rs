@@ -1035,8 +1035,11 @@ fn cmd_plan(target: TargetArgs) -> Result<()> {
     }
     let progress = make_progress(true);
     if let Some(archive) = &target.archive {
-        match reinstall::detect_format(archive)? {
-            ArchiveFormat::Zip if !target.force_reinstall => {
+        let format = reinstall::detect_format(archive)?;
+        match format {
+            ArchiveFormat::Zip
+                if !target.force_reinstall && reinstall::can_selectively_update_archive(&format, archive) =>
+            {
                 updater::plan_from_local_archive(
                     archive,
                     &target.target_dir,
@@ -1150,8 +1153,11 @@ fn cmd_update(args: UpdateArgs) -> Result<()> {
     let progress = make_progress(true);
 
     if let Some(archive) = &target.archive {
-        match reinstall::detect_format(archive)? {
-            ArchiveFormat::Zip if !target.force_reinstall => {
+        let format = reinstall::detect_format(archive)?;
+        match format {
+            ArchiveFormat::Zip
+                if !target.force_reinstall && reinstall::can_selectively_update_archive(&format, archive) =>
+            {
                 updater::selective_update_from_archive(
                     archive,
                     &target.target_dir,
@@ -1232,8 +1238,11 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
     }
     let progress = make_progress(true);
     if let Some(archive) = &target.archive {
-        match reinstall::detect_format(archive)? {
-            ArchiveFormat::Zip if !force => {
+        let format = reinstall::detect_format(archive)?;
+        match format {
+            ArchiveFormat::Zip
+                if !force && reinstall::can_selectively_update_archive(&format, archive) =>
+            {
                 let mut options = selective_options(&target);
                 options.delete_orphans = true;
                 updater::selective_update_from_archive(

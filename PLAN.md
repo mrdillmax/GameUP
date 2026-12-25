@@ -202,7 +202,7 @@ Implementation proceeds task by task in dependency order; tests come first.
   filtered expected files safely; warning shown; default unchanged.
 - Independent of: T4, T5, T6, T7, T8, T9, T10, T11, T12, T14–T16.
 
-### T14 — Multi-volume archives (C18)
+### T14 — Multi-volume archives (C18) ✅
 
 - Dependencies: existing ZIP/7z/RAR reinstall paths; independent of other
   new tasks.

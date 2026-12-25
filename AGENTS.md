@@ -37,7 +37,8 @@ Current baseline CLI architecture:
 - [`src/updater.rs`](src/updater.rs): selective update pipeline, atomic file
   writes, and UI-agnostic progress events.
 - [`src/reinstall.rs`](src/reinstall.rs): staging-folder clean reinstall for
-  formats that cannot be selectively extracted.
+  formats that cannot be selectively extracted, including multi-volume archives
+  (missing-volume validation and clear errors).
 - [`src/share.rs`](src/share.rs): folder-to-torrent share build with
   exclusions, share-code encode/decode/fingerprint check, and receiver
   piece-hash planning/selective apply with C4/C5(deletion, manifest, disk
