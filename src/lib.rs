@@ -12,6 +12,7 @@
 //! * [`settings`] — persisted app/network settings.
 //! * [`share`] — P2P folder-share primitives: multi-file torrent creation
 //!   with exclusions, copyable share code, and receiver metadata fetch.
+//! * [`hash`] — SHA-256 fingerprints and expected-hash verification (SPEC C20).
 //! * [`verify`] — integrity verification and repair (SPEC C12).
 //! * [`history`] — optional opt-in rollback history (SPEC C16).
 //! * [`profile`] — saved named target/source/options profiles (SPEC C15).
@@ -30,6 +31,7 @@ pub mod filter;
 pub mod flow;
 pub mod format;
 pub mod gui;
+pub mod hash;
 pub mod history;
 pub mod lifecycle;
 pub mod lt;

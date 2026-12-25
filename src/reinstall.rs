@@ -306,6 +306,16 @@ pub fn validate_volumes(path: &Path) -> Result<(), ReinstallError> {
     Ok(())
 }
 
+/// Files that make up an archive in hash/extraction order: all volumes for a
+/// split archive, or the single archive itself.
+pub fn archive_hash_files(path: &Path) -> Vec<PathBuf> {
+    if let Some(info) = volume_info(path) {
+        let max = max_volume_index(&info);
+        return (1..=max).map(|index| info.path(index)).collect();
+    }
+    vec![path.to_path_buf()]
+}
+
 fn archive_total_size(path: &Path) -> Result<u64, ReinstallError> {
     if let Some(info) = volume_info(path) {
         let max = max_volume_index(&info);
