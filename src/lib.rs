@@ -25,6 +25,7 @@
 
 pub mod diff;
 pub mod disk;
+pub mod doctor;
 pub mod filter;
 pub mod flow;
 pub mod format;

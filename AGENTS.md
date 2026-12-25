@@ -51,6 +51,9 @@ Current baseline CLI architecture:
   (replaced/deleted files, manifest, or full previous target tree for
   reinstall), preview/cost reporting, atomic rollback with validation and
   permission preservation, and cleanup.
+- [`src/doctor.rs`](src/doctor.rs): environment diagnostics (`doctor` checks
+  7z/RAR support, permissions, free space, network port, archive readability)
+  and the opt-in plain-text operation log (`--log FILE`).
 - [`src/main.rs`](src/main.rs): `clap` CLI and output formatting.
 
 ## Invariants
@@ -93,8 +96,9 @@ headers (`BOOST_ROOT`, system, or `~/.local`), and optionally `7z`
   .githooks`; the hook runs `cargo clippy --all-targets -- -D warnings`
   and `cargo test`. Clippy is a hard gate: keep `--all-targets` warning-free.
 - Integration tests use temp directories and a local loopback seeder; they
-  require no external network. The 7z reinstall and verify tests skip green when `7z` is
-  absent.
+  require no external network. Tests that exercise or depend on the system
+  `7z`/`rar` tools skip green when the tool is absent (documented intentional
+  skips).
 - Keep tests genuine: investigate failures rather than weakening or faking
   checks. Test ZIP parsing, diffing, pieces, and updater behavior without live
   peers.

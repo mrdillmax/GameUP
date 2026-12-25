@@ -212,7 +212,7 @@ Implementation proceeds task by task in dependency order; tests come first.
   missing-volume errors explicit.
 - Independent of: T1–T13, T15, T16.
 
-### T15 — Diagnostics and logs (`doctor`) (C19)
+### T15 — Diagnostics and logs (`doctor`) (C19) ✅
 
 - Dependencies: P0.1; independent of other new tasks.
 - Scope: environment checks (7z/rar, permissions, free space, network/port,

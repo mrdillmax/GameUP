@@ -61,6 +61,13 @@ UI; the CLI subcommands below cover the same operations.
   as expected files for deletion safety, so existing local copies are kept and
   never become orphan deletions; a clean reinstall preserves excluded local
   files across the staging swap. Filters are rejected for share-code sources.
+- **Diagnostics and opt-in logs** (`doctor`): checks 7z availability, RAR
+  support, config/cache/target permissions, free disk space, the TCP listen
+  port, and optional archive readability, printing PASS/FAIL per check with
+  actionable messages (nonzero exit if any check fails). Pass `--log FILE`
+  before any command to append a plain-text operation log with phases, counts,
+  and file paths; no log is created by default and raw source URIs or share
+  codes are never written.
 - **Rollback history** is opt-in (`--history` on CLI plan/update/install/verify,
   the TUI/GUI options screens, or saved profiles): before modifying the target,
   GameUP backs up replaced/deleted files, the manifest when enabled, or the
@@ -134,6 +141,10 @@ gameup profile remove app
 # Share an archive over BitTorrent
 gameup create-torrent game.zip
 gameup seed game.zip --port 6881
+
+# Environment diagnostics and opt-in readable operation log
+gameup doctor --target-dir "/path/to/App" --archive app.zip
+gameup --log gameup.log update --archive app.zip --target-dir "/path/to/App" --confirm-delete
 ```
 
 `plan` prints archive size and piece count, changed compressed vs uncompressed

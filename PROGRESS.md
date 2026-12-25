@@ -351,6 +351,17 @@ Updated: 2026-12-25
   multi-part RAR fixture/test (skipping only when `7z`/`rar` is absent).
   README/AGENTS updated. All tests green, clippy clean.
 
+- [x] T15 (C19) — diagnostics and opt-in logs: `src/doctor.rs` runs pass/fail
+  checks for 7z availability, RAR support, config/cache/target permissions,
+  free disk space, TCP listen port, and optional archive readability with
+  actionable messages; CLI `doctor [--target-dir] [--archive] [--port]
+  [--seven-zip]` exits nonzero on failures. A global `--log FILE` flag appends
+  a readable plain-text operation log (`PHASE`/plan/deletion/file/complete
+  lines, no raw share codes or magnet URIs) and is off by default; tests cover
+  passing/failing doctor checks, corrupt archive rejection, no default logs,
+  and opt-in CLI log phases. README/AGENTS updated. All tests green, clippy
+  clean.
+
 - [x] T13 (C17) — optional include/exclude filters: `src/filter.rs` defines
   opt-in `FilterOptions` (off by default), glob validation/matching (`*`/`?`
   within a segment, `**` across segments, character classes), plan description,
@@ -373,12 +384,12 @@ Updated: 2026-12-25
 
 ## In progress
 
-- None; T14 (multi-volume archives, C18) is complete.
+- None; T15 (`doctor`/logs, C19) is complete.
 
 ## Next
 
-1. Next optional tasks: T15 (`doctor`), T16 (SHA-256), then T17 release
-   hardening, per `PLAN.md` dependencies.
+1. Next optional task: T16 (SHA-256 verification), then T17 release hardening,
+   per `PLAN.md` dependencies.
 
 ## Blocked / Open questions
 
