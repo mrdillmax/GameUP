@@ -7,13 +7,13 @@ use gameup::flow::{self, ShareRequest, ShareSessionEvent};
 use gameup::format::{human, human_signed};
 use gameup::history::{self, HistoryInfo};
 use gameup::lifecycle::{DeferredCleanup, TemporaryGuard, deferred_cleanup_registry_path};
+use gameup::lt::NetworkLimits;
 use gameup::profile::{Profile, ProfileOptions, ProfileStore, SourceDescriptor};
 use gameup::reinstall::{self, ArchiveFormat, ReinstallOptions};
 use gameup::settings::AppSettings;
 use gameup::share::{
     self, ShareCode, ShareEvent, ShareInfo, ShareOptions, ShareProgress, ShareUpdateReport,
 };
-use gameup::lt::NetworkLimits;
 use gameup::torrent::{self, Seeder, TorrentConfig, TorrentReader, TorrentSourceSpec};
 use gameup::updater::{self, PlanSummary, Progress, SelectiveOptions, UpdateEvent, UpdateReport};
 use gameup::verify::{self, VerificationReport};
@@ -62,6 +62,19 @@ enum Command {
     /// Save, list, remove, and launch named profiles (remembered target,
     /// source, prefix, and options)
     Profile(ProfileArgs),
+    /// Diagnose the local environment for 7-Zip, permissions, disk, and network
+    Doctor(DoctorArgs),
+}
+
+#[derive(Args)]
+struct DoctorArgs {
+    /// Write an opt-in readable diagnostic log to this path
+    #[arg(long = "log", value_name = "FILE")]
+    log: Option<PathBuf>,
+
+    /// Check that a local archive is readable
+    #[arg(long = "archive", value_name = "PATH")]
+    archive: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -456,6 +469,22 @@ fn main() -> Result<()> {
         Some(Command::History(args)) => cmd_history(args)?,
         Some(Command::Rollback(args)) => cmd_rollback(args)?,
         Some(Command::Profile(args)) => cmd_profile(args)?,
+        Some(Command::Doctor(args)) => cmd_doctor(args)?,
+    }
+    Ok(())
+}
+
+fn cmd_doctor(args: DoctorArgs) -> Result<()> {
+    let settings = load_settings();
+    let report =
+        gameup::doctor::run_doctor_with_options(args.archive.as_deref(), settings.listen_port);
+    let text = report.format_text();
+    print!("{text}");
+    if let Some(path) = args.log {
+        let log = format!("Phase: doctor-start\n{text}Phase: checks-complete\n");
+        std::fs::write(&path, log)
+            .with_context(|| format!("failed to write doctor log {}", path.display()))?;
+        println!("Log: {}", path.display());
     }
     Ok(())
 }
@@ -494,7 +523,9 @@ fn profile_save(args: ProfileSaveArgs) -> Result<()> {
     } else if let Some(code) = args.share_code {
         SourceDescriptor::ShareCode(code)
     } else {
-        bail!("a source is required: --archive <PATH>, --torrent <FILE|MAGNET>, or --share-code <CODE>");
+        bail!(
+            "a source is required: --archive <PATH>, --torrent <FILE|MAGNET>, or --share-code <CODE>"
+        );
     };
     let settings = load_settings();
     let net = resolve_network(&args.network, &settings);
@@ -632,12 +663,10 @@ fn profile_run(name: &str, run: ProfileRun) -> Result<()> {
     let path = ProfileStore::default_path();
     let store = ProfileStore::load_optional(&path)
         .with_context(|| format!("cannot read profiles '{}'", path.display()))?;
-    let profile = store.get(name).cloned().ok_or_else(|| {
-        anyhow::anyhow!(
-            "profile '{name}' not found in '{}'",
-            path.display()
-        )
-    })?;
+    let profile = store
+        .get(name)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("profile '{name}' not found in '{}'", path.display()))?;
     profile.check_paths()?;
     let target = profile_to_target(&profile);
     match run {
@@ -823,7 +852,11 @@ fn cmd_history(args: HistoryArgs) -> Result<()> {
             println!(
                 "Cleared {} rollback history entr{} ({} bytes freed).",
                 report.removed_entries,
-                if report.removed_entries == 1 { "y" } else { "ies" },
+                if report.removed_entries == 1 {
+                    "y"
+                } else {
+                    "ies"
+                },
                 report.bytes_freed
             );
         }
@@ -927,7 +960,9 @@ fn load_settings() -> AppSettings {
 
 fn resolve_network(network: &NetworkArgs, settings: &AppSettings) -> ResolvedNetwork {
     ResolvedNetwork {
-        download_limit_kib: network.download_limit.unwrap_or(settings.download_limit_kib),
+        download_limit_kib: network
+            .download_limit
+            .unwrap_or(settings.download_limit_kib),
         upload_limit_kib: network.upload_limit.unwrap_or(settings.upload_limit_kib),
         max_connections: network.max_connections.unwrap_or(settings.max_connections),
         listen_port: network.listen_port.unwrap_or(settings.listen_port),
@@ -970,8 +1005,7 @@ fn torrent_config(
         upload_limit: limits.upload_limit,
         max_connections: limits.max_connections,
         timeout: Duration::from_secs(target.timeout.max(1)),
-        resume_root: (resume.resume || resume.discard_resume)
-            .then(gameup::resume::default_root),
+        resume_root: (resume.resume || resume.discard_resume).then(gameup::resume::default_root),
         discard_resume: resume.discard_resume,
         cancel: None,
     })

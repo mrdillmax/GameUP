@@ -103,6 +103,10 @@ gameup update --archive app.zip --target-dir "/path/to/App" \
 gameup install --archive app.zip --target-dir "/path/to/App"
 gameup install --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/to/App"
 
+# Diagnose the environment (7-Zip/RAR, permissions, disk, network/port, optional archive)
+gameup doctor
+gameup doctor --archive app.zip --log /path/to/gameup-doctor.log
+
 # Verify an installed directory and repair only affected files
 gameup verify --archive app.zip --target-dir "/path/to/App"
 gameup verify --repair --archive app.zip --target-dir "/path/to/App"

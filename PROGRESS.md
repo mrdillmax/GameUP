@@ -1,6 +1,6 @@
 # GameUP PROGRESS
 
-Updated: 2026-12-25
+Updated: 2026-12-26
 
 ## Done
 
@@ -361,15 +361,22 @@ Updated: 2026-12-25
   splitting is not supported here. Tests include a real 32 KiB split 7z fixture,
   missing-volume unit coverage, and split-ZIP format rejection. T14 complete.
 
+- [x] T15 (C19) — `doctor` diagnostics report pass/warn/fail for 7-Zip/RAR,
+  current-directory permissions, filesystem free/total space, and network listen
+  port; `--archive PATH` adds explicit archive readability; `--log FILE` writes an
+  opt-in readable log, while default runs create no log. CLI and library unit
+  tests cover default output, opt-in logging, missing archives, formatting, and
+  failure reporting.
+
 ## In progress
 
-- None; T14 (multi-volume archives, C18) is complete. T12 (rollback history,
-  C16), T13 (filters, C17), and earlier optional tasks are complete.
+- T15 (diagnostics and logs, C19) is complete; T16 (SHA-256 fingerprint verification,
+  C20) and T17 (release hardening) remain.
 
 ## Next
 
-1. Next optional tasks: T15 (`doctor`), T16 (SHA-256), then T17 release
-   hardening, per `PLAN.md` dependencies.
+1. Next task: T16 (`SHA-256` archive/share fingerprint verification), then
+   T17 release hardening, per `PLAN.md` dependencies.
 
 ## Blocked / Open questions
 

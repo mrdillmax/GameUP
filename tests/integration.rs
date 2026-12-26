@@ -1006,6 +1006,93 @@ fn reinstall_requires_confirmation_and_preserves_kept_files() {
 }
 
 #[test]
+fn cli_doctor_reports_environment_checks_without_writing_log_by_default() {
+    let dir = temp_dir("cli-doctor-default");
+    let bin = env!("CARGO_BIN_EXE_gameup");
+    let out = Command::new(bin)
+        .args(["doctor"])
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .output()
+        .unwrap();
+
+    assert!(
+        out.status.success(),
+        "doctor should report the environment: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("7-Zip/RAR:"), "stdout: {stdout}");
+    assert!(stdout.contains("Permissions:"), "stdout: {stdout}");
+    assert!(stdout.contains("Disk space:"), "stdout: {stdout}");
+    assert!(stdout.contains("Network/port:"), "stdout: {stdout}");
+    assert!(!dir.join("cache").join("gameup").join("doctor.log").exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_doctor_opt_in_log_contains_checks() {
+    let dir = temp_dir("cli-doctor-log");
+    let bin = env!("CARGO_BIN_EXE_gameup");
+    let log = dir.join("doctor.log");
+    let out = Command::new(bin)
+        .args(["doctor", "--log"])
+        .arg(&log)
+        .output()
+        .unwrap();
+
+    assert!(out.status.success());
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("7-Zip/RAR:"));
+    assert!(text.contains("Permissions:"));
+    assert!(text.contains("Disk space:"));
+    assert!(text.contains("Network/port:"));
+    assert!(text.contains("Phase: doctor-start"));
+    assert!(text.contains("Phase: checks-complete"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_doctor_invalid_gameup_7z_override_is_reported() {
+    let dir = temp_dir("cli-doctor-invalid-7z");
+    let bin = env!("CARGO_BIN_EXE_gameup");
+    let missing = dir.join("missing-7z");
+    let out = Command::new(bin)
+        .args(["doctor"])
+        .env("GAMEUP_7Z", &missing)
+        .output()
+        .unwrap();
+
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("7-Zip/RAR:"));
+    assert!(stdout.contains("not found or unusable"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_doctor_missing_archive_is_reported() {
+    let dir = temp_dir("cli-doctor-archive");
+    let bin = env!("CARGO_BIN_EXE_gameup");
+    let missing = dir.join("missing.zip");
+    let out = Command::new(bin)
+        .args(["doctor", "--archive"])
+        .arg(&missing)
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "doctor should report, not crash");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Archive readability"));
+    assert!(stdout.contains("archive not found"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_plan_displays_auto_detected_prefix() {
     let dir = temp_dir("cli-auto-prefix");
     let zip_path = dir.join("app.zip");

@@ -24,6 +24,7 @@
 //! * [`gui`] — native desktop front-end state and glue (SPEC C7).
 
 pub mod diff;
+pub mod doctor;
 pub mod disk;
 pub mod filter;
 pub mod flow;
