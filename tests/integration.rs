@@ -818,6 +818,73 @@ fn seven_zip_archive_falls_back_to_clean_full_reinstall() {
 }
 
 #[test]
+fn seven_zip_numbered_volume_set_lists_and_reinstalls() {
+    if !seven_zip_available() {
+        eprintln!("skipping: 7z not available");
+        return;
+    }
+
+    let dir = temp_dir("reinstall-7z-volumes");
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    write_file(&src, "payload.bin", &pseudo_random(32_000, 44));
+
+    let volume_base = dir.join("game.7z");
+    let status = Command::new(seven_zip_tool())
+        .args(["a", "-t7z", "-bd", "-v1k"])
+        .arg(&volume_base)
+        .arg(src.join("payload.bin"))
+        .status()
+        .unwrap();
+    assert!(status.success(), "failed to create split 7z fixture");
+
+    let first = dir.join("game.7z.001");
+    assert!(first.is_file(), "missing first 7z volume");
+    assert!(dir.join("game.7z.002").exists(), "fixture was not split");
+
+    assert_eq!(
+        reinstall::detect_format(&first).unwrap(),
+        reinstall::ArchiveFormat::SevenZip
+    );
+
+    let target = dir.join("installed");
+    let options = ReinstallOptions {
+        deletion: gameup::diff::DeletionOptions {
+            confirm_delete: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let plan = reinstall::plan_reinstall(&first, &target, &options).unwrap();
+    assert!(plan.total_entries >= 1);
+
+    let (progress, _) = collect_events();
+    reinstall::reinstall_archive(&first, &target, &options, &progress).unwrap();
+    assert_eq!(
+        std::fs::read(target.join("payload.bin")).unwrap(),
+        std::fs::read(src.join("payload.bin")).unwrap()
+    );
+
+    let missing_dir = temp_dir("reinstall-7z-missing-volume");
+    std::fs::copy(&first, missing_dir.join("missing.7z.001")).unwrap();
+    let _ = std::fs::copy(dir.join("game.7z.003"), missing_dir.join("missing.7z.003"));
+
+    // A missing middle volume is detectable only with a later sibling present.
+    let missing_first = missing_dir.join("missing.7z.001");
+    let err = reinstall::plan_reinstall(&missing_first, &missing_dir.join("target"), &options)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("missing archive volume")
+            && err.to_string().contains("missing.7z.002"),
+        "unexpected error: {err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&missing_dir);
+}
+
+#[test]
 fn seven_zip_auto_prefix_applies_single_root_layout() {
     if !seven_zip_available() {
         eprintln!("skipping: 7z not available");

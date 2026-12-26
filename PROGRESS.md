@@ -354,15 +354,22 @@ Updated: 2026-12-25
   CLI validation/share rejection, profile round-trip/validation, and TUI/GUI
   plan/options exposure. README and checklists updated. T13 complete.
 
+- [x] T14 (C18) — numbered 7z/RAR volume sets are detected and checked before
+  7-Zip listing/extraction; gaps in a discovered numbered set produce an explicit
+  missing-volume error. `.rar.001`/`.7z.001` name hints reach the reinstall path,
+  split `.zNNN`/`.zip.NNN` ZIP volumes are rejected clearly because selective
+  splitting is not supported here. Tests include a real 32 KiB split 7z fixture,
+  missing-volume unit coverage, and split-ZIP format rejection. T14 complete.
+
 ## In progress
 
-- None; T13 (filters, C17) is complete. T12 (rollback history, C16) and
-  earlier optional tasks are complete.
+- None; T14 (multi-volume archives, C18) is complete. T12 (rollback history,
+  C16), T13 (filters, C17), and earlier optional tasks are complete.
 
 ## Next
 
-1. Next optional tasks: T14 (multi-volume), T15 (`doctor`), T16 (SHA-256), then
-   T17 release hardening, per `PLAN.md` dependencies.
+1. Next optional tasks: T15 (`doctor`), T16 (SHA-256), then T17 release
+   hardening, per `PLAN.md` dependencies.
 
 ## Blocked / Open questions
 

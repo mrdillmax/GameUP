@@ -22,6 +22,9 @@ UI; the CLI subcommands below cover the same operations.
   replaced. On extraction failure the old install is untouched.
 - RAR support delegates extraction to the system `7z` process (7-Zip); GameUP
   does not link or bundle UnRAR code, so there are no UnRAR licensing issues.
+  Numbered 7z/RAR volume sets are validated before listing or extraction, and
+  missing volumes produce an explicit error. Split ZIP volumes are not supported
+  by the clean-reinstall path; use a complete ZIP archive.
 - **Folder sharing between people** builds one multi-file torrent directly from
   the selected files (no temporary archive), prints a single copyable share
   code, and lets the receiver compare local piece hashes, download only

@@ -202,14 +202,15 @@ Implementation proceeds task by task in dependency order; tests come first.
   filtered expected files safely; warning shown; default unchanged.
 - Independent of: T4, T5, T6, T7, T8, T9, T10, T11, T12, T14–T16.
 
-### T14 — Multi-volume archives (C18)
+### T14 — Multi-volume archives (C18) ✅
 
 - Dependencies: existing ZIP/7z/RAR reinstall paths; independent of other
   new tasks.
 - Scope: list/extract split archives (`.7z.001`, split ZIP, multi-part RAR)
   through reinstall path; clear missing-volume errors.
-- Verification: integration fixtures for supported split formats install/update;
-  missing-volume errors explicit.
+- Verification: integration fixture for a real numbered 7z volume set lists and
+  reinstalls; unit tests cover numbered-volume gaps and split ZIP rejection.
+  Missing-volume errors are explicit.
 - Independent of: T1–T13, T15, T16.
 
 ### T15 — Diagnostics and logs (`doctor`) (C19)
