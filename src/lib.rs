@@ -1,4 +1,5 @@
-//! GameUP library: selective torrent-based updater for game archives.
+//! GameUP library: selective torrent-based updater for local directories and
+//! archives.
 //!
 //! * [`doctor`] — environment diagnostics and opt-in logs (SPEC C19).
 //! * [`fingerprint`] — SHA-256 fingerprint computation and verification (SPEC C20).

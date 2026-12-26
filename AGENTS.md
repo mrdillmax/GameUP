@@ -23,25 +23,35 @@ another front-end or shells out to CLI commands. TUI is the primary interface,
 then GUI, then plain CLI (target capabilities and interface priority are
 tracked in [`SPEC.md`](SPEC.md)).
 
-Current baseline CLI architecture:
+Current architecture:
 
 - [`src/ziparch.rs`](src/ziparch.rs): ZIP tail parser (Central Directory and
   ZIP64), byte-span mapping, and streaming verified extraction (`store`,
   `deflate`, `zstd`).
 - [`src/diff.rs`](src/diff.rs): local folder vs archive diff using uncompressed
-  size and CRC32, plus the optional orphan delete list.
+  size and CRC32, auto-prefix detection, plus the deletion/keep list.
+- [`src/disk.rs`](src/disk.rs): net permanent change and temporary peak disk
+  accounting, plus low-space mode budget checks (C5).
+- [`src/manifest.rs`](src/manifest.rs): optional `.gameup-manifest` tracking
+  for GameUP-installed files (C4).
 - [`src/pieces.rs`](src/pieces.rs): pure byte-ranges-to-piece-indices mapping.
 - [`src/torrent.rs`](src/torrent.rs), [`src/lt.rs`](src/lt.rs),
   [`native/lt_shim.cpp`](native/lt_shim.cpp): system `libtorrent-rasterbar`
-  bindings, lazy `TorrentReader` (`Read + Seek`), and local seeder.
+  bindings, lazy `TorrentReader` (`Read + Seek`), SHA-256 hashing, network
+  limits, and local seeder.
+- [`src/fingerprint.rs`](src/fingerprint.rs): SHA-256 normalization, file
+  hashing, and expected-hash verification (C20).
 - [`src/updater.rs`](src/updater.rs): selective update pipeline, atomic file
   writes, and UI-agnostic progress events.
-- [`src/reinstall.rs`](src/reinstall.rs): staging-folder clean reinstall for
-  formats that cannot be selectively extracted.
+- [`src/reinstall.rs`](src/reinstall.rs): staging-folder clean reinstall and
+  numbered multi-volume checks for formats that cannot be selectively extracted
+  (C2, C18).
 - [`src/share.rs`](src/share.rs): folder-to-torrent share build with
   exclusions, share-code encode/decode/fingerprint check, and receiver
   piece-hash planning/selective apply with C4/C5(deletion, manifest, disk
   budget) handling.
+- [`src/verify.rs`](src/verify.rs): integrity verification and selective/
+  fallback repair (C12).
 - [`src/resume.rs`](src/resume.rs): opt-in interrupted-torrent resume state
   keyed by v1 info-hash (sibling state file plus partial archive directory).
 - [`src/filter.rs`](src/filter.rs): opt-in include/exclude glob filters,
@@ -50,7 +60,20 @@ Current baseline CLI architecture:
   (replaced/deleted files, manifest, or full previous target tree for
   reinstall), preview/cost reporting, atomic rollback with validation and
   permission preservation, and cleanup.
-- [`src/main.rs`](src/main.rs): `clap` CLI and output formatting.
+- [`src/doctor.rs`](src/doctor.rs): environment diagnostics and opt-in logs
+  (C19).
+- [`src/profile.rs`](src/profile.rs): saved named target/source/options
+  profiles (C15).
+- [`src/settings.rs`](src/settings.rs), [`src/lifecycle.rs`](src/lifecycle.rs):
+  persisted app/network settings and deferred cleanup registry (C10, C14).
+- [`src/flow.rs`](src/flow.rs), [`src/progress.rs`](src/progress.rs),
+  [`src/worker.rs`](src/worker.rs): shared front-end-agnostic plan/run/verify
+  workers, progress state, and panic guard.
+- [`src/tui/`](src/tui/): `ratatui` + `crossterm` interactive terminal UI
+  (primary interface, C6).
+- [`src/gui/`](src/gui/), [`src/bin/gameup-gui.rs`](src/bin/gameup-gui.rs):
+  `egui`/`eframe` native desktop GUI (C7).
+- [`src/main.rs`](src/main.rs): `clap` CLI (and bare `gameup` TUI entry).
 
 ## Invariants
 
@@ -79,7 +102,7 @@ Current baseline CLI architecture:
   to a sibling staging directory, swap into place only after success).
   `ziparch::reject_solid_archive` remains for callers that must reject them.
 - Use `thiserror` in library modules and `anyhow` in the CLI binary.
-- Reject archive entries whose paths escape the game root.
+- Reject archive entries whose paths escape the target root.
 
 ## Build and tests
 

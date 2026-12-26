@@ -12,7 +12,9 @@ UI; the CLI subcommands below cover the same operations.
      Central Directory are parsed, fetching just the torrent pieces that hold
      them.
   2. The archive entries are diffed against the installed folder by size and
-     CRC32; orphan deletion is optional.
+     CRC32; files absent from the new archive trigger a deletion warning and
+     exact list where you can choose which files to keep (optional manifest
+     mode is available too).
   3. Only entries whose compressed spans overlap changed files are requested
      from the swarm, streamed to a temporary sibling file, CRC32-verified and
      atomically renamed into place.
@@ -70,6 +72,10 @@ UI; the CLI subcommands below cover the same operations.
   atomically, preserving file permissions and removing files added by the
   update. Without `--history` no history is created, and future update runs
   without it leave any existing saved history untouched for explicit cleanup.
+- **SHA-256 fingerprint verification**: `plan`, `update`, `install`, and
+  `verify` compute and display the archive SHA-256 fingerprint, and `--sha256
+  <HEX>` verifies the expected hash before planning, extracting, or modifying
+  the target (share codes carry and verify the info-dictionary SHA-256).
 
 ## Commands
 
@@ -84,6 +90,8 @@ controls and manual verification checklist are in
 # Show planned changes and disk space requirements (no modifications)
 gameup plan --archive app.zip --target-dir "/path/to/App"
 gameup plan --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/to/App"
+# Verify an expected archive SHA-256 before planning or modifying the target
+gameup plan --archive app.zip --sha256 <HEX> --target-dir "/path/to/App"
 
 # Apply a selective ZIP update or a clean 7z/RAR reinstall
 gameup update --archive app.zip --target-dir "/path/to/App" --confirm-delete

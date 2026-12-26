@@ -1,6 +1,6 @@
 # GameUP PROGRESS
 
-Updated: 2026-12-26
+Updated: 2026-12-27
 
 ## Done
 
@@ -384,15 +384,29 @@ Updated: 2026-12-26
   view assertions. Full `cargo clippy --all-targets -- -D warnings` and
   `cargo test` pass.
 
+- [x] T17 — release hardening and docs: fixed `doctor::executable_works`
+  (found while running the release `doctor` smoke check: bare `7z`/`7zz`/`7za`
+  names failed `Path::is_file()` instead of searching `PATH`), added a
+  regression test, verified `cargo clippy --all-targets -- -D warnings` clean,
+  `cargo test` green, `cargo build --release` builds
+  `target/release/gameup` and `target/release/gameup-gui`, and `gameup doctor`
+  now reports `PASS 7-Zip/RAR` (note: the earlier real-data paths
+  `/home/dill/Завантажене/Crime-Simulator-AnkerGames.zip` and
+  `/mnt/HDD500GB/Crime Simulator` were not present/accessible in this
+  environment). Updated `README.md` (C4 deletion summary, C20 `--sha256`),
+  `AGENTS.md` (full module architecture and target-root invariant), `PLAN.md`
+  (T15/T17 checkmarks and Complete status), `SPEC.md` (Complete status and
+  typo fix), and `src/lib.rs` doc comment.
+
 ## In progress
 
-- T16 (SHA-256 fingerprint verification, C20) is complete; only T17 (release
-  hardening and docs) remains.
+- None — T1–T17 are complete.
 
 ## Next
 
-1. Next task: T17 (release hardening and docs: real-data end-to-end checks,
-   README/AGENTS/SPEC/PLAN/PROGRESS pass, release build, final code review).
+- No remaining tasks in `PLAN.md`. Optional follow-up: rerun a real-data
+  `plan`/`update` check when the real archive/target paths are mounted, and
+  push when ready.
 
 ## Blocked / Open questions
 

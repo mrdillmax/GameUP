@@ -1,8 +1,8 @@
 # GameUP SPEC
 
-Status: Active — P0.1 requirements clarification complete. All open decisions
-are resolved; implementation tasks are tracked in [`PLAN.md`](PLAN.md) and
-current status in [`PROGRESS.md`](PROGRESS.md).
+Status: Complete — P0.1 requirements clarification and capabilities C1–C20
+are implemented; task history lives in [`PLAN.md`](PLAN.md) and current status
+in [`PROGRESS.md`](PROGRESS.md).
 
 ## Product
 
@@ -215,7 +215,7 @@ and the README/UI terminology states support for any folder/archive.
 - No optional feature (rollback, filters, resume cache, etc.) stores data on disk
   unless enabled, and disabling/cleaning it removes its data.
 
-Ready when tests prove default update removes torch work/temp data; deferred
+Ready when tests prove default update removes torrent work/temp data; deferred
 cleanup keeps only declared cleanup data, later cleanup deletes it and reports
 sizes; completion-prompt setting is optional; optional features create no
 artifacts when disabled.

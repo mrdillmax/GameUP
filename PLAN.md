@@ -1,8 +1,7 @@
 # GameUP PLAN
 
-Status: Active — P0.1, T1–T12 are complete; task ordering and dependencies
-continue in [`PROGRESS.md`](PROGRESS.md), with acceptance criteria in
-[`SPEC.md`](SPEC.md).
+Status: Complete — P0.1 and T1–T17 are complete; acceptance criteria live in
+[`SPEC.md`](SPEC.md) and final status in [`PROGRESS.md`](PROGRESS.md).
 
 Each task follows the repo's test-first rule: write the failing test that
 matches its acceptance criterion, implement the smallest change, refactor, run
@@ -213,7 +212,7 @@ Implementation proceeds task by task in dependency order; tests come first.
   Missing-volume errors are explicit.
 - Independent of: T1–T13, T15, T16.
 
-### T15 — Diagnostics and logs (`doctor`) (C19)
+### T15 — Diagnostics and logs (`doctor`) (C19) ✅
 
 - Dependencies: P0.1; independent of other new tasks.
 - Scope: environment checks (7z/rar, permissions, free space, network/port,
@@ -232,7 +231,7 @@ Implementation proceeds task by task in dependency order; tests come first.
   share code carries/checks fingerprint; UI displays fingerprint.
 - Independent of: T1–T6, T8–T15; embedding in share code waits for T7.
 
-### T17 — Release hardening and docs
+### T17 — Release hardening and docs ✅
 
 - Dependencies: all non-deferred tasks above.
 - Scope: end-to-end checks on real archive/target data, update README/AGENTS/

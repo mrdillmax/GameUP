@@ -44,11 +44,14 @@ impl DoctorReport {
 }
 
 fn executable_works(path: &Path) -> bool {
-    path.is_file()
-        && std::process::Command::new(path)
-            .arg("--help")
-            .output()
-            .is_ok()
+    let has_dir = path.parent().is_some_and(|p| !p.as_os_str().is_empty());
+    if has_dir && !path.is_file() {
+        return false;
+    }
+    std::process::Command::new(path)
+        .arg("--help")
+        .output()
+        .is_ok()
 }
 
 fn seven_zip_path() -> Option<PathBuf> {
@@ -308,5 +311,13 @@ mod tests {
             .expect("archive check");
         assert_eq!(archive.status, CheckStatus::Fail);
         assert!(archive.detail.contains("archive not found"));
+    }
+
+    #[test]
+    fn executable_works_finds_bare_command_on_path() {
+        assert!(executable_works(Path::new("sh")));
+        assert!(!executable_works(Path::new(
+            "gameup-definitely-missing-binary-xyz"
+        )));
     }
 }
