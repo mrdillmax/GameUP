@@ -32,6 +32,7 @@ fn request() -> RunRequest {
         listen_port: 0,
         include_filters: vec![],
         exclude_filters: vec![],
+        expected_sha256: None,
     }
 }
 

@@ -466,7 +466,12 @@ impl Model {
             .as_ref()
             .and_then(|view| view.outcome.plan())
             .is_some_and(|plan| plan.filters.is_active());
-        let plan_top = if filtered { 5u16 } else { 3u16 };
+        let has_sha256 = self
+            .plan
+            .as_ref()
+            .and_then(|view| view.outcome.sha256())
+            .is_some();
+        let plan_top = 3u16 + if filtered { 2 } else { 0 } + if has_sha256 { 1 } else { 0 };
         let plan_h = h.saturating_sub(2).saturating_sub(plan_top);
         let plan_half = plan_h / 2;
         let mx = w.saturating_sub(40) / 2;
@@ -1973,6 +1978,7 @@ impl Model {
                 .split_whitespace()
                 .map(str::to_string)
                 .collect(),
+            expected_sha256: None,
         }
     }
 

@@ -1,5 +1,7 @@
 //! GameUP library: selective torrent-based updater for game archives.
 //!
+//! * [`doctor`] — environment diagnostics and opt-in logs (SPEC C19).
+//! * [`fingerprint`] — SHA-256 fingerprint computation and verification (SPEC C20).
 //! * [`ziparch`] — ZIP tail/Central Directory parser, byte-range mapper,
 //!   streaming verified extraction.
 //! * [`diff`] — local folder vs archive diff (CRC32) and orphan delete list.
@@ -27,6 +29,7 @@ pub mod diff;
 pub mod doctor;
 pub mod disk;
 pub mod filter;
+pub mod fingerprint;
 pub mod flow;
 pub mod format;
 pub mod gui;

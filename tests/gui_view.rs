@@ -187,6 +187,7 @@ fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
         free_disk_bytes: Some(1_000_000),
         disk_total_bytes: Some(10_000_000),
         filters: Default::default(),
+        archive_sha256: None,
     }
 }
 
@@ -319,11 +320,14 @@ fn modal_escape_cancels_and_enter_confirms() {
 fn plan_screen_keep_selection_and_deletion_modal_work_by_mouse() {
     let mut state = update_state();
     state.request_plan();
-    state.apply_plan_result(Ok(PlanOutcome::Selective {
-        plan: plan_summary(1, 2),
-    }));
+    let mut plan = plan_summary(1, 2);
+    let sha = "b".repeat(64);
+    plan.archive_sha256 = Some(sha.clone());
+    state.apply_plan_result(Ok(PlanOutcome::Selective { plan }));
     let mut harness = Harness::new(state);
     assert_eq!(harness.state().screen(), GuiScreen::Plan);
+    harness.find_text("SHA-256 fingerprint");
+    harness.find_text(&sha);
 
     harness.click_label("old0.bin");
     assert!(

@@ -3,6 +3,7 @@ use clap::{Args, Parser, Subcommand};
 use gameup::diff::ChangeReason;
 use gameup::disk;
 use gameup::filter::{FilterOptions, PARTIAL_WARNING};
+use gameup::fingerprint;
 use gameup::flow::{self, ShareRequest, ShareSessionEvent};
 use gameup::format::{human, human_signed};
 use gameup::history::{self, HistoryInfo};
@@ -203,6 +204,11 @@ struct TargetArgs {
     /// include; opt-in partial install)
     #[arg(long = "exclude", value_name = "GLOB")]
     exclude_filters: Vec<String>,
+
+    /// Expected SHA-256 fingerprint of the local archive (or share code info
+    /// dictionary); fails loudly before changing the target on mismatch
+    #[arg(long = "sha256", value_name = "HEX")]
+    expected_sha256: Option<String>,
 
     #[command(flatten)]
     network: NetworkArgs,
@@ -650,6 +656,7 @@ fn profile_to_target(profile: &Profile) -> TargetArgs {
         confirm_low_space_risk: options.low_space,
         include_filters: options.include_filters.clone(),
         exclude_filters: options.exclude_filters.clone(),
+        expected_sha256: None,
         network: NetworkArgs {
             download_limit: Some(options.download_limit_kib),
             upload_limit: Some(options.upload_limit_kib),
@@ -1049,9 +1056,42 @@ fn reject_share_filters(target: &TargetArgs) -> Result<()> {
     Ok(())
 }
 
+fn verify_expected_sha256(target: &TargetArgs, print_digest: bool) -> Result<()> {
+    let expected = target
+        .expected_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(archive) = &target.archive {
+        let digest = if let Some(expected) = expected {
+            fingerprint::verify_file_sha256(archive, expected)?
+        } else if print_digest {
+            fingerprint::compute_file_sha256(archive)?
+        } else {
+            return Ok(());
+        };
+        if print_digest {
+            println!("SHA-256 fingerprint: {digest}");
+        }
+        return Ok(());
+    }
+    if let Some(code_text) = &target.share_code {
+        if let Some(expected) = expected {
+            let code = ShareCode::decode(code_text)?;
+            fingerprint::verify_sha256_match(expected, code.sha256())?;
+        }
+        return Ok(());
+    }
+    if expected.is_some() {
+        bail!("--sha256 verification applies to local archive files and share codes, not torrent sources");
+    }
+    Ok(())
+}
+
 fn cmd_plan(target: TargetArgs) -> Result<()> {
     require_source(&target)?;
     filter_options(&target).validate()?;
+    verify_expected_sha256(&target, true)?;
     if let Some(code_text) = &target.share_code {
         reject_share_filters(&target)?;
         let code = ShareCode::decode(code_text)?;
@@ -1177,6 +1217,7 @@ fn cmd_update(args: UpdateArgs) -> Result<()> {
     if dry_run {
         return cmd_plan(target);
     }
+    verify_expected_sha256(&target, false)?;
     if target.share_code.is_some() {
         receive_share_code(&target)?;
         return Ok(());
@@ -1237,6 +1278,7 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
     } = args;
     require_source(&target)?;
     filter_options(&target).validate()?;
+    verify_expected_sha256(&target, false)?;
     match std::fs::metadata(&target.target_dir) {
         Ok(meta) if meta.is_dir() => {
             let non_empty = std::fs::read_dir(&target.target_dir)
@@ -1335,6 +1377,7 @@ fn cmd_verify(args: VerifyArgs) -> Result<()> {
 
 fn verify_target(target: &TargetArgs) -> Result<VerificationReport> {
     filter_options(target).validate()?;
+    verify_expected_sha256(target, false)?;
     if let Some(code_text) = &target.share_code {
         reject_share_filters(target)?;
         let code = ShareCode::decode(code_text)?;
@@ -1840,6 +1883,9 @@ fn print_event(event: &UpdateEvent, orphans_checked: bool) {
 }
 
 fn print_plan(plan: &PlanSummary, orphans_checked: bool) {
+    if let Some(sha256) = &plan.archive_sha256 {
+        println!("SHA-256 fingerprint: {sha256}");
+    }
     if plan.filters.is_active() {
         println!("Filters: {}", plan.filters.describe());
         println!("Warning: {PARTIAL_WARNING}");

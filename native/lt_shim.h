@@ -83,6 +83,7 @@ int lt_torrent_piece_hashes_hex(const unsigned char *data, size_t len, char *out
                                 char *errbuf, size_t errlen);
 int lt_sha1_hex(const unsigned char *data, size_t len, char *buf, size_t buflen, char *errbuf,
                 size_t errlen);
+int lt_sha256_file_hex(const char *path, char *buf, size_t buflen, char *errbuf, size_t errlen);
 void lt_free(void *p);
 
 #ifdef __cplusplus

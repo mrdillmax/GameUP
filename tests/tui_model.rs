@@ -392,6 +392,7 @@ fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
         free_disk_bytes: Some(1_000_000),
         disk_total_bytes: Some(10_000_000),
         filters: Default::default(),
+        archive_sha256: None,
     }
 }
 

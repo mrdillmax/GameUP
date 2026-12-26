@@ -411,6 +411,12 @@ fn draw_plan(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u16
                 disk.push_str(&format!(" - {free} free of {total} on target"));
             }
             render_row(frame, Rect::new(2, 2, body_width, 1), &disk, PLAIN);
+            render_row(
+                frame,
+                Rect::new(2, 3, body_width, 1),
+                &format!("SHA-256 fingerprint: {}", share.meta.sha256),
+                PLAIN,
+            );
 
             let changes: Vec<String> = share
                 .changed
@@ -491,6 +497,14 @@ fn draw_plan(model: &Model, frame: &mut Frame<'_>, regions: &Regions, width: u16
             disk.push_str(&format!(" - {free} free of {total} on target"));
         }
         render_row(frame, Rect::new(2, disk_row, body_width, 1), &disk, PLAIN);
+        if let Some(sha256) = plan.archive_sha256.as_deref() {
+            render_row(
+                frame,
+                Rect::new(2, disk_row + 1, body_width, 1),
+                &format!("SHA-256 fingerprint: {sha256}"),
+                PLAIN,
+            );
+        }
     }
 
     let plan = match view.outcome.plan() {

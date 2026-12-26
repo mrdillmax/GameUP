@@ -563,6 +563,10 @@ fn plan_page(ui: &mut egui::Ui, app: &mut GuiApp) {
         return;
     };
     ui.heading("Plan");
+    if let Some(sha256) = view.outcome.sha256() {
+        ui.add_space(4.0);
+        copyable_field(ui, "SHA-256 fingerprint", sha256);
+    }
     ui.add_space(8.0);
 
     match &view.outcome {

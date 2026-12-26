@@ -368,15 +368,31 @@ Updated: 2026-12-26
   tests cover default output, opt-in logging, missing archives, formatting, and
   failure reporting.
 
+- [x] T16 (C20) — SHA-256 fingerprint computation and verification:
+  `native/lt_shim.cpp` adds streaming `lt_sha256_file_hex` over libtorrent's
+  `lt::hasher256` (zero new dependencies), wrapped by `src/lt.rs` and
+  `src/fingerprint.rs` (`normalize_sha256`, `compute_file_sha256`,
+  `verify_sha256_match`, `verify_file_sha256`). `flow::plan_work`,
+  `flow::run_work`, and `flow::verify_work` compute/display archive fingerprints
+  and verify `expected_sha256` before planning, extracting, or modifying the
+  target (also checking share-code fingerprints; rejecting `--sha256` on
+  torrent sources). CLI adds `--sha256 <HEX>` to `plan`/`update`/`install`/
+  `verify` and prints `SHA-256 fingerprint: <hex>` in `plan`; TUI and GUI plan
+  screens display the fingerprint for selective, reinstall, and share plans.
+  Tests: `src/fingerprint.rs` unit tests, `tests/fingerprint.rs` (known vectors,
+  flow match/mismatch before target change, CLI plan/mismatch), plus TUI/GUI
+  view assertions. Full `cargo clippy --all-targets -- -D warnings` and
+  `cargo test` pass.
+
 ## In progress
 
-- T15 (diagnostics and logs, C19) is complete; T16 (SHA-256 fingerprint verification,
-  C20) and T17 (release hardening) remain.
+- T16 (SHA-256 fingerprint verification, C20) is complete; only T17 (release
+  hardening and docs) remains.
 
 ## Next
 
-1. Next task: T16 (`SHA-256` archive/share fingerprint verification), then
-   T17 release hardening, per `PLAN.md` dependencies.
+1. Next task: T17 (release hardening and docs: real-data end-to-end checks,
+   README/AGENTS/SPEC/PLAN/PROGRESS pass, release build, final code review).
 
 ## Blocked / Open questions
 

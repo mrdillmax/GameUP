@@ -222,7 +222,7 @@ Implementation proceeds task by task in dependency order; tests come first.
   operation phases without secrets; default no large log.
 - Independent of: T1–T14, T16.
 
-### T16 — SHA-256 fingerprint and signature verification (C20)
+### T16 — SHA-256 fingerprint and signature verification (C20) ✅
 
 - Dependencies: core archive/torrent metadata; share code integration with T7
   only for embedding/checking fingerprint.

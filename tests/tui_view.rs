@@ -108,6 +108,7 @@ fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
         free_disk_bytes: Some(1_000_000),
         disk_total_bytes: Some(10_000_000),
         filters: Default::default(),
+        archive_sha256: None,
     }
 }
 
@@ -291,13 +292,19 @@ fn plan_screen_shows_summary_lists_marks_and_disk_impact() {
     model.set_size(80, 24);
     to_options(&mut model, "game.zip", "/tmp/target");
     model.handle_key(key(KeyCode::Enter));
-    model.apply_plan_result(Ok(PlanOutcome::Selective {
-        plan: plan_summary(2, 2),
-    }));
+    let mut plan = plan_summary(2, 2);
+    let sha = "a".repeat(64);
+    plan.archive_sha256 = Some(sha.clone());
+    model.apply_plan_result(Ok(PlanOutcome::Selective { plan }));
     let (lines, _) = render(&model, 80, 24);
     assert!(lines[1].contains("2 new"), "summary counts: {}", lines[1]);
     assert!(lines[1].contains("2 deleted"), "{}", lines[1]);
     assert!(lines[2].contains("Disk impact"), "disk row: {}", lines[2]);
+    assert!(
+        lines[3].contains("SHA-256 fingerprint:") && lines[3].contains(&sha[..16]),
+        "sha row: {}",
+        lines[3]
+    );
     let joined = lines.join("\n");
     assert!(joined.contains("file0.txt") && joined.contains("file1.txt"));
     assert!(joined.contains("old0.bin") && joined.contains("old1.bin"));

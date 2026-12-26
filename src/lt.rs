@@ -229,6 +229,13 @@ unsafe extern "C" {
         errbuf: *mut c_char,
         errlen: usize,
     ) -> c_int;
+    fn lt_sha256_file_hex(
+        path: *const c_char,
+        buf: *mut c_char,
+        buflen: usize,
+        errbuf: *mut c_char,
+        errlen: usize,
+    ) -> c_int;
     fn lt_free(p: *mut std::ffi::c_void);
 }
 
@@ -708,6 +715,14 @@ pub fn torrent_info_hash_hex(bytes: &[u8]) -> Result<String, LtError> {
 pub fn torrent_fingerprint_hex(bytes: &[u8]) -> Result<String, LtError> {
     torrent_hex(|buf, buflen, errbuf, errlen| unsafe {
         lt_torrent_fingerprint_hex(bytes.as_ptr(), bytes.len(), buf, buflen, errbuf, errlen)
+    })
+}
+
+/// SHA-256 of a file, as 64 lowercase hex chars.
+pub fn sha256_file_hex(path: &Path) -> Result<String, LtError> {
+    let c_path = path_cstring(path)?;
+    torrent_hex(|buf, buflen, errbuf, errlen| unsafe {
+        lt_sha256_file_hex(c_path.as_ptr(), buf, buflen, errbuf, errlen)
     })
 }
 

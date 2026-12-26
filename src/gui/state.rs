@@ -1143,6 +1143,7 @@ impl GuiState {
                 .split_whitespace()
                 .map(str::to_string)
                 .collect(),
+            expected_sha256: None,
         }
     }
 
