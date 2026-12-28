@@ -63,12 +63,12 @@ Core library modules (exported from [`src/lib.rs`](src/lib.rs)):
   hashing, network limits, local seeder, torrent creation, resume integration.
 - [`src/fingerprint.rs`](src/fingerprint.rs): SHA-256 normalization, file
   hashing, and expected-hash verification (C20).
-- [`src/updater.rs`](src/updater.rs): selective update pipeline, atomic file
+- [`src/updater/`](src/updater/mod.rs): selective update pipeline, atomic file
   writes, orphan deletion, UI-agnostic progress events.
 - [`src/reinstall.rs`](src/reinstall.rs): archive format detection,
   staging-folder clean reinstall for 7z/RAR/forced reinstall, numbered
   multi-volume checks, external 7-Zip invocation (C2, C18).
-- [`src/share.rs`](src/share.rs): folder-to-torrent share build with
+- [`src/share/`](src/share/mod.rs): folder-to-torrent share build with
   exclusions, share-code encode/decode/fingerprint check, receiver
   piece-hash planning/selective apply with C4/C5 deletion, manifest, disk
   budget handling.

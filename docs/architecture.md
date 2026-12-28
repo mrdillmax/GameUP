@@ -152,9 +152,18 @@ Every Rust source file under `src/` is listed below.
 | [`src/pieces.rs`](../src/pieces.rs) | Pure byte-range to torrent piece-index mapping. |
 | [`src/torrent.rs`](../src/torrent.rs) | `TorrentReader` lazy `Read + Seek` source, torrent metadata/source handling, seeding, torrent creation, transfer statistics, resume integration. |
 | [`src/lt.rs`](../src/lt.rs) | Safe Rust wrapper around the libtorrent C ABI shim, session events/status, network limits, hashing helpers, seeder, torrent creation. |
-| [`src/updater.rs`](../src/updater.rs) | Selective update planning/execution, atomic temp+rename writes, orphan deletion, in-place events, `PlanSummary`/`UpdateReport`. |
+| [`src/updater/mod.rs`](../src/updater/mod.rs) | Selective update public types, progress events, option/report structures, and re-exports. |
+| [`src/updater/plan.rs`](../src/updater/plan.rs) | Manifest-to-plan conversion, archive preparation, disk/history accounting, and safe orphan deletion. |
+| [`src/updater/update.rs`](../src/updater/update.rs) | Selective update execution for local readers and torrent sources, resume handling, and event emission. |
+| [`src/updater/atomic.rs`](../src/updater/atomic.rs) | Collision-safe sibling temporary files, atomic verified entry writes, and empty-directory cleanup. |
+| [`src/updater/auto.rs`](../src/updater/auto.rs) | Torrent update strategy selection: selective ZIP or full download plus reinstall. |
 | [`src/reinstall.rs`](../src/reinstall.rs) | Archive format detection, 7-Zip listing/extraction, multi-volume checks, staging/swap clean reinstall fallback. |
-| [`src/share.rs`](../src/share.rs) | Folder-to-torrent sharing, exclusions, share-code encode/decode, metadata validation, receiver staging/selective apply, share events/reports. |
+| [`src/share/mod.rs`](../src/share/mod.rs) | Share public types, errors, options, reports, and re-exports. |
+| [`src/share/code.rs`](../src/share/code.rs) | Share code encoding, decoding, and identity verification. |
+| [`src/share/sender.rs`](../src/share/sender.rs) | Folder share sender: torrent building, folder walk, listing, and peer resolution. |
+| [`src/share/metadata.rs`](../src/share/metadata.rs) | Share session metadata retrieval, validation, and fingerprint checks. |
+| [`src/share/planning.rs`](../src/share/planning.rs) | Receiver planning: local piece hashing, change detection, and disk budgeting. |
+| [`src/share/receiver.rs`](../src/share/receiver.rs) | Share receiver: verified piece access, atomic file writes, deletions, and reports. |
 | [`src/verify.rs`](../src/verify.rs) | Integrity verification reports and selective/fallback repair orchestration. |
 | [`src/resume.rs`](../src/resume.rs) | Opt-in resume state keyed by v1 info-hash and partial archive storage. |
 | [`src/filter.rs`](../src/filter.rs) | Opt-in include/exclude glob validation, matching, description, and partial-install warning. |
@@ -292,7 +301,7 @@ The optional target manifest lives at `<target>/.gameup-manifest`. See
 - **ZIP feature:** implement parsing/extraction in `ziparch.rs` and test it
   without live peers in `tests/integration.rs` or unit tests; keep entry path
   safety checks.
-- **Share code format change:** bump `SHARE_VERSION` in `src/share.rs`, keep
+- **Share code format change:** bump `SHARE_VERSION` in `src/share/mod.rs`, keep
   old codes rejected explicitly, and update share tests and docs.
 - **Front-end addition:** call the library core directly, reuse `flow`,
   `progress`, `worker`, and `picker`, and never shell out to another front-end.
