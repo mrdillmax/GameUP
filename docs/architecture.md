@@ -147,17 +147,28 @@ Every Rust source file under `src/` is listed below.
 | [`src/cli/profile.rs`](../src/cli/profile.rs) | `profile` save/list/remove/plan/update/verify command handlers. |
 | [`src/cli/doctor.rs`](../src/cli/doctor.rs) | `doctor` diagnostics command handler and optional log writing. |
 | [`src/bin/gameup-gui.rs`](../src/bin/gameup-gui.rs) | Desktop GUI binary entry point using `eframe`. |
-| [`src/ziparch.rs`](../src/ziparch.rs) | ZIP/ZIP64 tail and Central Directory parser, byte-span mapping, lazy local headers, streaming verified extraction (store/deflate/zstd), safe-path checks. |
+| [`src/ziparch/mod.rs`](../src/ziparch/mod.rs) | ZIP public types, errors, constants, eager archive opening, and tests. |
+| [`src/ziparch/parser.rs`](../src/ziparch/parser.rs) | ZIP/ZIP64 tail/EOCD and Central Directory parsing, byte-span mapping, and little-endian helpers. |
+| [`src/ziparch/extract.rs`](../src/ziparch/extract.rs) | Lazy local header resolution, streaming verified extraction (store/deflate/zstd), and solid-archive rejection. |
 | [`src/diff.rs`](../src/diff.rs) | Local folder vs archive diff (uncompressed size + CRC32), prefix auto-detection, deletion/keep list, safety checks, optional manifest construction. |
 | [`src/pieces.rs`](../src/pieces.rs) | Pure byte-range to torrent piece-index mapping. |
-| [`src/torrent.rs`](../src/torrent.rs) | `TorrentReader` lazy `Read + Seek` source, torrent metadata/source handling, seeding, torrent creation, transfer statistics, resume integration. |
-| [`src/lt.rs`](../src/lt.rs) | Safe Rust wrapper around the libtorrent C ABI shim, session events/status, network limits, hashing helpers, seeder, torrent creation. |
+| [`src/torrent/mod.rs`](../src/torrent/mod.rs) | Torrent public errors/config/source types, free-port/torrent-creation helpers, and re-exports. |
+| [`src/torrent/fetcher.rs`](../src/torrent/fetcher.rs) | Lazy per-piece selection, request priority management, waiting, bounded caching, and status reads. |
+| [`src/torrent/reader.rs`](../src/torrent/reader.rs) | `TorrentReader` lazy `Read + Seek` source, single-file metadata checks, resume setup, and transfer accounting. |
+| [`src/torrent/seeder.rs`](../src/torrent/seeder.rs) | Local torrent seeder sessions and limits. |
+| [`src/lt/mod.rs`](../src/lt/mod.rs) | Libtorrent C ABI declarations, public error/status/event/network types, FFI string helpers, and tests. |
+| [`src/lt/session.rs`](../src/lt/session.rs) | Safe `LtSession` wrapper for torrent/magnet addition, piece priorities/reads, status, events, and pause/resume. |
+| [`src/lt/tools.rs`](../src/lt/tools.rs) | Torrent creation, metadata info-hash/fingerprint/shape/piece hashing, and SHA-1/SHA-256 helpers. |
 | [`src/updater/mod.rs`](../src/updater/mod.rs) | Selective update public types, progress events, option/report structures, and re-exports. |
 | [`src/updater/plan.rs`](../src/updater/plan.rs) | Manifest-to-plan conversion, archive preparation, disk/history accounting, and safe orphan deletion. |
 | [`src/updater/update.rs`](../src/updater/update.rs) | Selective update execution for local readers and torrent sources, resume handling, and event emission. |
 | [`src/updater/atomic.rs`](../src/updater/atomic.rs) | Collision-safe sibling temporary files, atomic verified entry writes, and empty-directory cleanup. |
 | [`src/updater/auto.rs`](../src/updater/auto.rs) | Torrent update strategy selection: selective ZIP or full download plus reinstall. |
-| [`src/reinstall.rs`](../src/reinstall.rs) | Archive format detection, 7-Zip listing/extraction, multi-volume checks, staging/swap clean reinstall fallback. |
+| [`src/reinstall/mod.rs`](../src/reinstall/mod.rs) | Reinstall public format/error/options/report types and re-exports. |
+| [`src/reinstall/format.rs`](../src/reinstall/format.rs) | Archive format/magic/extension detection, numbered multi-volume checks, and external 7-Zip invocation helpers. |
+| [`src/reinstall/list.rs`](../src/reinstall/list.rs) | 7-Zip `-slt` listing and entry conversion/prefix normalization. |
+| [`src/reinstall/plan.rs`](../src/reinstall/plan.rs) | Reinstall listing/diff and disk/history planning. |
+| [`src/reinstall/apply.rs`](../src/reinstall/apply.rs) | Staging extraction, kept-file preservation, filtered entries, and atomic target swap. |
 | [`src/share/mod.rs`](../src/share/mod.rs) | Share public types, errors, options, reports, and re-exports. |
 | [`src/share/code.rs`](../src/share/code.rs) | Share code encoding, decoding, and identity verification. |
 | [`src/share/sender.rs`](../src/share/sender.rs) | Folder share sender: torrent building, folder walk, listing, and peer resolution. |
@@ -167,7 +178,11 @@ Every Rust source file under `src/` is listed below.
 | [`src/verify.rs`](../src/verify.rs) | Integrity verification reports and selective/fallback repair orchestration. |
 | [`src/resume.rs`](../src/resume.rs) | Opt-in resume state keyed by v1 info-hash and partial archive storage. |
 | [`src/filter.rs`](../src/filter.rs) | Opt-in include/exclude glob validation, matching, description, and partial-install warning. |
-| [`src/history.rs`](../src/history.rs) | Opt-in rollback history snapshots, listing, cleanup, atomic validated rollback, permission preservation. |
+| [`src/history/mod.rs`](../src/history/mod.rs) | History public state/report/options types, errors, and re-exports. |
+| [`src/history/store.rs`](../src/history/store.rs) | Target-keyed storage paths, state validation/read, atomic temp writes, and capture installation. |
+| [`src/history/capture.rs`](../src/history/capture.rs) | Selective/reinstall capture previews and snapshots. |
+| [`src/history/cleanup.rs`](../src/history/cleanup.rs) | Entry lookup, listing, size accounting, and cleanup. |
+| [`src/history/rollback.rs`](../src/history/rollback.rs) | Validated atomic rollback for selective updates and full reinstalls with permission preservation. |
 | [`src/disk.rs`](../src/disk.rs) | Disk space queries, net/atomic-peak/low-space accounting, budget and low-space risk checks, same-filesystem detection. |
 | [`src/manifest.rs`](../src/manifest.rs) | Optional `.gameup-manifest` load/save/remove and entry validation. |
 | [`src/fingerprint.rs`](../src/fingerprint.rs) | SHA-256 normalization, file hashing, and expected-hash verification. |

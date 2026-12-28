@@ -1,16 +1,11 @@
 # GameUP PLAN
 
 Completed: P0.1 and T1–T26 (capabilities C1–C26), the Windows Inno Setup
-installer release packaging slice, and refactor slices T27–T30. Requirements and acceptance criteria live in
+installer release packaging slice, and refactor slices T27–T31. Requirements and acceptance criteria live in
 [`SPEC.md`](SPEC.md); status lives in [`PROGRESS.md`](PROGRESS.md).
 
 ## Remaining tasks
 
-- T31: Refactor remaining large library modules (`src/reinstall.rs`,
-  `src/history.rs`, `src/ziparch.rs`, `src/torrent.rs` and `src/lt.rs` where
-  useful) into submodule directories, extract genuinely duplicated low-level
-  helpers with identical semantics, and keep all behavior and tests unchanged.
-  Update `docs/architecture.md`.
 - T32: Sync documentation and agent instructions after the refactor
   (`docs/architecture.md`, `docs/development.md`, `AGENTS.md`, `CONTRIBUTING.md`,
   `PROGRESS.md`), ensure `tests/docs.rs` and `tests/packaging.rs` remain green,

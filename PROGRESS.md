@@ -8,8 +8,10 @@ P0.1 and T1–T26 are complete (capabilities C1–C26). GameUP v0.1.1 was tagged
 and published on 2026-12-28, and the Windows Inno Setup installer packaging
 slice is committed. A behavior-preserving maintainability refactor (C27,
 T27–T32) is in progress: T27 (CLI split into `src/cli/` modules), T28 (TUI
-split into `model/`, `view/`, and `app/` submodules), T29 (GUI split), and T30
-(`src/share/` and `src/updater/` splits) are complete and green.
+split into `model/`, `view/`, and `app/` submodules), T29 (GUI split), T30
+(`src/share/` and `src/updater/` splits), and T31 (remaining core modules split
+into `ziparch/`, `torrent/`, `lt/`, `reinstall/`, and `history/`) are complete
+and green.
 
 Implemented areas:
 
@@ -122,10 +124,10 @@ Implemented areas:
 
 ## In progress
 
-- C27 maintainability refactor (T31–T32 remaining): T27 CLI, T28 TUI, T29 GUI,
-  and T30 `share`/`updater` splits complete; next split
-  reinstall/history/ziparch/torrent/lt, sync docs, then run the full gate,
-  review, and release-workflow dry run.
+- C27 maintainability refactor (T32 remaining): T27 CLI, T28 TUI, T29 GUI, T30
+  `share`/`updater`, and T31 `ziparch`/`torrent`/`lt`/`reinstall`/`history`
+  splits complete; next sync docs, run the full gate, review, and
+  release-workflow dry run.
 
 ## Next
 

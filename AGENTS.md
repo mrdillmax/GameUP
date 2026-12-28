@@ -49,14 +49,14 @@ tracked in [`SPEC.md`](SPEC.md)). Full module table and data flows live in
 
 Core library modules (exported from [`src/lib.rs`](src/lib.rs)):
 
-- [`src/ziparch.rs`](src/ziparch.rs): ZIP/ZIP64 tail parser (Central Directory),
+- [`src/ziparch/`](src/ziparch/mod.rs): ZIP/ZIP64 tail parser (Central Directory),
   byte-span mapping, lazy local headers, safe-path checks, streaming verified
   extraction (`store`, `deflate`, `zstd`).
 - [`src/diff.rs`](src/diff.rs): local folder vs archive diff using uncompressed
   size and CRC32, auto-prefix detection, deletion/keep list, manifest entry
   construction.
 - [`src/pieces.rs`](src/pieces.rs): pure byte-ranges-to-piece-indices mapping.
-- [`src/torrent.rs`](src/torrent.rs), [`src/lt.rs`](src/lt.rs),
+- [`src/torrent/`](src/torrent/mod.rs), [`src/lt/`](src/lt/mod.rs),
   [`native/lt_shim.cpp`](native/lt_shim.cpp), [`native/lt_shim.h`](native/lt_shim.h),
   [`build.rs`](build.rs): system `libtorrent-rasterbar` bindings (libtorrent
   2.0.5/2.0.10/2.1.x compatible), lazy `TorrentReader` (`Read + Seek`), SHA-256
@@ -65,7 +65,7 @@ Core library modules (exported from [`src/lib.rs`](src/lib.rs)):
   hashing, and expected-hash verification (C20).
 - [`src/updater/`](src/updater/mod.rs): selective update pipeline, atomic file
   writes, orphan deletion, UI-agnostic progress events.
-- [`src/reinstall.rs`](src/reinstall.rs): archive format detection,
+- [`src/reinstall/`](src/reinstall/mod.rs): archive format detection,
   staging-folder clean reinstall for 7z/RAR/forced reinstall, numbered
   multi-volume checks, external 7-Zip invocation (C2, C18).
 - [`src/share/`](src/share/mod.rs): folder-to-torrent share build with
@@ -78,7 +78,7 @@ Core library modules (exported from [`src/lib.rs`](src/lib.rs)):
   keyed by v1 info-hash (sibling state file plus partial archive directory).
 - [`src/filter.rs`](src/filter.rs): opt-in include/exclude glob filters,
   validation, matching, plan description, and partial-install warning.
-- [`src/history.rs`](src/history.rs): opt-in rollback history snapshots
+- [`src/history/`](src/history/mod.rs): opt-in rollback history snapshots
   (replaced/deleted files, manifest, or full previous target tree for
   reinstall), preview/cost reporting, atomic rollback with validation and
   permission preservation, and cleanup.
@@ -152,7 +152,7 @@ Supporting repository layout:
 - Change detection requires downloading a file only when it is missing locally,
   its uncompressed size differs, or its CRC32 differs.
 - Torrent pieces are fetched lazily by `TorrentReader` for bytes actually read.
-  Keep piece selection inside `src/torrent.rs`; keep networking out of ZIP
+  Keep piece selection inside `src/torrent/`; keep networking out of ZIP
   parsing, diffing, and extraction.
 - Atomic writes (default mode): stream to a sibling `.<name>.gameup.tmp`
   (collision-safe fallback `.<name>.<pid>.<id>.gameup.tmp` when that name is
