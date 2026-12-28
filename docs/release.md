@@ -110,7 +110,7 @@ The workflow is triggered by pushing a `v*` tag or manually via
    unexpected files, self-verifies checksums, uploads the
    `gameup-release-checksums` artifact, and on a `v*` tag publishes `dist/*` to
    the GitHub Release with generated release notes
-   (`softprops/action-gh-release` v2.6.2 pinned to a commit SHA,
+   (`softprops/action-gh-release` v3.1.1 pinned to a commit SHA,
    `fail_on_unmatched_files: true`). A manual run builds and checks everything
    and uploads artifacts without publishing a GitHub Release.
 

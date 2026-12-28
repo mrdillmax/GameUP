@@ -620,7 +620,7 @@ fn release_workflow_builds_arch_package_in_container() {
         "--version \"$VERSION\"",
         "gameup-${VERSION}-1-x86_64.pkg.tar.zst",
         "out/gameup-*.pkg.tar.zst",
-        "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
         "name: gameup-arch-x86_64",
         "if-no-files-found: error",
     ] {
