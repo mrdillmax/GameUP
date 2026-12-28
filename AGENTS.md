@@ -8,13 +8,17 @@ full reinstall through 7-Zip.
 
 ## Project docs
 
-- [`SPEC.md`](SPEC.md): target capabilities, limitations, and completion
-  criteria. Read before planning or changing behavior; update when requirements
+- [`SPEC.md`](SPEC.md): current capabilities (C1–C24), limitations, and key
+  policies. Read before planning or changing behavior; update when requirements
   change.
-- [`PLAN.md`](PLAN.md): ordered task list, dependencies, independent tasks, and
-  per-task verification. Read before starting work.
-- [`PROGRESS.md`](PROGRESS.md): what is done, current task, and next steps.
-  Update after every completed slice.
+- [`PLAN.md`](PLAN.md): remaining tasks (T21 releases, T22 README) with scope
+  and verification. Read before starting work.
+- [`PROGRESS.md`](PROGRESS.md): current status snapshot and next tasks. Update
+  after every completed slice.
+- [`README.md`](README.md) (English) and `README.uk.md` (Ukrainian): end-user
+  documentation; keep them in sync and free of developer/build setup.
+- `docs/tui-checklist.md`, `docs/gui-checklist.md`,
+  `docs/zerotier-walkthrough.md`: manual verification and walkthrough guides.
 
 ## Architecture
 
@@ -110,7 +114,9 @@ Current architecture:
 
 Build needs `g++` (C++17), `pkg-config` with `libtorrent-rasterbar`, Boost
 headers (`BOOST_ROOT`, system, or `~/.local`), and optionally `7z`
-(`GAMEUP_7Z` overrides the executable path).
+(`GAMEUP_7Z` overrides the executable path). Current build scripts assume a
+Linux toolchain; Windows release support is T21. T22 moves these developer
+build details to `CONTRIBUTING.md` (linked from the user-facing READMEs).
 
 - Run `cargo test` for unit and integration tests.
 - Pre-commit gate: enable per clone with `git config core.hooksPath
@@ -125,8 +131,9 @@ headers (`BOOST_ROOT`, system, or `~/.local`), and optionally `7z`
 
 ## Language
 
-Write code, comments, commits, plans, and docs in English. Reply to the user
-in Ukrainian when the user writes Ukrainian.
+Write code, comments, commits, plans, and docs in English, except
+`README.uk.md` which is Ukrainian. Reply to the user in Ukrainian when the user
+writes Ukrainian.
 
 ## Rules
 
