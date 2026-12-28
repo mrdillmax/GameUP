@@ -22,15 +22,6 @@ pub(super) fn dir_bytes(path: &Path) -> io::Result<u64> {
     Ok(total)
 }
 
-pub(super) fn remove_path(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
-    }
-}
-
 fn is_entry_name(name: &str) -> bool {
     name.len() == KEY_LEN && name.bytes().all(|byte| byte.is_ascii_hexdigit())
 }

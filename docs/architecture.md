@@ -23,12 +23,12 @@ Related documents: [development.md](development.md),
         +------------------------------+------------------------------+
         |                              |                              |
   Local archive source         Torrent source                 Folder share receiver
-  ziparch/diff/updater         torrent/lt (libtorrent FFI)    share (metadata + staging)
+  ziparch/diff/updater         torrent/lt (libtorrent FFI)    share/ (metadata + staging)
         |                              |                              |
         +------------------------------+------------------------------+
                                        |
             Selective ZIP pipeline  |  7z/RAR clean reinstall pipeline
-            (updater.rs, diff.rs)   |  (reinstall.rs via external 7z)
+            (updater/, diff.rs)     |  (reinstall/ via external 7z)
                                        |
                     Optional layers: filters, manifest, disk budget,
                     rollback history, resume, deferred cleanup
@@ -195,6 +195,7 @@ Every Rust source file under `src/` is listed below.
 | [`src/progress.rs`](../src/progress.rs) | UI-neutral working state from update events and result view summaries. |
 | [`src/worker.rs`](../src/worker.rs) | Panic guard for front-end worker threads. |
 | [`src/picker.rs`](../src/picker.rs) | Shared pure-Rust file/folder picker state, filtering, sorting, and navigation. |
+| [`src/fsutil.rs`](../src/fsutil.rs) | Private shared filesystem helper for removing files, symlinks, or real directories with missing-path tolerance. |
 | [`src/tui/mod.rs`](../src/tui/mod.rs) | TUI module exports. |
 | [`src/tui/app/mod.rs`](../src/tui/app/mod.rs) | Crossterm event loop, worker-result feeding, command execution, clipboard and quit handling. |
 | [`src/tui/app/terminal.rs`](../src/tui/app/terminal.rs) | Raw-mode/alternate-screen/mouse-capture setup and drop guard. |
@@ -312,10 +313,10 @@ The optional target manifest lives at `<target>/.gameup-manifest`. See
   `tests/gui_state.rs`/`tests/gui_view.rs`.
 - **New source type or pipeline stage:** extend `flow` request/outcome types so
   both front-ends share behavior; keep networking out of ZIP parsing, diffing,
-  and extraction; keep lazy piece selection inside `torrent`.
-- **ZIP feature:** implement parsing/extraction in `ziparch.rs` and test it
-  without live peers in `tests/integration.rs` or unit tests; keep entry path
-  safety checks.
+  and extraction; keep lazy piece selection inside `src/torrent/`.
+- **ZIP feature:** implement parsing in `src/ziparch/parser.rs` and
+  extraction in `src/ziparch/extract.rs`, and test it without live peers in
+  `tests/integration.rs` or unit tests; keep entry path safety checks.
 - **Share code format change:** bump `SHARE_VERSION` in `src/share/mod.rs`, keep
   old codes rejected explicitly, and update share tests and docs.
 - **Front-end addition:** call the library core directly, reuse `flow`,

@@ -229,24 +229,8 @@ pub fn write_state(root: &Path, key: &str, state: &ResumeState) -> Result<(), Re
 pub fn discard(root: &Path, key: &str) -> Result<(), ResumeError> {
     let dir = entry_dir(root, key)?;
     let state = state_path(root, key)?;
-    remove_path(&dir).map_err(ResumeError::Io)?;
-    remove_path(&state).map_err(ResumeError::Io)
-}
-
-/// Remove a declared resume path (file or directory) recursively.
-fn remove_path(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
-            fs::remove_dir_all(path)?;
-            Ok(())
-        }
-        Ok(_) => {
-            fs::remove_file(path)?;
-            Ok(())
-        }
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
-    }
+    crate::fsutil::remove_path_if_exists(&dir).map_err(ResumeError::Io)?;
+    crate::fsutil::remove_path_if_exists(&state).map_err(ResumeError::Io)
 }
 
 fn allocated_bytes(path: &Path) -> io::Result<u64> {

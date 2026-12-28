@@ -32,6 +32,7 @@ pub mod doctor;
 pub mod filter;
 pub mod fingerprint;
 pub mod flow;
+mod fsutil;
 pub mod format;
 pub mod gui;
 pub mod history;

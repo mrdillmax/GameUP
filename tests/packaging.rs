@@ -385,6 +385,7 @@ fn aur_package_templates_and_scripts_contract() {
         "/usr/share/icons/hicolor/scalable/apps/gameup.svg",
         "/usr/share/icons/hicolor/256x256/apps/gameup.png",
         "/usr/share/doc/gameup/README.md",
+        "/usr/share/doc/gameup/README.uk.md",
     ] {
         assert_contains(&binary, needle, "packaging/aur/gameup-bin/PKGBUILD.in");
     }

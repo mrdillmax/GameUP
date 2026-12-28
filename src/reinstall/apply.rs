@@ -50,20 +50,6 @@ fn normalize_game_dir(game_dir: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-fn remove_existing_target(game_dir: &Path) -> std::io::Result<()> {
-    match fs::symlink_metadata(game_dir) {
-        Ok(meta) => {
-            if meta.is_dir() && !meta.file_type().is_symlink() {
-                fs::remove_dir_all(game_dir)
-            } else {
-                fs::remove_file(game_dir)
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
 pub(super) fn add_dir_and_ancestors(dirs: &mut BTreeSet<PathBuf>, dir: &Path) {
     for ancestor in dir.ancestors() {
         if ancestor.as_os_str().is_empty() {
@@ -256,7 +242,7 @@ pub fn reinstall_archive(
             });
             move_kept_files(&game_dir, &kept_dir, &preserve_files)?;
         }
-        remove_existing_target(&game_dir)?;
+        crate::fsutil::remove_path_if_exists(&game_dir)?;
     }
 
     progress.emit(&UpdateEvent::ExtractStarted {
@@ -337,7 +323,7 @@ pub fn reinstall_archive(
         // tree, never removing them from the live install before the swap.
         copy_kept_files(&game_dir, &content, &preserve_files)?;
     }
-    remove_existing_target(&game_dir)?;
+    crate::fsutil::remove_path_if_exists(&game_dir)?;
     if let Err(e) = fs::rename(&content, &game_dir) {
         return Err(ReinstallError::Io(e));
     }

@@ -179,6 +179,11 @@ cargo test --test docs
 ## Code conventions
 
 - Use `thiserror` in library modules and `anyhow` in the CLI binary.
+- Keep large modules split into focused submodule directories (`src/cli/`,
+  `src/tui/{model,view,app}/`, `src/gui/{state,view,app}/`, `src/ziparch/`,
+  `src/torrent/`, `src/lt/`, `src/updater/`, `src/share/`, `src/reinstall/`,
+  `src/history/`); preserve public exports and re-exports when moving code, and
+  list every new source file in [architecture.md](architecture.md).
 - Keep I/O-free state models testable (`tui::model`, `gui::state`) and keep
   shared behavior in the library/flow layer.
 - Reject archive/delete paths that escape the target; never follow symlinked

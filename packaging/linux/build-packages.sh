@@ -149,6 +149,7 @@ build_tar() {
   local xz="${OUT_DIR}/gameup-${VERSION}-linux-x86_64.tar.xz"
   install_tar_binaries "$stage"
   install -D -m 644 "${REPO_ROOT}/README.md" "${stage}/README.md"
+  install -D -m 644 "${REPO_ROOT}/README.uk.md" "${stage}/README.uk.md"
   if [[ -f "${REPO_ROOT}/LICENSE" ]]; then
     install -D -m 644 "${REPO_ROOT}/LICENSE" "${stage}/LICENSE"
   fi

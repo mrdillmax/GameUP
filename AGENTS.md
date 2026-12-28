@@ -29,7 +29,7 @@ full reinstall through 7-Zip.
   documentation links) and free of developer/build setup.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): contributor setup, build/run commands,
   local packaging, checks, and docs links.
-- [`SPEC.md`](SPEC.md): current capabilities (C1–C26), limitations, policies,
+- [`SPEC.md`](SPEC.md): current capabilities (C1–C27), limitations, policies,
   and change process. Read before planning or changing behavior; update when
   requirements change.
 - [`PLAN.md`](PLAN.md): remaining tasks with scope and verification. Read
@@ -99,10 +99,14 @@ Core library modules (exported from [`src/lib.rs`](src/lib.rs)):
   share workers, progress state, and panic guard.
 - [`src/picker.rs`](src/picker.rs): shared pure-Rust file/folder browser state,
   live filter, sorting, and navigation for the TUI and GUI (C22).
+- [`src/fsutil.rs`](src/fsutil.rs): private shared filesystem helper for
+  removing files, symlinks, or real directories with missing-path tolerance.
 
 Front-ends and binaries:
 
-- [`src/main.rs`](src/main.rs): `clap` CLI and bare `gameup` TUI entry.
+- [`src/main.rs`](src/main.rs): thin `gameup` entry point delegating to `src/cli/`.
+- [`src/cli/`](src/cli/mod.rs): `clap` CLI argument parsing, command handlers,
+  output, and target/network helpers; bare `gameup` starts the TUI.
 - [`src/tui/mod.rs`](src/tui/mod.rs), [`src/tui/app/`](src/tui/app/mod.rs),
   [`src/tui/model/`](src/tui/model/mod.rs),
   [`src/tui/view/`](src/tui/view/mod.rs), [`src/tui/theme.rs`](src/tui/theme.rs):
@@ -111,6 +115,30 @@ Front-ends and binaries:
   [`src/gui/app/`](src/gui/app/mod.rs), [`src/gui/state/`](src/gui/state/mod.rs),
   [`src/gui/view/`](src/gui/view/mod.rs), [`src/gui/theme.rs`](src/gui/theme.rs):
   `egui`/`eframe` native desktop GUI (C7).
+
+Submodule file map (every leaf also has a responsibility row in
+[`docs/architecture.md`](docs/architecture.md)):
+
+- `src/cli/`: `mod.rs`, `args.rs`, `common.rs`, `output.rs`, `target.rs`,
+  `plan.rs`, `update.rs`, `verify.rs`, `torrent.rs`, `share.rs`, `cleanup.rs`,
+  `history.rs`, `profile.rs`, `doctor.rs`.
+- `src/tui/model/`: `mod.rs`, `flow.rs`, `forms.rs`, `input.rs`, `mouse.rs`,
+  `options.rs`, `picker.rs`, `plan.rs`, `regions.rs`, `share.rs`, `verify.rs`.
+- `src/tui/view/`: `mod.rs`, `common.rs`, `forms.rs`, `flow.rs`.
+- `src/tui/app/`: `mod.rs`, `terminal.rs`, `workers.rs`.
+- `src/gui/state/`: `mod.rs`, `flow.rs`, `plan.rs`, `setup.rs`, `share.rs`.
+- `src/gui/view/`: `mod.rs`, `keys.rs`, `menu.rs`, `modals.rs`, `plan.rs`,
+  `share.rs`, `widgets.rs`.
+- `src/gui/app/`: `mod.rs`, `picker.rs`, `workers.rs`.
+- `src/ziparch/`: `mod.rs`, `parser.rs`, `extract.rs`.
+- `src/torrent/`: `mod.rs`, `fetcher.rs`, `reader.rs`, `seeder.rs`.
+- `src/lt/`: `mod.rs`, `session.rs`, `tools.rs`.
+- `src/updater/`: `mod.rs`, `plan.rs`, `update.rs`, `atomic.rs`, `auto.rs`.
+- `src/share/`: `mod.rs`, `code.rs`, `sender.rs`, `metadata.rs`, `planning.rs`,
+  `receiver.rs`.
+- `src/reinstall/`: `mod.rs`, `format.rs`, `list.rs`, `plan.rs`, `apply.rs`.
+- `src/history/`: `mod.rs`, `store.rs`, `capture.rs`, `cleanup.rs`,
+  `rollback.rs`.
 
 Supporting repository layout:
 
@@ -167,7 +195,7 @@ Supporting repository layout:
   shared layout; write changed files via sibling temp+rename; apply the C4
   deletion policy from the torrent file list and reject symlinked/non-directory
   parents. Share-code sources reject include/exclude filters.
-- 7z/RAR cannot be selectively extracted: use `reinstall.rs` (list/diff, extract
+- 7z/RAR cannot be selectively extracted: use `src/reinstall/` (list/diff, extract
   to a sibling staging directory, swap into place only after success).
   `ziparch::reject_solid_archive` remains for callers that must reject them.
 - Use `thiserror` in library modules and `anyhow` in the CLI binary.

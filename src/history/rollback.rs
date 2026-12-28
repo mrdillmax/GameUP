@@ -1,11 +1,12 @@
 //! Validated atomic rollback for selective updates and full reinstalls.
 
-use super::cleanup::{dir_bytes, load_info, remove_path};
+use super::cleanup::{dir_bytes, load_info};
 use super::store::{
     backup_path, copy_file_atomic, entry_dir, normalized_target, unique_capture_dir,
     validate_rel, validate_state,
 };
 use super::*;
+use crate::fsutil::remove_path_if_exists;
 
 fn ensure_safe_parent(root: &Path, rel: &Path, create: bool) -> Result<PathBuf, HistoryError> {
     let components: Vec<Component<'_>> = rel.components().collect();
@@ -96,7 +97,7 @@ fn rollback_reinstall(
     report: &mut RollbackReport,
 ) -> Result<(), HistoryError> {
     if !state.target_existed && state.files.is_empty() && state.dirs.is_empty() {
-        remove_path(normalized)?;
+        remove_path_if_exists(normalized)?;
         return Ok(());
     }
     let parent = normalized
@@ -138,7 +139,7 @@ fn rollback_reinstall(
     }
     guard.active = false;
     if had_old {
-        remove_path(&old_path)?;
+        remove_path_if_exists(&old_path)?;
     }
     Ok(())
 }
@@ -203,6 +204,6 @@ pub fn rollback(root: &Path, target: &Path) -> Result<RollbackReport, HistoryErr
         HistoryMode::Selective => rollback_selective(&entry, &normalized, &state, &mut report)?,
     }
 
-    remove_path(&entry)?;
+    remove_path_if_exists(&entry)?;
     Ok(report)
 }
