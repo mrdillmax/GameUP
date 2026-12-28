@@ -188,7 +188,7 @@ jobs:
           test -n "$icon_path"
 
           ls -l
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gameup-linux-x86_64
           path: |
@@ -275,7 +275,7 @@ jobs:
           rm -rf "dist/${NAME}"
           ls -l dist
           ls -l "dist/${NAME}.zip" "dist/${NAME}-setup.exe"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gameup-windows-x86_64
           path: |
@@ -304,7 +304,7 @@ jobs:
               --repo /src --out /out --version "$VERSION"
           ls -l out
           test -s "out/gameup-${VERSION}-1-x86_64.pkg.tar.zst"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gameup-arch-x86_64
           path: out/gameup-*.pkg.tar.zst
@@ -348,7 +348,7 @@ jobs:
               --bin-tarball /work/bin.tar.gz \
               --out-dir /out
           find aur-out -maxdepth 2 -type f -print
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gameup-aur
           path: aur-out
@@ -438,7 +438,7 @@ jobs:
           done
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gameup-release-checksums
           path: dist/SHA256SUMS
