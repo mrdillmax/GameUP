@@ -2,7 +2,16 @@ use gameup::share::{self, ShareCode, ShareError, ShareOptions, ShareProgress};
 use gameup::torrent::{self, Seeder, TorrentConfig, TorrentSourceSpec};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
+
+static NETWORK_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn network_test_guard() -> MutexGuard<'static, ()> {
+    NETWORK_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("gameup-share-{}-{tag}", std::process::id()));
@@ -217,6 +226,7 @@ fn base64_url(bytes: &[u8]) -> String {
 
 #[test]
 fn loopback_folder_share_metadata_matches_share_code_fingerprint() {
+    let _network = network_test_guard();
     let dir = temp_dir("loopback");
     let pack = dir.join("pack");
     let (a, b) = sample_folder(&pack);
@@ -449,6 +459,7 @@ fn has_gameup_temp_files(root: &Path) -> bool {
 
 #[test]
 fn receiver_plans_and_applies_selective_changed_files_with_deletion_policy() {
+    let _network = network_test_guard();
     let dir = temp_dir("receive");
     let sender_root = dir.join("sender");
     let pack = sender_root.join("pack");
@@ -660,6 +671,7 @@ fn receiver_plans_and_applies_selective_changed_files_with_deletion_policy() {
 
 #[test]
 fn receiver_reuses_matching_pieces_across_file_boundaries() {
+    let _network = network_test_guard();
     let dir = temp_dir("receive-boundary");
     let sender_root = dir.join("sender");
     let pack = sender_root.join("pack");
@@ -732,6 +744,7 @@ fn receiver_reuses_matching_pieces_across_file_boundaries() {
 
 #[test]
 fn receiver_rejects_tampered_share_code_before_touching_target() {
+    let _network = network_test_guard();
     let dir = temp_dir("receive-fingerprint");
     let sender_root = dir.join("sender");
     let pack = sender_root.join("pack");
@@ -776,6 +789,7 @@ fn receiver_rejects_tampered_share_code_before_touching_target() {
 
 #[test]
 fn receiver_atomic_write_failure_keeps_existing_path_and_removes_temp() {
+    let _network = network_test_guard();
     let dir = temp_dir("receive-atomic-failure");
     let sender_root = dir.join("sender");
     let pack = sender_root.join("pack");
@@ -834,6 +848,7 @@ fn receiver_atomic_write_failure_keeps_existing_path_and_removes_temp() {
 
 #[test]
 fn receiver_does_not_rewrite_same_size_neighbor_sharing_changed_piece() {
+    let _network = network_test_guard();
     let dir = temp_dir("receive-skip-equal");
     let sender_root = dir.join("sender");
     let pack = sender_root.join("pack");
@@ -907,6 +922,7 @@ fn receiver_does_not_rewrite_same_size_neighbor_sharing_changed_piece() {
 
 #[test]
 fn receiver_deletes_orphans_blocking_new_paths_before_writing() {
+    let _network = network_test_guard();
     let dir = temp_dir("receive-orphan-block");
     let sender_root = dir.join("sender");
     let pack = sender_root.join("pack");
@@ -963,6 +979,7 @@ fn receiver_deletes_orphans_blocking_new_paths_before_writing() {
 #[cfg(unix)]
 #[test]
 fn receiver_rejects_symlinked_parent_without_writing_outside_target() {
+    let _network = network_test_guard();
     let dir = temp_dir("receive-symlink-parent");
     let sender_root = dir.join("sender");
     let pack = sender_root.join("pack");
@@ -1014,6 +1031,7 @@ fn receiver_rejects_symlinked_parent_without_writing_outside_target() {
 
 #[test]
 fn receiver_preserves_kept_file_with_atomic_temp_name() {
+    let _network = network_test_guard();
     let dir = temp_dir("receive-kept-temp");
     let sender_root = dir.join("sender");
     let pack = sender_root.join("pack");
@@ -1080,6 +1098,7 @@ fn receiver_preserves_kept_file_with_atomic_temp_name() {
 fn receiver_emits_progress_events_for_plan_write_delete_and_keep() {
     use std::sync::{Arc, Mutex};
 
+    let _network = network_test_guard();
     let dir = temp_dir("receive-events");
     let sender_root = dir.join("sender");
     let pack = sender_root.join("pack");
@@ -1173,6 +1192,7 @@ fn confirmed_options() -> ShareOptions {
 
 #[test]
 fn receiver_creates_missing_target_directory_and_nested_files() {
+    let _network = network_test_guard();
     let dir = temp_dir("receive-missing-target");
     let pack = dir.join("sender/pack");
     let content = pseudo_random(20_000, 81);
@@ -1224,6 +1244,7 @@ fn building_a_share_with_only_empty_files_fails_with_a_clear_error() {
 
 #[test]
 fn receiver_replaces_empty_blocking_directory_with_file() {
+    let _network = network_test_guard();
     let dir = temp_dir("receive-empty-dir-block");
     let pack = dir.join("sender/pack");
     write_file(&pack, "a", b"now a file");
@@ -1252,6 +1273,7 @@ fn receiver_replaces_empty_blocking_directory_with_file() {
 
 #[test]
 fn receiver_rejects_non_directory_parent_without_writing() {
+    let _network = network_test_guard();
     let dir = temp_dir("receive-file-parent");
     let pack = dir.join("sender/pack");
     write_file(&pack, "sub/evil.bin", b"must not escape");
@@ -1283,6 +1305,7 @@ fn receiver_rejects_non_directory_parent_without_writing() {
 
 #[test]
 fn receiver_disk_budget_blocks_below_peak_and_low_space_needs_risk_confirmation() {
+    let _network = network_test_guard();
     let dir = temp_dir("receive-disk-budget");
     let pack = dir.join("sender/pack");
     write_file(&pack, "big.bin", &pseudo_random(40_000, 91));
@@ -1360,6 +1383,7 @@ fn receiver_disk_budget_blocks_below_peak_and_low_space_needs_risk_confirmation(
 
 #[test]
 fn receiver_optional_manifest_records_files_only_when_enabled() {
+    let _network = network_test_guard();
     let dir = temp_dir("receive-manifest");
     let pack = dir.join("sender/pack");
     write_file(&pack, "a.bin", b"alpha");
@@ -1467,6 +1491,7 @@ fn flow_share_session_reports_ready_and_stops_cleanly() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
 
+    let _network = network_test_guard();
     let dir = temp_dir("session");
     let pack = dir.join("pack");
     write_file(&pack, "a.txt", b"hello ");
@@ -1546,6 +1571,7 @@ fn two_process_cli_share_and_receive_share_code_round_trip() {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
 
+    let _network = network_test_guard();
     let dir = temp_dir("cli");
     let pack = dir.join("pack");
     write_file(&pack, "a.txt", b"alpha");
@@ -1652,6 +1678,7 @@ fn shared_flow_plan_and_run_work_use_share_code_source() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
 
+    let _network = network_test_guard();
     let dir = temp_dir("flow");
     let pack = dir.join("pack");
     write_file(&pack, "a.txt", b"hello");

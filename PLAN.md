@@ -1,6 +1,6 @@
 # GameUP PLAN
 
-Status: Complete — P0.1 and T1–T17 are complete; acceptance criteria live in
+Status: Complete — P0.1 and T1–T20 are complete. Acceptance criteria live in
 [`SPEC.md`](SPEC.md) and final status in [`PROGRESS.md`](PROGRESS.md).
 
 Each task follows the repo's test-first rule: write the failing test that
@@ -238,6 +238,36 @@ Implementation proceeds task by task in dependency order; tests come first.
   SPEC/PLAN/PROGRESS, release build, final code review.
 - Verification: full test suite green; documented real-data result; release
   binary builds; git history clean; no push.
+
+### T18 — Balanced TUI and GUI visual design (C21) ✅
+
+- Dependencies: T5, T6.
+- Scope: refine the graphite + warm-amber (`#E0A458`) theme and layout balance:
+  TUI centered/framed OpenCode-inspired composition with comfortable spacing
+  (preserving existing hit regions and mouse controls); GUI larger type scale,
+  balanced shell proportions, and crisp action cards/buttons.
+- Verification: `tui_view`, `gui_view`, `tui_model`, `gui_state`, `gui_app`
+  green; `cargo clippy --all-targets -- -D warnings` clean.
+
+### T19 — Built-in interactive file and folder picker (C22) ✅
+
+- Dependencies: T18.
+- Scope: shared pure-Rust `src/picker.rs` (`fzf`/`ncdu`-style live substring
+  filter, directories-first sorting with file sizes, parent navigation, and
+  archive/torrent/folder modes). Directory sizes are not recursively calculated.
+  Integrate `Browse` overlay/modal into TUI (`Source`, `Target`,
+  `Share folder`) and GUI (`Setup`, `Share folder`) with keyboard + mouse.
+- Verification: unit tests for `picker.rs` (filtering, sorting, navigation,
+  numbered-volume and mode matching); headless TUI and GUI integration tests
+  cover opening, filtering, selecting, and cancelling.
+
+### T20 — P1 verification and docs sync ✅
+
+- Dependencies: T18, T19.
+- Scope: run the full suite and clippy, update `PROGRESS.md`, `SPEC.md`, and
+  `PLAN.md` statuses, and sync the TUI/GUI picker checklists.
+- Verification: full `cargo test` passes and
+  `cargo clippy --all-targets -- -D warnings` is warning-free.
 
 ## Independence summary
 

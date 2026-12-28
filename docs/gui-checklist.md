@@ -31,6 +31,12 @@ see [zerotier-walkthrough.md](zerotier-walkthrough.md).
   order (tabs, text fields, checkboxes, buttons). Type into a focused text
   field, or click it first. `Space` or `Enter` activates the focused button or
   toggles the focused checkbox.
+- **Path picker:** choose **Browse source**, **Browse target**, or **Browse
+  folder**. Type in **Filter**, move through matches with `Up`/`Down`, and press
+  `Enter` to open a folder or select a file. Click **Choose** to use the file,
+  or click **Choose this folder** to use the current directory. You can also
+  press `Tab` to focus either button and `Space` to activate it. Press `Esc` or
+  click **Cancel** to close the picker; manual path entry remains available.
 - **Back:** `Esc` goes back from Setup, Options, Plan, Error, Cleanup, and the
   Share folder pages to the previous screen, the same as the **Back** button.
   On Share status, `Esc` or **Stop sharing** stops seeding and returns to the

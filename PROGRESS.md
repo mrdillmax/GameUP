@@ -397,17 +397,29 @@ Updated: 2026-12-27
   `AGENTS.md` (full module architecture and target-root invariant), `PLAN.md`
   (T15/T17 checkmarks and Complete status), `SPEC.md` (Complete status and
   typo fix), and `src/lib.rs` doc comment.
+- [x] P1 — T18–T20 (C21–C22): completed balanced TUI/GUI styling and the
+  shared built-in picker. The graphite + warm-amber palette now has accessible
+  muted-text contrast; TUI main-menu content is centered while existing hit
+  regions remain active; GUI window sizing and layout are balanced. The
+  pure-Rust picker supports live case-insensitive substring filtering,
+  directories-first sorting, file sizes only (directory sizes are not
+  recursively calculated), parent navigation, hidden files, archive/torrent/
+  folder modes,
+  and numbered-volume hints. TUI has Browse buttons plus `Ctrl+O`; GUI has
+  Browse buttons on Setup and Share. Headless tests cover filtering, selection,
+  cancellation, keyboard and mouse controls. Updated `README.md`,
+  `AGENTS.md`, and both UI checklists. Verification: full `cargo test` passes;
+  `cargo clippy --all-targets -- -D warnings` passes.
 
 ## In progress
 
-- None — T1–T17 are complete.
+- None — P0.1 and T1–T20 are complete.
 
 ## Next
 
-- No remaining tasks in `PLAN.md`. Optional follow-up: rerun a real-data
-  `plan`/`update` check when the real archive/target paths are mounted, and
-  push when ready.
+- Optional follow-up: rerun a real-data `plan`/`update` check when the real
+  archive and target paths are available.
 
 ## Blocked / Open questions
 
-- None; P0.1 complete. Remaining work follows `PLAN.md` dependencies.
+- None. All planned tasks are complete.

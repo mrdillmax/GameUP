@@ -69,6 +69,8 @@ Current architecture:
 - [`src/flow.rs`](src/flow.rs), [`src/progress.rs`](src/progress.rs),
   [`src/worker.rs`](src/worker.rs): shared front-end-agnostic plan/run/verify
   workers, progress state, and panic guard.
+- [`src/picker.rs`](src/picker.rs): shared pure-Rust file/folder browser state,
+  live filter, sorting, and navigation for the TUI and GUI (C22).
 - [`src/tui/`](src/tui/): `ratatui` + `crossterm` interactive terminal UI
   (primary interface, C6).
 - [`src/gui/`](src/gui/), [`src/bin/gameup-gui.rs`](src/bin/gameup-gui.rs):

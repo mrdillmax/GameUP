@@ -3,7 +3,9 @@
 Rust tool for updating or installing any local folder from an archive or a
 BitTorrent swarm, downloading only the pieces that cover new or modified
 files. Running `gameup` without a subcommand starts an interactive terminal
-UI; the CLI subcommands below cover the same operations.
+UI; the CLI subcommands below cover the same operations. The TUI and GUI include
+an in-app browser for archives, torrent files, target directories, and share
+folders. You can also enter paths manually.
 
 ## How it works
 

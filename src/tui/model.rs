@@ -13,8 +13,9 @@ pub use crate::flow::{
     Action, PlanOutcome, RunOutcome, RunRequest, ShareRequest, ShareStatus, SourceMode, TargetState,
 };
 use crate::lifecycle::CleanupReport;
-pub use crate::progress::{ResultView, WorkPhase, WorkingState};
+use crate::picker::{PickerMode, PickerState};
 use crate::profile::Profile;
+pub use crate::progress::{ResultView, WorkPhase, WorkingState};
 use crate::share::{ShareEntry, ShareInfo};
 use crate::updater::UpdateEvent;
 use crate::verify::VerificationReport;
@@ -279,26 +280,20 @@ pub const HELP_LINES: &[&str] = &[
     "  Tab              source mode (Archive/Torrent/Share code); plan section",
     "  Space            toggle checkboxes; keep a deletion row; exclude a share entry",
     "  c                copy the one-line share code (Share status screen)",
-    "  r                repair problems from the Verify result screen",
-    "  v                verify with the selected profile (Profiles screen)",
+    "  r / v            repair Verify results / verify the selected profile",
     "  PageUp/PageDown  scroll lists (mouse-wheel equivalent)",
-    "  Left/Right/Home/End  move the text cursor",
-    "  Backspace/Delete edit the text at the cursor",
-    "Mouse",
-    "  click            menu rows, tabs, checkboxes, list rows, buttons",
-    "  click in input   place the text cursor",
-    "  wheel            scroll the plan and help lists",
-    "  Yes / No         confirmation dialogs are clickable",
-    "Confirmations",
-    "  y / Y yes; n / N / Esc / Enter no (Enter is the safe 'no')",
-    "  Low-space mode (non-atomic), install over a non-empty directory,",
-    "  deletions and cleanup all ask for confirmation first.",
-    "Notes",
-    "  A run cannot be cancelled mid-flight; wait for it to finish.",
-    "  Ctrl+C quits when nothing is running (ignored during a run).",
-    "  Results and errors close with Enter/Esc/q or the OK button; on a",
-    "  Verify result with problems, Enter/r repairs and Esc goes back.",
-    "  Help scrolls with PageUp/PageDown or the wheel; Esc goes back.",
+    "  Left/Right/Home/End  move the text cursor; Backspace/Delete edits",
+    "  Ctrl+O browse source/target/share folder; Ctrl+S selects the current folder",
+    "  Picker: type to filter; Enter opens folders or picks files; Esc cancels",
+    "  Backspace goes to the parent; Ctrl+H shows hidden entries",
+    "Mouse: click rows, tabs, checkboxes, Browse, and buttons; double-click",
+    "  opens a picker folder or chooses a file; click in input to place cursor",
+    "  Wheel scrolls lists. Yes / No confirmation buttons are clickable.",
+    "Confirmations: y / Y yes; n / N / Esc / Enter no (Enter is the safe 'no')",
+    "  Low-space mode (non-atomic), install replacement, deletions, and cleanup",
+    "  ask for confirmation first.",
+    "  Results/errors close Enter/Esc/q; Verify: Enter/r repairs; Esc goes back.",
+    "Notes: runs cannot be cancelled mid-flight; Ctrl+C quits only when idle.",
 ];
 
 /// Default terminal size used until the event loop reports the real one.
@@ -314,6 +309,8 @@ pub struct Regions {
     pub source_tabs: [Rect; 3],
     /// The text input of the active form screen.
     pub input: Rect,
+    /// Browse button beside the source/target/share-folder input.
+    pub browse: Rect,
     /// One row per options row.
     pub option_rows: Vec<Rect>,
     /// One row per share-tree entry.
@@ -381,6 +378,8 @@ pub struct Model {
     /// Saved profiles loaded from the profile store.
     profiles: Vec<Profile>,
     profile_selection: usize,
+    /// Active built-in file/folder picker overlay (SPEC C22).
+    picker: Option<PickerState>,
 }
 
 impl Default for Model {
@@ -435,6 +434,7 @@ impl Model {
             verify_repaired: false,
             profiles: Vec::new(),
             profile_selection: 0,
+            picker: None,
         }
     }
 
@@ -486,6 +486,7 @@ impl Model {
                 Rect::new(28, 1, 12, 1),
             ],
             input: Rect::new(2, 3, body_w, 1),
+            browse: Rect::new(w.saturating_sub(13), 3, 11, 1),
             option_rows: (0..self.option_rows().len() as u16)
                 .map(|i| Rect::new(2, 3 + i, body_w, 1))
                 .collect(),
@@ -495,7 +496,8 @@ impl Model {
             profile_rows: (0..self
                 .profiles
                 .len()
-                .min(self.size.height.saturating_sub(5) as usize) as u16)
+                .min(self.size.height.saturating_sub(5) as usize)
+                as u16)
                 .map(|i| Rect::new(2, 3 + i, body_w, 1))
                 .collect(),
             plan_changes: Rect::new(2, plan_top, body_w, plan_half),
@@ -597,10 +599,8 @@ impl Model {
         self.upload_limit_input = TextInput::from_text(&opts.upload_limit_kib.to_string());
         self.max_connections_input = TextInput::from_text(&opts.max_connections.to_string());
         self.listen_port_input = TextInput::from_text(&opts.listen_port.to_string());
-        self.include_filters_input =
-            TextInput::from_text(&opts.include_filters.join(" "));
-        self.exclude_filters_input =
-            TextInput::from_text(&opts.exclude_filters.join(" "));
+        self.include_filters_input = TextInput::from_text(&opts.include_filters.join(" "));
+        self.exclude_filters_input = TextInput::from_text(&opts.exclude_filters.join(" "));
         self.plan = None;
         self.keep.clear();
         self.result = None;
@@ -765,11 +765,113 @@ impl Model {
         self.screen = Screen::Main;
     }
 
+    /// Active file/folder picker overlay, if open.
+    pub fn picker(&self) -> Option<&PickerState> {
+        self.picker.as_ref()
+    }
+
+    /// Open the built-in file/folder picker for the current form screen.
+    pub fn open_picker(&mut self) {
+        let mode_and_hint = match self.screen {
+            Screen::Source => match self.source_mode {
+                SourceMode::Archive => Some((PickerMode::Archive, self.source.text())),
+                SourceMode::Torrent => Some((PickerMode::Torrent, self.source.text())),
+                SourceMode::ShareCode => None,
+            },
+            Screen::Target => Some((PickerMode::Directory, self.target.text())),
+            Screen::ShareFolder => Some((PickerMode::Directory, self.share_folder.text())),
+            _ => None,
+        };
+        if let Some((mode, hint)) = mode_and_hint {
+            self.picker = Some(PickerState::open(mode, &hint));
+            self.status = None;
+        }
+    }
+
+    /// Apply a path picked from the built-in picker into the current screen.
+    fn apply_picked_path(&mut self, path: PathBuf) {
+        let text = path.to_string_lossy().into_owned();
+        match self.screen {
+            Screen::Source => self.source = TextInput::from_text(&text),
+            Screen::Target => self.target = TextInput::from_text(&text),
+            Screen::ShareFolder => self.share_folder = TextInput::from_text(&text),
+            _ => {}
+        }
+        self.picker = None;
+        self.status = None;
+    }
+
+    /// Visible row count inside the centered TUI picker overlay.
+    pub fn picker_visible_rows(&self) -> usize {
+        self.size.height.saturating_sub(11).max(3) as usize
+    }
+
+    fn picker_key(&mut self, key: KeyEvent) -> Option<Command> {
+        let visible = self.picker_visible_rows();
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let mut chosen = None;
+        let mut close = false;
+        if let Some(picker) = self.picker.as_mut() {
+            match key.code {
+                KeyCode::Esc => close = true,
+                KeyCode::Up => {
+                    picker.move_selection(-1);
+                    picker.ensure_visible(visible);
+                }
+                KeyCode::Down => {
+                    picker.move_selection(1);
+                    picker.ensure_visible(visible);
+                }
+                KeyCode::PageUp => {
+                    picker.move_selection(-8);
+                    picker.ensure_visible(visible);
+                }
+                KeyCode::PageDown => {
+                    picker.move_selection(8);
+                    picker.ensure_visible(visible);
+                }
+                KeyCode::Enter => {
+                    chosen = picker.activate_selected();
+                    picker.ensure_visible(visible);
+                }
+                KeyCode::Char('s') if ctrl && picker.mode().is_directory() => {
+                    chosen = Some(picker.select_current_dir());
+                }
+                KeyCode::Char('h') if ctrl => {
+                    picker.toggle_hidden();
+                }
+                KeyCode::Backspace => {
+                    if picker.filter().is_empty() {
+                        picker.go_parent();
+                    } else {
+                        picker.pop_filter();
+                    }
+                    picker.ensure_visible(visible);
+                }
+                KeyCode::Char(ch) if !ctrl && !alt => {
+                    picker.push_filter(ch);
+                    picker.ensure_visible(visible);
+                }
+                _ => {}
+            }
+        }
+        if let Some(path) = chosen {
+            self.apply_picked_path(path);
+        } else if close {
+            self.picker = None;
+        }
+        None
+    }
+
     /// Handle one keyboard event; returns a command for the front-end when
     /// the transition requires I/O or exiting.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Command> {
         if self.confirm.is_some() {
             return self.confirm_key(key);
+        }
+        if self.picker.is_some() {
+            return self.picker_key(key);
         }
         match self.screen {
             Screen::Main => self.main_key(key),
@@ -1209,6 +1311,54 @@ impl Model {
             }
             return None;
         }
+        let picker_visible = self.picker_visible_rows();
+        if let Some(picker) = self.picker.as_mut() {
+            let visible = picker_visible;
+            let modal_w = self.size.width.saturating_sub(6).min(76);
+            let modal_h = self.size.height.saturating_sub(4).min(20);
+            let mx = self.size.width.saturating_sub(modal_w) / 2;
+            let my = self.size.height.saturating_sub(modal_h) / 2;
+            let list_top = my + 4;
+            let list_bottom = my + modal_h.saturating_sub(3);
+            match mouse.kind {
+                MouseEventKind::ScrollUp => {
+                    picker.move_selection(-1);
+                    picker.ensure_visible(visible);
+                }
+                MouseEventKind::ScrollDown => {
+                    picker.move_selection(1);
+                    picker.ensure_visible(visible);
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if at.y >= list_top
+                        && at.y < list_bottom
+                        && at.x > mx
+                        && at.x < mx + modal_w.saturating_sub(1)
+                    {
+                        let idx = picker.scroll() + (at.y - list_top) as usize;
+                        if idx < picker.entries().len() {
+                            let same = idx == picker.selected();
+                            picker.select_index(idx);
+                            if same && let Some(path) = picker.activate_selected() {
+                                self.apply_picked_path(path);
+                            }
+                        }
+                    } else if at.y == my + modal_h.saturating_sub(2) {
+                        let btn_right = mx + modal_w.saturating_sub(2);
+                        let cancel_rect = Rect::new(btn_right.saturating_sub(10), at.y, 10, 1);
+                        let select_rect = Rect::new(btn_right.saturating_sub(24), at.y, 12, 1);
+                        if cancel_rect.contains(at) {
+                            self.picker = None;
+                        } else if picker.mode().is_directory() && select_rect.contains(at) {
+                            let path = picker.select_current_dir();
+                            self.apply_picked_path(path);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return None;
+        }
         match self.screen {
             Screen::Main if clicked => {
                 if let Some(item) = regions.menu.iter().position(|r| r.contains(at)) {
@@ -1225,6 +1375,10 @@ impl Model {
                         self.switch_source_mode(SourceMode::Torrent);
                     } else if regions.source_tabs[2].contains(at) {
                         self.switch_source_mode(SourceMode::ShareCode);
+                    } else if regions.browse.contains(at)
+                        && self.source_mode != SourceMode::ShareCode
+                    {
+                        self.open_picker();
                     } else if regions.input.contains(at) {
                         click_cursor(&mut self.source, &regions.input, mouse.column);
                     } else if regions.primary.contains(at) {
@@ -1237,7 +1391,9 @@ impl Model {
             }
             Screen::Target | Screen::Prefix => {
                 if clicked {
-                    if regions.input.contains(at) {
+                    if self.screen == Screen::Target && regions.browse.contains(at) {
+                        self.open_picker();
+                    } else if regions.input.contains(at) {
                         let input = if self.screen == Screen::Target {
                             &mut self.target
                         } else {
@@ -1254,9 +1410,7 @@ impl Model {
             }
             Screen::Profiles => {
                 if clicked {
-                    if let Some(row) =
-                        regions.profile_rows.iter().position(|r| r.contains(at))
-                    {
+                    if let Some(row) = regions.profile_rows.iter().position(|r| r.contains(at)) {
                         self.profile_selection = row;
                         return self.activate_profile(Action::Update);
                     } else if regions.secondary.contains(at) {
@@ -1280,7 +1434,8 @@ impl Model {
                             click_cursor(
                                 input,
                                 &regions.option_rows[row],
-                                mouse.column
+                                mouse
+                                    .column
                                     .saturating_sub(option_text_column(option) as u16),
                             );
                         }
@@ -1294,7 +1449,9 @@ impl Model {
             }
             Screen::ShareFolder => {
                 if clicked {
-                    if regions.input.contains(at) {
+                    if regions.browse.contains(at) {
+                        self.open_picker();
+                    } else if regions.input.contains(at) {
                         click_cursor(&mut self.share_folder, &regions.input, mouse.column);
                     } else if regions.primary.contains(at) {
                         return self.share_folder_key(enter_key());
@@ -1475,6 +1632,10 @@ impl Model {
 
     /// Enter/Esc on the share folder form; shared by keys and button clicks.
     fn share_folder_key(&mut self, key: KeyEvent) -> Option<Command> {
+        if key.code == KeyCode::Char('o') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.open_picker();
+            return None;
+        }
         match key.code {
             KeyCode::Esc => {
                 self.screen = Screen::Main;
@@ -1640,6 +1801,10 @@ impl Model {
     }
 
     fn source_key(&mut self, key: KeyEvent) -> Option<Command> {
+        if key.code == KeyCode::Char('o') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.open_picker();
+            return None;
+        }
         match key.code {
             KeyCode::Esc => {
                 self.screen = Screen::Main;
@@ -1673,6 +1838,10 @@ impl Model {
     }
 
     fn target_key(&mut self, key: KeyEvent) -> Option<Command> {
+        if key.code == KeyCode::Char('o') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.open_picker();
+            return None;
+        }
         match key.code {
             KeyCode::Esc => {
                 self.screen = Screen::Source;
@@ -1928,15 +2097,14 @@ impl Model {
 
     fn build_run_request(&self, confirm_delete: bool) -> RunRequest {
         let prefix = self.prefix.text();
-        let (download_limit_kib, upload_limit_kib, max_connections, listen_port) =
-            if matches!(
-                self.source_mode,
-                SourceMode::Torrent | SourceMode::ShareCode
-            ) {
-                self.parse_network_options().unwrap_or_default()
-            } else {
-                (0, 0, 0, 0)
-            };
+        let (download_limit_kib, upload_limit_kib, max_connections, listen_port) = if matches!(
+            self.source_mode,
+            SourceMode::Torrent | SourceMode::ShareCode
+        ) {
+            self.parse_network_options().unwrap_or_default()
+        } else {
+            (0, 0, 0, 0)
+        };
         RunRequest {
             action: self.action.unwrap_or(Action::Update),
             source_mode: self.source_mode,

@@ -12,8 +12,13 @@ not a menu item. For sharing between two machines over a VPN, see
 
 The in-app **Help** screen (main menu → **Help**) is the single authoritative
 list of keys, mouse controls, button-to-key equivalents, and confirmations
-(source of truth: `HELP_LINES` in `src/tui/model.rs`). The manual checks
-below only need `Enter`, `Tab`, `Down`, `y`, and typing paths.
+(source of truth: `HELP_LINES` in `src/tui/model.rs`). The manual checks below
+only need `Enter`, `Tab`, `Down`, `y`, and typing paths.
+
+For archive or torrent sources, targets, and share-folder paths, press `Ctrl+O`
+or click **Browse**. Type to filter, move with `Up`/`Down`, and press `Enter` to
+open a folder or choose a file. In folder mode, press `Ctrl+S` to choose the
+current directory; press `Esc` to cancel.
 
 ## Check against a local archive
 
