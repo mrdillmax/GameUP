@@ -28,7 +28,9 @@ jobs:
 
   linux:
     needs: prepare
-    runs-on: ubuntu-latest
+    # Ubuntu 22.04 keeps the release binaries' glibc baseline older than the
+    # GitHub `ubuntu-latest` rolling image.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -39,34 +41,156 @@ jobs:
             g++ pkg-config libtorrent-rasterbar-dev libboost-dev p7zip-full \
             libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            dpkg-dev rpm xz-utils cpio file
+      - name: Download pinned AppImage tooling
+        run: |
+          set -euo pipefail
+          tools="${RUNNER_TEMP}/appimage-tools"
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/linuxdeploy-x86_64.AppImage" \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+          curl -fsSL -o "$tools/appimagetool-x86_64.AppImage" \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          printf '%s  %s\n' \
+            c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d \
+            "$tools/linuxdeploy-x86_64.AppImage" | sha256sum -c -
+          printf '%s  %s\n' \
+            ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 \
+            "$tools/appimagetool-x86_64.AppImage" | sha256sum -c -
+          chmod +x "$tools/linuxdeploy-x86_64.AppImage" "$tools/appimagetool-x86_64.AppImage"
+          {
+            echo "LINUXDEPLOY=$tools/linuxdeploy-x86_64.AppImage"
+            echo "APPIMAGETOOL=$tools/appimagetool-x86_64.AppImage"
+            echo "APPIMAGE_EXTRACT_AND_RUN=1"
+            # The bundled strip may lag behind newer linker metadata; stripping
+            # is optional for the release AppImages.
+            echo "NO_STRIP=1"
+          } >> "$GITHUB_ENV"
       - name: Build release binaries
         run: cargo build --release --locked --bins
-      - name: Smoke check
+      - name: Smoke check binaries
         run: |
           set -euo pipefail
           ./target/release/gameup --version
           ./target/release/gameup --help > /dev/null
           test -x ./target/release/gameup-gui
-      - name: Package
+      - name: Build Linux packages
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          NAME="gameup-${VERSION}-linux-x86_64"
           rm -rf dist
-          mkdir -p "dist/${NAME}"
-          install -m 755 target/release/gameup "dist/${NAME}/"
-          install -m 755 target/release/gameup-gui "dist/${NAME}/"
-          cp README.md "dist/${NAME}/"
-          if [ -f LICENSE ]; then cp LICENSE "dist/${NAME}/"; fi
-          tar -czf "dist/${NAME}.tar.gz" -C dist "${NAME}"
-          rm -rf "dist/${NAME}"
-          ls -l dist
+          bash packaging/linux/build-packages.sh \
+            --version "$VERSION" \
+            --bin-dir target/release \
+            --out-dir dist \
+            --format ALL
+      - name: Smoke check packages
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
+          check_installed_tree() {
+            local root="$1"
+            for path in \
+              usr/bin/gameup \
+              usr/bin/gameup-gui \
+              usr/share/applications/gameup.desktop \
+              usr/share/icons/hicolor/scalable/apps/gameup.svg \
+              usr/share/icons/hicolor/256x256/apps/gameup.png \
+              usr/share/doc/gameup/README.md \
+              usr/share/doc/gameup/README.uk.md
+            do
+              test -e "$root/$path" || {
+                echo "missing packaged path: $path" >&2
+                exit 1
+              }
+            done
+            test -x "$root/usr/bin/gameup-gui"
+          }
+
+          tar_gz="gameup-${VERSION}-linux-x86_64.tar.gz"
+          tar_xz="gameup-${VERSION}-linux-x86_64.tar.xz"
+          for tarball in "$tar_gz" "$tar_xz"; do
+            test -s "$tarball"
+            extract_root="$tmp/extract-${tarball}"
+            mkdir -p "$extract_root"
+            tar -xf "$tarball" -C "$extract_root"
+            bundle="$extract_root/${tarball%.tar.*}"
+            test -x "$bundle/gameup"
+            test -x "$bundle/gameup-gui"
+            test -f "$bundle/README.md"
+            version_output="$("$bundle/gameup" --version)"
+            [[ "$version_output" == *"${VERSION}"* ]] || {
+              echo "unexpected tar version output: $version_output" >&2
+              exit 1
+            }
+          done
+
+          deb_file="gameup_${VERSION}_amd64.deb"
+          test -s "$deb_file"
+          dpkg-deb --info "$deb_file"
+          dpkg-deb --contents "$deb_file"
+          mkdir -p "$tmp/deb"
+          dpkg-deb -x "$deb_file" "$tmp/deb"
+          check_installed_tree "$tmp/deb"
+          version_output="$("$tmp/deb/usr/bin/gameup" --version)"
+          [[ "$version_output" == *"${VERSION}"* ]] || {
+            echo "unexpected deb version output: $version_output" >&2
+            exit 1
+          }
+
+          rpm_file="gameup-${VERSION}-1.x86_64.rpm"
+          test -s "$rpm_file"
+          rpm -qip "$rpm_file"
+          rpm -qlp "$rpm_file"
+          mkdir -p "$tmp/rpm"
+          rpm_abs="$PWD/$rpm_file"
+          (cd "$tmp/rpm" && rpm2cpio "$rpm_abs" | cpio -idm --quiet)
+          check_installed_tree "$tmp/rpm"
+          version_output="$("$tmp/rpm/usr/bin/gameup" --version)"
+          [[ "$version_output" == *"${VERSION}"* ]] || {
+            echo "unexpected rpm version output: $version_output" >&2
+            exit 1
+          }
+
+          cli_appimage="gameup-${VERSION}-x86_64.AppImage"
+          gui_appimage="gameup-gui-${VERSION}-x86_64.AppImage"
+          test -s "$cli_appimage"
+          test -s "$gui_appimage"
+          chmod +x "$cli_appimage" "$gui_appimage"
+          cli_abs="$PWD/$cli_appimage"
+          gui_abs="$PWD/$gui_appimage"
+          version_output="$("$cli_abs" --appimage-extract-and-run --version)"
+          [[ "$version_output" == *"${VERSION}"* ]] || {
+            echo "unexpected AppImage version output: $version_output" >&2
+            exit 1
+          }
+          "$cli_abs" --appimage-extract-and-run --help > /dev/null
+          mkdir -p "$tmp/gui-appimage"
+          (cd "$tmp/gui-appimage" && "$gui_abs" --appimage-extract > /dev/null)
+          test -x "$tmp/gui-appimage/squashfs-root/usr/bin/gameup-gui"
+          desktop_path="$(find "$tmp/gui-appimage/squashfs-root" -name 'gameup.desktop' -print -quit)"
+          test -n "$desktop_path"
+          icon_path="$(find "$tmp/gui-appimage/squashfs-root" \
+            \( -name 'gameup.png' -o -name 'gameup.svg' \) -print -quit)"
+          test -n "$icon_path"
+
+          ls -l
       - uses: actions/upload-artifact@v4
         with:
           name: gameup-linux-x86_64
-          path: dist/gameup-*.tar.gz
+          path: |
+            dist/gameup-*.tar.gz
+            dist/gameup-*.tar.xz
+            dist/gameup_*.deb
+            dist/gameup-*.rpm
+            dist/gameup-*-x86_64.AppImage
           if-no-files-found: error
 
   windows:
@@ -132,19 +256,85 @@ jobs:
           path: dist/gameup-*.zip
           if-no-files-found: error
 
+  arch:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Arch package in container
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          rm -rf out
+          mkdir -p out
+          chmod 777 out
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/out:/out" \
+            archlinux:base-devel \
+            bash /src/packaging/arch/build-in-container.sh \
+              --repo /src --out /out --version "$VERSION"
+          ls -l out
+          test -s "out/gameup-${VERSION}-1-x86_64.pkg.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gameup-arch-x86_64
+          path: out/gameup-*.pkg.tar.zst
+          if-no-files-found: error
+
   release:
-    needs: [prepare, linux, windows]
+    needs: [prepare, linux, windows, arch]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-      - name: Generate SHA-256 checksums
+      - name: Generate and verify SHA-256 checksums
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           cd dist
-          sha256sum gameup-*.tar.gz gameup-*.zip > SHA256SUMS
+          for expected in \
+            "gameup-${VERSION}-linux-x86_64.tar.gz" \
+            "gameup-${VERSION}-linux-x86_64.tar.xz" \
+            "gameup_${VERSION}_amd64.deb" \
+            "gameup-${VERSION}-1.x86_64.rpm" \
+            "gameup-${VERSION}-1-x86_64.pkg.tar.zst" \
+            "gameup-${VERSION}-x86_64.AppImage" \
+            "gameup-gui-${VERSION}-x86_64.AppImage" \
+            "gameup-${VERSION}-windows-x86_64.zip"
+          do
+            test -s "$expected" || {
+              echo "missing or empty release artifact: $expected" >&2
+              exit 1
+            }
+          done
+          mapfile -d '' -t artifacts < <(
+            find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' |
+              LC_ALL=C sort -z
+          )
+          test "${#artifacts[@]}" -gt 0
+          : > SHA256SUMS
+          for file in "${artifacts[@]}"; do
+            case "$file" in
+              gameup-*.tar.gz | gameup-*.tar.xz | gameup_*.deb | \
+                gameup-*.rpm | gameup-*.pkg.tar.zst | \
+                gameup-*.AppImage | gameup-*.zip) ;;
+              *)
+                echo "unexpected file not covered by release checksum patterns: $file" >&2
+                exit 1
+                ;;
+            esac
+            test -s "$file" || {
+              echo "empty release artifact: $file" >&2
+              exit 1
+            }
+            sha256sum "$file" >> SHA256SUMS
+          done
+          sha256sum -c SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:

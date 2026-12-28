@@ -178,7 +178,7 @@ Maintainer: ${MAINTAINER}
 Section: utils
 Priority: optional
 Installed-Size: ${installed_kb}
-Depends: libc6, libstdc++6, libgcc-s1 | libgcc1, libtorrent-rasterbar2.0 | libtorrent-rasterbar2.0t64, libssl3 | libssl3t64, libboost-json1.83.0 | libboost-json1.74.0 | libboost-json1.81.0
+Depends: libc6, libstdc++6, libgcc-s1 | libgcc1, libtorrent-rasterbar2.0 | libtorrent-rasterbar2.0t64, libssl3 | libssl3t64
 Description: selective archive and BitTorrent game/application updater
  GameUP installs and updates a directory from a local archive or a BitTorrent
  swarm, downloading only the pieces that cover new or modified files. ZIP

@@ -292,6 +292,216 @@ fn packaging_templates_use_version_placeholder_not_hardcoded_version() {
     }
 }
 
+fn workflow_job(workflow: &str, job: &str) -> String {
+    let header = format!("  {job}:");
+    let mut lines = workflow.lines();
+    let found = lines.by_ref().any(|line| line == header);
+    assert!(found, "release workflow must define a top-level `{job}` job");
+    let mut block = vec![header];
+    for line in lines {
+        if line.starts_with("  ") && !line.starts_with("   ") && line.trim_end().ends_with(':') {
+            break;
+        }
+        block.push(line.to_string());
+    }
+    block.join("\n")
+}
+
+#[test]
+fn release_workflow_declares_linux_arch_and_release_jobs() {
+    let workflow = read(".github/workflows/release.yml");
+    for needle in [
+        "name: Release",
+        "tags:",
+        "- 'v*'",
+        "workflow_dispatch:",
+        "  prepare:",
+        "  linux:",
+        "  windows:",
+        "  arch:",
+        "  release:",
+    ] {
+        assert_contains(&workflow, needle, ".github/workflows/release.yml");
+    }
+
+    let linux = workflow_job(&workflow, "linux");
+    assert_contains(&linux, "needs: prepare", "linux job");
+    assert_contains(&linux, "runs-on: ubuntu-22.04", "linux job");
+    assert_contains(&linux, "cargo build --release --locked --bins", "linux job");
+    for tool in ["dpkg-dev", "rpm", "xz-utils", "cpio", "file"] {
+        assert_contains(&linux, tool, "linux system dependencies");
+    }
+
+    let linux_invocation = [
+        "packaging/linux/build-packages.sh",
+        "--version \"$VERSION\"",
+        "--bin-dir target/release",
+        "--out-dir dist",
+        "--format ALL",
+    ];
+    for needle in linux_invocation {
+        assert_contains(&linux, needle, "linux package build invocation");
+    }
+}
+
+#[test]
+fn release_workflow_pins_appimage_tooling_with_checksums() {
+    let workflow = read(".github/workflows/release.yml");
+    let linux = workflow_job(&workflow, "linux");
+    for needle in [
+        "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage",
+        "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
+        "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d",
+        "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0",
+        "sha256sum -c",
+        "chmod +x",
+        "LINUXDEPLOY=",
+        "APPIMAGETOOL=",
+        "APPIMAGE_EXTRACT_AND_RUN=1",
+        "NO_STRIP=1",
+    ] {
+        assert_contains(&linux, needle, "linux AppImage tooling step");
+    }
+}
+
+#[test]
+fn release_workflow_smoke_checks_every_linux_package_format() {
+    let workflow = read(".github/workflows/release.yml");
+    let linux = workflow_job(&workflow, "linux");
+    for needle in [
+        // Portable tarballs.
+        "tar -xf",
+        // Debian package.
+        "dpkg-deb --info",
+        "dpkg-deb -x",
+        "usr/share/applications/gameup.desktop",
+        "usr/share/icons/hicolor",
+        "usr/share/doc/gameup/README.md",
+        "usr/bin/gameup-gui",
+        // RPM package.
+        "rpm -qip",
+        "rpm -qlp",
+        "rpm2cpio",
+        "cpio",
+        // AppImages.
+        "--appimage-extract-and-run --version",
+        "--appimage-extract",
+        "squashfs-root/usr/bin/gameup-gui",
+        // Version check and expected artifacts.
+        "--version",
+        "gameup-${VERSION}-linux-x86_64.tar.gz",
+        "gameup-${VERSION}-linux-x86_64.tar.xz",
+        "gameup_${VERSION}_amd64.deb",
+        "gameup-${VERSION}-1.x86_64.rpm",
+        "gameup-${VERSION}-x86_64.AppImage",
+        "gameup-gui-${VERSION}-x86_64.AppImage",
+    ] {
+        assert_contains(&linux, needle, "linux smoke check");
+    }
+}
+
+#[test]
+fn release_workflow_builds_arch_package_in_container() {
+    let workflow = read(".github/workflows/release.yml");
+    let arch = workflow_job(&workflow, "arch");
+    for needle in [
+        "needs: prepare",
+        "runs-on: ubuntu-latest",
+        "docker run --rm",
+        "-v \"$PWD:/src:ro\"",
+        "-v \"$PWD/out:/out\"",
+        "archlinux:base-devel",
+        "packaging/arch/build-in-container.sh",
+        "--repo /src",
+        "--out /out",
+        "--version \"$VERSION\"",
+        "gameup-${VERSION}-1-x86_64.pkg.tar.zst",
+        "out/gameup-*.pkg.tar.zst",
+        "actions/upload-artifact@v4",
+        "name: gameup-arch-x86_64",
+        "if-no-files-found: error",
+    ] {
+        assert_contains(&arch, needle, "arch job");
+    }
+}
+
+#[test]
+fn release_workflow_checksums_all_artifacts_and_keeps_dry_run() {
+    let workflow = read(".github/workflows/release.yml");
+    let release = workflow_job(&workflow, "release");
+    for needle in [
+        "needs: [prepare, linux, windows, arch]",
+        "merge-multiple: true",
+        // Expected artifacts per platform and format.
+        "gameup-${VERSION}-linux-x86_64.tar.gz",
+        "gameup-${VERSION}-linux-x86_64.tar.xz",
+        "gameup_${VERSION}_amd64.deb",
+        "gameup-${VERSION}-1.x86_64.rpm",
+        "gameup-${VERSION}-1-x86_64.pkg.tar.zst",
+        "gameup-${VERSION}-x86_64.AppImage",
+        "gameup-gui-${VERSION}-x86_64.AppImage",
+        "gameup-${VERSION}-windows-x86_64.zip",
+        // Every format is covered by SHA256SUMS.
+        "gameup-*.tar.gz",
+        "gameup-*.tar.xz",
+        "gameup_*.deb",
+        "gameup-*.rpm",
+        "gameup-*.pkg.tar.zst",
+        "gameup-*.AppImage",
+        "gameup-*.zip",
+        "! -name SHA256SUMS",
+        "sort -z",
+        "sha256sum \"$file\" >> SHA256SUMS",
+        "test -s \"$file\"",
+        "unexpected file not covered by release checksum patterns",
+        "sha256sum -c SHA256SUMS",
+        "name: gameup-release-checksums",
+        "path: dist/SHA256SUMS",
+        "files: dist/*",
+        "if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')",
+    ] {
+        assert_contains(&release, needle, "release job");
+    }
+}
+
+#[test]
+fn user_and_contributor_docs_describe_linux_packages() {
+    for rel in ["README.md", "README.uk.md"] {
+        let doc = read(rel);
+        for needle in [
+            ".tar.gz",
+            ".tar.xz",
+            ".deb",
+            "sudo apt install ./",
+            ".rpm",
+            "dnf install ./",
+            "pacman -U",
+            "AppImage",
+            "chmod +x",
+            "libfuse2",
+            "--appimage-extract-and-run",
+            "SHA256SUMS",
+            "sha256sum -c --ignore-missing SHA256SUMS",
+        ] {
+            assert_contains(&doc, needle, rel);
+        }
+    }
+
+    let contributing = read("CONTRIBUTING.md");
+    for needle in [
+        "packaging/linux/build-packages.sh",
+        "packaging/arch/build-in-container.sh",
+        "archlinux:base-devel",
+        "linuxdeploy",
+        "appimagetool",
+        "workflow_dispatch",
+        "SHA256SUMS",
+        ".pkg.tar.zst",
+    ] {
+        assert_contains(&contributing, needle, "CONTRIBUTING.md");
+    }
+}
+
 #[test]
 fn packaging_docs_and_asset_paths_exist_where_templates_expect_them() {
     for rel in ["README.md", "README.uk.md"] {

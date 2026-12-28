@@ -243,14 +243,16 @@ Optional features expose their disk cost before use.
 
 ### C23 — Prebuilt releases for Linux and Windows
 
-- A GitHub Actions workflow triggers on tags matching `v*` and builds release
-  binaries:
-  - Linux x86_64 on `ubuntu-latest`.
+- A GitHub Actions workflow triggers on tags matching `v*` (and manual
+  `workflow_dispatch` dry runs) and builds release binaries:
+  - Linux x86_64 on `ubuntu-22.04` (an older glibc baseline than the rolling
+    `ubuntu-latest` image), including the C25 packages and AppImages.
   - Windows x86_64 on `windows-latest` using MSYS2/MinGW (`g++`,
     `pkg-config`, `libtorrent-rasterbar`, Boost available there).
 - Both `gameup` and `gameup-gui` are built for each platform and published to
-  the GitHub Release for the tag as `.tar.gz` (Linux) and `.zip` (Windows),
-  plus a checksum file covering all artifacts.
+  the GitHub Release for the tag as `.tar.gz`/`.tar.xz`, `.deb`, `.rpm`,
+  `.pkg.tar.zst`, CLI/GUI AppImages (Linux, C25), and `.zip` (Windows), plus a
+  checksum file covering all artifacts.
 - `build.rs` and `native/` are adapted for Windows toolchains: compiler and
   archiver selection, C++ runtime linking (`-lstdc++` vs Windows equivalent),
   and Boost/libtorrent discovery paths without relying on Linux-only paths.
@@ -293,6 +295,12 @@ Optional features expose their disk cost before use.
 - Each package format is smoke-checked in CI (inspect/extract/install and run
   `gameup --version` where the environment allows), and `SHA256SUMS` covers
   every published release artifact on all platforms.
+- The release workflow downloads pinned linuxdeploy (`1-alpha-20251107-1`)
+  and appimagetool (`1.9.1`) AppImages with SHA-256 verification, builds the
+  Linux formats on `ubuntu-22.04`, builds the Arch package inside an
+  `archlinux:base-devel` container, and smoke-checks every format. A manual
+  `workflow_dispatch` dry run builds and uploads the merged `SHA256SUMS`
+  artifact without publishing a release; `v*` tags publish `dist/*`.
 
 ### C26 — Developer, maintainer, and agent documentation
 
@@ -325,8 +333,10 @@ Optional features expose their disk cost before use.
 - P2P peers must be mutually reachable (directly or through a VPN/port forward);
   GameUP does not promise automatic NAT traversal.
 - Prebuilt releases target Linux x86_64 and Windows x86_64; other platforms
-  build from source. Linux packages share the release build's glibc baseline,
-  while the Arch package is built against Arch's current libraries.
+  build from source. Linux packages share the Ubuntu 22.04 release build's
+  glibc baseline, while the Arch package is built against Arch's current
+  libraries. AppImages bundle third-party libraries but still need either FUSE
+  (`libfuse2`) or `--appimage-extract-and-run` at runtime.
 
 ## Key policies
 

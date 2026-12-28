@@ -4,9 +4,9 @@ Updated: 2026-12-28
 
 ## Current state
 
-P0.1 and T1–T23 are complete (capabilities C1–C24, plus the C25 Linux
-packaging assets and reusable scripts); release workflow integration and docs
-handoff remain in PLAN.md (T24–T26).
+P0.1 and T1–T24 are implemented (capabilities C1–C25). The T24 GitHub Actions
+`workflow_dispatch` dry run is pending on the main session pushing the branch;
+the documentation set and version bump/release remain in PLAN.md (T25–T26).
 
 Implemented areas:
 
@@ -25,22 +25,26 @@ Implemented areas:
 - TUI (`gameup`, ratatui/crossterm), native GUI (`gameup-gui`, egui/eframe),
   and CLI over one shared core; graphite/warm-amber visual design; shared
   pure-Rust file/folder picker in both UIs.
-- Prebuilt releases (C23): `.github/workflows/release.yml` builds Linux
-  x86_64 on `ubuntu-latest` and Windows x86_64 on `windows-latest` via
-  MSYS2 UCRT64 (MinGW-w64), smoke-checks
-  `gameup`, packages both binaries (plus MinGW DLLs on Windows and
-  README/LICENSE when present), uploads artifacts, and on `v*` tags publishes
-  `.tar.gz`/`.zip` with `SHA256SUMS` via `softprops/action-gh-release`;
+- Prebuilt releases (C23/T24): `.github/workflows/release.yml` builds Linux
+  x86_64 on `ubuntu-22.04`, Windows x86_64 on `windows-latest` via MSYS2 UCRT64
+  (MinGW-w64), and the Arch package in `archlinux:base-devel`; pins linuxdeploy
+  `1-alpha-20251107-1` and appimagetool `1.9.1` with SHA-256 verification; runs
+  `packaging/linux/build-packages.sh --format ALL`; smoke-checks tarballs, deb,
+  rpm, and CLI/GUI AppImages; uploads all artifacts; and on `v*` tags publishes
+  everything with merged `SHA256SUMS` via `softprops/action-gh-release`.
   `build.rs` supports `CXX`/`AR`/`PKG_CONFIG` overrides, MSYS2 Boost paths, and
   MinGW system libraries; `native/lt_shim.cpp` compiles against both
-  libtorrent 2.0.x and 2.1.x. Workflow dry-run 52209045747 (2026-12-28,
-  `workflow_dispatch`) passed all jobs; artifacts contained both binaries per
-  platform, Windows DLLs, and matching `SHA256SUMS`.
+  libtorrent 2.0.x and 2.1.x. Previous workflow dry-run 52209045747
+  (2026-12-28, `workflow_dispatch`) passed all jobs; the T24 dry run is pending
+  after push. The deb control no longer requires the nonexistent
+  `libboost-json1.74.0` on Ubuntu 22.04.
 - Linux packaging assets (C25/T23): freedesktop desktop entry and 256x256
   graphite/amber icon (`packaging/linux/`), reusable `build-packages.sh`
   (tar.gz/tar.xz, deb, rpm, CLI/GUI AppImages), RPM and Arch templates
   (`packaging/rpm/`, `packaging/arch/`) with an Arch container build script,
-  and static contract tests in `tests/packaging.rs`.
+  and static contract tests in `tests/packaging.rs` covering the packaging
+  assets, workflow jobs, smoke checks, pinned AppImage tooling, Arch container
+  invocation, checksum coverage, and user/contributor docs.
 - Docs: `SPEC.md`, `PLAN.md`, `PROGRESS.md`, `AGENTS.md`, `CODING_STANDARDS.md`,
   `CONTRIBUTING.md`, end-user `README.md` and `README.uk.md`, `docs/images/`
   banner and real TUI/GUI screenshots, `docs/tui-checklist.md`,

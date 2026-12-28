@@ -24,21 +24,55 @@ Desktop GUI plan screen for the same update:
 
 ## Download and install
 
-Prebuilt releases target Linux x86_64 and Windows x86_64. Open the [latest GitHub release](https://github.com/mrdillmax/GameUP/releases/latest) and download the archive for your system plus `SHA256SUMS`.
+Prebuilt releases target Linux x86_64 and Windows x86_64. Open the [latest GitHub release](https://github.com/mrdillmax/GameUP/releases/latest), download the artifact for your system, and verify it against `SHA256SUMS`.
 
-Linux: download `gameup-VERSION-linux-x86_64.tar.gz`, unpack it, and run one of the binaries inside:
+Linux offers several formats. All include both `gameup` (terminal UI) and `gameup-gui` (desktop GUI); the installable packages also add a desktop entry, the GameUP icon, and the README files.
 
-```sh
-tar -xzf gameup-VERSION-linux-x86_64.tar.gz
-./gameup-VERSION-linux-x86_64/gameup        # terminal UI
-./gameup-VERSION-linux-x86_64/gameup-gui    # desktop GUI
-```
+- **Portable archive (`.tar.gz` or `.tar.xz`).** Unpack it and run one of the binaries inside:
 
-Add the unpacked folder to your `PATH` to run `gameup` and `gameup-gui` by name, or use their full path.
+  ```sh
+  tar -xf gameup-VERSION-linux-x86_64.tar.gz
+  ./gameup-VERSION-linux-x86_64/gameup        # terminal UI
+  ./gameup-VERSION-linux-x86_64/gameup-gui    # desktop GUI
+  ```
+
+  For the `.tar.xz` archive use `tar -xf gameup-VERSION-linux-x86_64.tar.xz`. Add the unpacked folder to your `PATH` to run the programs by name.
+
+- **Debian/Ubuntu (`.deb`).** Install with `apt` so missing dependencies are resolved automatically:
+
+  ```sh
+  sudo apt install ./gameup_VERSION_amd64.deb
+  ```
+
+  Alternatively use `sudo dpkg -i gameup_VERSION_amd64.deb`, then `sudo apt-get -f install` if dependencies are missing.
+
+- **Fedora/RHEL/openSUSE (`.rpm`).** On Fedora and RHEL run:
+
+  ```sh
+  sudo dnf install ./gameup-VERSION-1.x86_64.rpm
+  ```
+
+  On openSUSE use `sudo zypper install ./gameup-VERSION-1.x86_64.rpm`; on systems without a package manager helper, `sudo rpm -i gameup-VERSION-1.x86_64.rpm`.
+
+- **Arch Linux (`.pkg.tar.zst`).** The Arch package is built in an Arch Linux environment against Arch's own libraries:
+
+  ```sh
+  sudo pacman -U gameup-VERSION-1-x86_64.pkg.tar.zst
+  ```
+
+- **AppImage (CLI and GUI).** `gameup-VERSION-x86_64.AppImage` is the terminal UI and `gameup-gui-VERSION-x86_64.AppImage` is the desktop GUI. Both bundle the third-party shared libraries GameUP needs:
+
+  ```sh
+  chmod +x gameup-VERSION-x86_64.AppImage gameup-gui-VERSION-x86_64.AppImage
+  ./gameup-VERSION-x86_64.AppImage
+  ./gameup-gui-VERSION-x86_64.AppImage
+  ```
+
+  If AppImages do not start because FUSE is unavailable, install `libfuse2` (for example `sudo apt install libfuse2`) or run them with `--appimage-extract-and-run`.
 
 Windows: download `gameup-VERSION-windows-x86_64.zip` and extract it. Run `gameup.exe` for the terminal UI or `gameup-gui.exe` for the desktop GUI. The zip includes the MinGW runtime DLLs and the libraries GameUP needs, so you do not need MSYS2. Add the extracted folder to `PATH` to run the programs by name.
 
-Verify the downloaded files against `SHA256SUMS`:
+Verify the downloaded files against `SHA256SUMS`. It covers every published file: the Linux portable archives, `.deb`, `.rpm`, Arch package, both AppImages, and the Windows zip.
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS

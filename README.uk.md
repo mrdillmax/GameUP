@@ -24,21 +24,55 @@ GameUP встановлює та оновлює папку на вашому к�
 
 ## Завантаження та встановлення
 
-Готові збірки призначені для Linux x86_64 і Windows x86_64. Відкрийте [останній реліз на GitHub](https://github.com/mrdillmax/GameUP/releases/latest), завантажте архів для своєї системи та `SHA256SUMS`.
+Готові збірки призначені для Linux x86_64 і Windows x86_64. Відкрийте [останній реліз на GitHub](https://github.com/mrdillmax/GameUP/releases/latest), завантажте файл для своєї системи та перевірте його за `SHA256SUMS`.
 
-Linux: завантажте `gameup-VERSION-linux-x86_64.tar.gz`, розпакуйте його та запустіть один із двійкових файлів:
+Для Linux доступно кілька форматів. Усі містять `gameup` (термінальний інтерфейс) і `gameup-gui` (настільний GUI); пакети для встановлення також додають запис робочого столу, значок GameUP і файли README.
 
-```sh
-tar -xzf gameup-VERSION-linux-x86_64.tar.gz
-./gameup-VERSION-linux-x86_64/gameup        # термінальний інтерфейс
-./gameup-VERSION-linux-x86_64/gameup-gui    # настільний GUI
-```
+- **Портативний архів (`.tar.gz` або `.tar.xz`).** Розпакуйте його та запустіть один із двійкових файлів:
 
-Додайте розпаковану папку до `PATH`, щоб запускати `gameup` і `gameup-gui` за назвою, або вказуйте повний шлях.
+  ```sh
+  tar -xf gameup-VERSION-linux-x86_64.tar.gz
+  ./gameup-VERSION-linux-x86_64/gameup        # термінальний інтерфейс
+  ./gameup-VERSION-linux-x86_64/gameup-gui    # настільний GUI
+  ```
+
+  Для архіву `.tar.xz` використайте `tar -xf gameup-VERSION-linux-x86_64.tar.xz`. Додайте розпаковану папку до `PATH`, щоб запускати програми за назвою.
+
+- **Debian/Ubuntu (`.deb`).** Установіть через `apt`, щоб відсутні залежності встановилися автоматично:
+
+  ```sh
+  sudo apt install ./gameup_VERSION_amd64.deb
+  ```
+
+  Також можна скористатися `sudo dpkg -i gameup_VERSION_amd64.deb`, а потім `sudo apt-get -f install`, якщо бракує залежностей.
+
+- **Fedora/RHEL/openSUSE (`.rpm`).** На Fedora і RHEL виконайте:
+
+  ```sh
+  sudo dnf install ./gameup-VERSION-1.x86_64.rpm
+  ```
+
+  В openSUSE використайте `sudo zypper install ./gameup-VERSION-1.x86_64.rpm`; у системах без зручного помічника пакетів — `sudo rpm -i gameup-VERSION-1.x86_64.rpm`.
+
+- **Arch Linux (`.pkg.tar.zst`).** Пакет Arch зібрано в середовищі Arch Linux із власними бібліотеками Arch:
+
+  ```sh
+  sudo pacman -U gameup-VERSION-1-x86_64.pkg.tar.zst
+  ```
+
+- **AppImage (CLI і GUI).** `gameup-VERSION-x86_64.AppImage` — це термінальний інтерфейс, а `gameup-gui-VERSION-x86_64.AppImage` — настільний GUI. Обидва містять сторонні спільні бібліотеки, потрібні GameUP:
+
+  ```sh
+  chmod +x gameup-VERSION-x86_64.AppImage gameup-gui-VERSION-x86_64.AppImage
+  ./gameup-VERSION-x86_64.AppImage
+  ./gameup-gui-VERSION-x86_64.AppImage
+  ```
+
+  Якщо AppImage не запускаються, бо в системі немає FUSE, встановіть `libfuse2` (наприклад, `sudo apt install libfuse2`) або запускайте їх із параметром `--appimage-extract-and-run`.
 
 Windows: завантажте `gameup-VERSION-windows-x86_64.zip` і розпакуйте його. Запустіть `gameup.exe` для термінального інтерфейсу або `gameup-gui.exe` для настільного GUI. Архів містить DLL середовища виконання MinGW і бібліотеки, потрібні GameUP, тому MSYS2 не потрібен. Додайте розпаковану папку до `PATH`, щоб запускати програми за назвою.
 
-Перевірте завантажені файли за `SHA256SUMS`:
+Перевірте завантажені файли за `SHA256SUMS`. Файл охоплює всі опубліковані файли: портативні архіви Linux, `.deb`, `.rpm`, пакет Arch, обидва AppImage і Windows zip.
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
