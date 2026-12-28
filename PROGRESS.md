@@ -121,10 +121,10 @@ Implemented areas:
 
 ## In progress
 
-- C27 maintainability refactor (T29–T32 remaining): T27 CLI and T28 TUI splits
-  complete; next split GUI (`state`, `view`, `app`) and core modules
-  (`share`/`updater`, then reinstall/history/ziparch/torrent/lt), sync docs,
-  then run the full gate, review, and release-workflow dry run.
+- C27 maintainability refactor (T30–T32 remaining): T27 CLI, T28 TUI, and T29
+  GUI splits complete; next split core modules (`share`/`updater`, then
+  reinstall/history/ziparch/torrent/lt), sync docs, then run the full gate,
+  review, and release-workflow dry run.
 
 ## Next
 

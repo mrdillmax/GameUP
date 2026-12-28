@@ -108,8 +108,8 @@ Front-ends and binaries:
   [`src/tui/view/`](src/tui/view/mod.rs), [`src/tui/theme.rs`](src/tui/theme.rs):
   `ratatui` + `crossterm` interactive terminal UI (primary interface, C6).
 - [`src/bin/gameup-gui.rs`](src/bin/gameup-gui.rs), [`src/gui/mod.rs`](src/gui/mod.rs),
-  [`src/gui/app.rs`](src/gui/app.rs), [`src/gui/state.rs`](src/gui/state.rs),
-  [`src/gui/view.rs`](src/gui/view.rs), [`src/gui/theme.rs`](src/gui/theme.rs):
+  [`src/gui/app/`](src/gui/app/mod.rs), [`src/gui/state/`](src/gui/state/mod.rs),
+  [`src/gui/view/`](src/gui/view/mod.rs), [`src/gui/theme.rs`](src/gui/theme.rs):
   `egui`/`eframe` native desktop GUI (C7).
 
 Supporting repository layout:

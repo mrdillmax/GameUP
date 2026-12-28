@@ -1,16 +1,11 @@
 # GameUP PLAN
 
 Completed: P0.1 and T1–T26 (capabilities C1–C26), the Windows Inno Setup
-installer release packaging slice, and refactor slices T27–T28. Requirements and acceptance criteria live in
+installer release packaging slice, and refactor slices T27–T29. Requirements and acceptance criteria live in
 [`SPEC.md`](SPEC.md); status lives in [`PROGRESS.md`](PROGRESS.md).
 
 ## Remaining tasks
 
-- T29: Refactor the GUI (`src/gui/state.rs`, `src/gui/view.rs`, `src/gui/app.rs`)
-  into focused submodules for screens/state transitions, dialogs/options,
-  rendering pages/widgets, and eframe/worker glue while keeping the public API,
-  `gameup-gui`, and `tests/gui_*.rs` behavior unchanged. Update
-  `docs/architecture.md`.
 - T30: Refactor the core sharing and selective-update pipeline
   (`src/share.rs` → `src/share/`, `src/updater.rs` → `src/updater/`) into
   focused submodules (share code/types, sender, receiver/metadata, planning;

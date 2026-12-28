@@ -192,9 +192,21 @@ Every Rust source file under `src/` is listed below.
 | [`src/tui/view/flow.rs`](../src/tui/view/flow.rs) | Rendering for working, plan, result, verify, share, cleanup, help, picker, and errors. |
 | [`src/tui/theme.rs`](../src/tui/theme.rs) | Graphite/warm-amber TUI palette and styles. |
 | [`src/gui/mod.rs`](../src/gui/mod.rs) | GUI module exports. |
-| [`src/gui/app.rs`](../src/gui/app.rs) | Eframe application glue, worker spawning, picker/share/profile command execution. |
-| [`src/gui/state.rs`](../src/gui/state.rs) | Pure GUI screen/state model, options, confirmations, commands. |
-| [`src/gui/view.rs`](../src/gui/view.rs) | Egui rendering for every screen and modal. |
+| [`src/gui/app/mod.rs`](../src/gui/app/mod.rs) | GuiApp state, worker channel, command execution, feeding worker results, and picker destination types. |
+| [`src/gui/app/picker.rs`](../src/gui/app/picker.rs) | Built-in picker overlay state and destination routing. |
+| [`src/gui/app/workers.rs`](../src/gui/app/workers.rs) | Worker-thread spawning, progress callbacks, and pending-worker accounting. |
+| [`src/gui/state/mod.rs`](../src/gui/state/mod.rs) | Pure GUI screen/state types, options, confirmations, commands, and core accessors. |
+| [`src/gui/state/setup.rs`](../src/gui/state/setup.rs) | Menu, setup form, profiles, options, confirmations, and navigation transitions. |
+| [`src/gui/state/share.rs`](../src/gui/state/share.rs) | Folder-share state transitions. |
+| [`src/gui/state/plan.rs`](../src/gui/state/plan.rs) | Planning, running, deletion selection, and request building. |
+| [`src/gui/state/flow.rs`](../src/gui/state/flow.rs) | Working, result, verify, cleanup, and error transitions. |
+| [`src/gui/view/mod.rs`](../src/gui/view/mod.rs) | Egui window wrapper, frame dispatch, theming, and page/modal orchestration. |
+| [`src/gui/view/keys.rs`](../src/gui/view/keys.rs) | Screen-level keyboard controls and command dispatch. |
+| [`src/gui/view/menu.rs`](../src/gui/view/menu.rs) | Menu, setup, profiles, and options page rendering. |
+| [`src/gui/view/plan.rs`](../src/gui/view/plan.rs) | Working, plan, verify, result, completion, cleanup, and error page rendering. |
+| [`src/gui/view/share.rs`](../src/gui/view/share.rs) | Share folder, exclusion tree, and share status page rendering. |
+| [`src/gui/view/modals.rs`](../src/gui/view/modals.rs) | Picker and confirmation modal rendering. |
+| [`src/gui/view/widgets.rs`](../src/gui/view/widgets.rs) | Reusable rendering widgets and cards. |
 | [`src/gui/theme.rs`](../src/gui/theme.rs) | Graphite/warm-amber egui palette and frame helpers. |
 
 Supporting repository files: [build.rs](../build.rs),
@@ -269,7 +281,7 @@ The optional target manifest lives at `<target>/.gameup-manifest`. See
   in the library rather than in the binary. Update both READMEs and the
   relevant docs and tests.
 - **TUI or GUI control:** add state/transition in the matching `src/tui/model/`
-  submodule or `src/gui/state.rs` and render it in the matching `view` module;
+  or `src/gui/state/` submodule and render it in the matching `view/` module;
   keep I/O and worker execution in `app/` and shared option mapping in
   `flow.rs`. Add
   headless tests in `tests/tui_model.rs`/`tests/tui_view.rs` or
