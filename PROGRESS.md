@@ -7,11 +7,12 @@ Updated: 2026-12-28
 P0.1 and T1–T26 are complete (capabilities C1–C26). GameUP v0.1.1 was tagged
 and published on 2026-12-28, and the Windows Inno Setup installer packaging
 slice is committed. A behavior-preserving maintainability refactor (C27,
-T27–T32) is in progress: T27 (CLI split into `src/cli/` modules), T28 (TUI
-split into `model/`, `view/`, and `app/` submodules), T29 (GUI split), T30
-(`src/share/` and `src/updater/` splits), and T31 (remaining core modules split
-into `ziparch/`, `torrent/`, `lt/`, `reinstall/`, and `history/`) are complete
-and green.
+T27–T32) is complete and green: T27 (CLI split into `src/cli/` modules), T28
+(TUI split into `model/`, `view/`, and `app/` submodules), T29 (GUI split), T30
+(`src/share/` and `src/updater/` splits), T31 (remaining core modules split
+into `ziparch/`, `torrent/`, `lt/`, `reinstall/`, and `history/`), and T32
+(documentation sync, shared filesystem helper, full local gate, code review,
+and release-workflow dry run).
 
 Implemented areas:
 
@@ -122,16 +123,37 @@ Implemented areas:
   Arch `.PKGINFO`, RPM header, AppImage `--version` (`gameup 0.1.1`), and
   tarball contents.
 
+### T32 — Documentation sync, local gate, and dry run (2026-12-28)
+
+- Synced `docs/architecture.md`, `docs/development.md`, `AGENTS.md`, and
+  `PLAN.md` with the T27–T31 module layout; `AGENTS.md` lists every submodule
+  leaf file and `SPEC.md` capability range is C1–C27. Added
+  `src/fsutil.rs::remove_path_if_exists` to share the identical recursive
+  remove helper used by history, resume, and reinstall.
+- Two-axis `code-review` findings fixed: shared filesystem helper, complete
+  `AGENTS.md` file map, `README.uk.md` in the prebuilt tarball and
+  `gameup-bin` AUR package, and Windows installer argument/path handling under
+  MSYS2.
+- Local gate passed: `cargo test` (all suites), `cargo clippy --all-targets --
+  -D warnings`, `cargo build --release --locked --bins`, `tests/docs.rs`, and
+  `tests/packaging.rs`.
+- Release workflow dry run 52263417110 (`workflow_dispatch`, commit `ecfeee9`)
+  passed prepare, linux, windows, arch, aur, and release jobs. Downloaded all
+  artifacts to `/tmp/opencode/release-t32`, verified all nine artifacts plus
+  `SHA256SUMS` with `sha256sum -c SHA256SUMS`, confirmed both READMEs in the
+  Linux tarball and both AUR PKGBUILDs, and confirmed the Windows setup `.exe`
+  and portable `.zip` were built.
+- First dry run 52260428800 exposed MSYS2 argument/path issues in the Windows
+  installer script; fixed `/Q` conversion and resolved installer source/output
+  paths to absolute Windows paths before regenerating the successful run.
+
 ## In progress
 
-- C27 maintainability refactor (T32 remaining): T27 CLI, T28 TUI, T29 GUI, T30
-  `share`/`updater`, and T31 `ziparch`/`torrent`/`lt`/`reinstall`/`history`
-  splits complete; next sync docs, run the full gate, review, and
-  release-workflow dry run.
+- None.
 
 ## Next
 
-- T27–T32 as listed in `PLAN.md`.
+- None; see `PLAN.md` for completed slices.
 
 ## Blocked / Open questions
 
