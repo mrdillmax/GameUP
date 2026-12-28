@@ -131,6 +131,7 @@ struct LtSession {
   std::deque<LtEvent> events;
   bool seed_mode = false;
   bool selective_zeroed = false;
+  bool metadata_only_upload_mode = false;
   bool started = false;
   bool listening = false;
   bool checked = false;
@@ -367,6 +368,7 @@ int lt_session_add_torrent(LtSession *s, const unsigned char *data, size_t len,
     }
     s->seed_mode = seed_mode != 0;
     s->selective_zeroed = false;
+    s->metadata_only_upload_mode = false;
     s->started = seed_mode != 0;
     if (seed_mode) {
       s->th.resume();
@@ -423,7 +425,15 @@ int lt_session_add_magnet(LtSession *s, const char *uri, const char *save_path,
     if (metadata_only) {
       // Keep every file unselected when metadata arrives so no content piece
       // is fetched until the caller explicitly selects pieces.
+#if LIBTORRENT_VERSION_NUM >= 20008
       p.flags |= lt::torrent_flags::default_dont_download;
+#else
+      // libtorrent 2.0.5 has no default_dont_download. upload_mode blocks
+      // piece requests while still allowing metadata exchange; it is cleared
+      // in lt_session_set_piece_priorities after the caller's explicit piece
+      // selection is applied.
+      p.flags |= lt::torrent_flags::upload_mode;
+#endif
     }
     // Keep peers parsed from the magnet (x.pe) and append explicit ones.
     std::vector<lt::tcp::endpoint> extra;
@@ -439,6 +449,11 @@ int lt_session_add_magnet(LtSession *s, const char *uri, const char *save_path,
     }
     s->seed_mode = false;
     s->selective_zeroed = false;
+#if LIBTORRENT_VERSION_NUM < 20008
+    s->metadata_only_upload_mode = metadata_only != 0;
+#else
+    s->metadata_only_upload_mode = false;
+#endif
     // A magnet has no metadata yet, so it cannot be paused without also
     // blocking metadata exchange, and the zero-priority vector needs the
     // piece count from that metadata. It stays unpaused; the caller's first
@@ -557,6 +572,14 @@ int lt_session_set_piece_priorities(LtSession *s, const unsigned char *prioritie
       vec.emplace_back(static_cast<std::uint8_t>(priorities[i]));
     }
     s->th.prioritize_pieces(vec);
+#if LIBTORRENT_VERSION_NUM < 20008
+    // 2.0.5's metadata-only fallback starts in upload_mode; enable downloading
+    // only after the requested piece priorities are in place.
+    if (s->metadata_only_upload_mode) {
+      s->th.unset_flags(lt::torrent_flags::upload_mode);
+      s->metadata_only_upload_mode = false;
+    }
+#endif
     if (!s->started) {
       s->th.resume();
       s->started = true;
