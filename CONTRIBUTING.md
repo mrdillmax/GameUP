@@ -76,8 +76,8 @@ docker run --rm \
   -v "$PWD:/src:ro" -v "$PWD/out:/out" \
   archlinux:base-devel \
   bash /src/packaging/arch/build-in-container.sh \
-    --repo /src --out /out --version 0.1.0
-# -> out/gameup-0.1.0-1-x86_64.pkg.tar.zst
+    --repo /src --out /out --version 0.1.1
+# -> out/gameup-0.1.1-1-x86_64.pkg.tar.zst
 ```
 
 The release workflow can also run as a manual `workflow_dispatch` dry run: every job builds and smoke-checks its packages and uploads the merged `SHA256SUMS` artifact without publishing a GitHub Release. Pushing a `v*` tag publishes `dist/*` and `SHA256SUMS`. Start a dry run from the Actions tab or with `gh workflow run release.yml --ref master`.

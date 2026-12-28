@@ -13,7 +13,7 @@ building the same artifacts locally. It matches
 ## Versioning
 
 - The crate version lives in `Cargo.toml` (`package.version`, currently
-  `0.1.0`) and its resolved entry in `Cargo.lock`. Bump both together.
+  `0.1.1`) and its resolved entry in `Cargo.lock`. Bump both together.
 - On a `v*` tag push, the workflow derives the release version by stripping the
   leading `v` from the tag name (`v0.1.1` -> `0.1.1`); otherwise (manual
   `workflow_dispatch`) it reads `Cargo.toml`.
@@ -135,8 +135,8 @@ docker run --rm \
   -v "$PWD:/src:ro" -v "$PWD/out:/out" \
   archlinux:base-devel \
   bash /src/packaging/arch/build-in-container.sh \
-    --repo /src --out /out --version 0.1.0
-# -> out/gameup-0.1.0-1-x86_64.pkg.tar.zst
+    --repo /src --out /out --version 0.1.1
+# -> out/gameup-0.1.1-1-x86_64.pkg.tar.zst
 ```
 
 ### Windows zip (manual equivalent)

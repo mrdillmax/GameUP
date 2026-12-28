@@ -209,9 +209,17 @@ fn rpm_spec_template_has_metadata_and_install_paths() {
         "/usr/share/icons/hicolor/256x256/apps/gameup.png",
         "/usr/share/doc/gameup/README.md",
         "/usr/share/doc/gameup/README.uk.md",
+        "@LICENSE_INSTALL@",
+        "@LICENSE_FILE@",
     ] {
         assert_contains(&spec, needle, "packaging/rpm/gameup.spec.in");
     }
+    let script = read("packaging/linux/build-packages.sh");
+    assert_contains(
+        &script,
+        "s|@LICENSE_INSTALL@|${license_install}|",
+        "RPM LICENSE placeholder substitution",
+    );
 }
 
 #[test]

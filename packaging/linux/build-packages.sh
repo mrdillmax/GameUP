@@ -202,7 +202,17 @@ build_rpm() {
   install_package_binaries "$stage"
   install_common_assets "$stage"
   install_package_docs "$stage"
-  sed "s/@VERSION@/${VERSION}/g" "$RPM_SPEC_TEMPLATE" > "$spec"
+  local license_install=""
+  local license_file=""
+  if [[ -f "${REPO_ROOT}/LICENSE" ]]; then
+    license_install='install -m 0644 "%{gameup_stage}/usr/share/doc/gameup/LICENSE" %{buildroot}/usr/share/doc/gameup/LICENSE'
+    license_file='/usr/share/doc/gameup/LICENSE'
+  fi
+  sed \
+    -e "s/@VERSION@/${VERSION}/g" \
+    -e "s|@LICENSE_INSTALL@|${license_install}|" \
+    -e "s|@LICENSE_FILE@|${license_file}|" \
+    "$RPM_SPEC_TEMPLATE" > "$spec"
   rpmbuild --define "_topdir ${topdir}" --define "gameup_stage ${stage}" -bb "$spec"
   local rpm_file="${topdir}/RPMS/x86_64/gameup-${VERSION}-1.x86_64.rpm"
   [[ -f "$rpm_file" ]] || die "rpmbuild did not produce ${rpm_file}"

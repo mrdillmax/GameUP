@@ -4,8 +4,9 @@ Updated: 2026-12-28
 
 ## Current state
 
-P0.1 and T1–T25 are complete (capabilities C1–C26). The v0.1.1 version
-bump/release remains in PLAN.md (T26).
+P0.1 and T1–T25 are complete (capabilities C1–C26). T26 (v0.1.1 release) is
+in progress: version bumped to 0.1.1 in `Cargo.toml`/`Cargo.lock`, local gate
+passed, and the tag/release verification is pending.
 
 Implemented areas:
 
@@ -74,11 +75,14 @@ Implemented areas:
 
 ## In progress
 
-- None.
+- T26: version bumped to 0.1.1; local gate (`cargo clippy --all-targets -- -D
+  warnings`, `cargo test`, `cargo build --release --locked --bins`) passed;
+  tag `v0.1.1` and release verification pending.
 
 ## Next
 
-- T26: bump version to 0.1.1, run review/gate, tag and publish release.
+- Push `master`, tag/push `v0.1.1`, monitor the Release workflow, verify the
+  published release artifacts and `SHA256SUMS`, and record the outcome.
 
 ## Blocked / Open questions
 

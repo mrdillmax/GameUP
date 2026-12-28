@@ -33,6 +33,7 @@ install -m 0644 "%{gameup_stage}/usr/share/icons/hicolor/scalable/apps/gameup.sv
 install -m 0644 "%{gameup_stage}/usr/share/icons/hicolor/256x256/apps/gameup.png" %{buildroot}/usr/share/icons/hicolor/256x256/apps/gameup.png
 install -m 0644 "%{gameup_stage}/usr/share/doc/gameup/README.md" %{buildroot}/usr/share/doc/gameup/README.md
 install -m 0644 "%{gameup_stage}/usr/share/doc/gameup/README.uk.md" %{buildroot}/usr/share/doc/gameup/README.uk.md
+@LICENSE_INSTALL@
 
 %files
 %defattr(-,root,root,-)
@@ -43,4 +44,5 @@ install -m 0644 "%{gameup_stage}/usr/share/doc/gameup/README.uk.md" %{buildroot}
 /usr/share/icons/hicolor/256x256/apps/gameup.png
 /usr/share/doc/gameup/README.md
 /usr/share/doc/gameup/README.uk.md
+@LICENSE_FILE@
 %dir /usr/share/doc/gameup
