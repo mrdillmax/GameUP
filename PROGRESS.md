@@ -72,7 +72,10 @@ Implemented areas:
   desktop entry, icons, READMEs, release checksums, and `makepkg --printsrcinfo`
   `.SRCINFO`. The `aur` release job uploads the prepared trees on every run and
   on `v*` tags pushes both packages to `aur.archlinux.org` with pinned host keys
-  using the `AUR_SSH_PRIVATE_KEY` secret; manual runs never push.
+  using the `AUR_SSH_PRIVATE_KEY` secret; manual runs never push. Publication is
+  pending an AUR account (registration was temporarily closed) and the
+  `AUR_SSH_PRIVATE_KEY` repository secret, so the user READMEs do not advertise
+  AUR packages yet.
 - Docs: `SPEC.md`, `PLAN.md`, `PROGRESS.md`, `AGENTS.md`, `CODING_STANDARDS.md`,
   `CONTRIBUTING.md`, end-user `README.md` and `README.uk.md`, `docs/images/`
   banner and real TUI/GUI screenshots, `docs/tui-checklist.md`,

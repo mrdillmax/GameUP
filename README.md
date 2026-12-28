@@ -60,15 +60,6 @@ Linux offers several formats. All include both `gameup` (terminal UI) and `gameu
   sudo pacman -U gameup-VERSION-1-x86_64.pkg.tar.zst
   ```
 
-- **Arch Linux (AUR).** With an AUR helper, install the source package `gameup` (builds from the release tag) or the prebuilt package `gameup-bin` (downloads the release archive):
-
-  ```sh
-  yay -S gameup        # build from source
-  yay -S gameup-bin    # prebuilt binaries
-  ```
-
-  Both provide `gameup`, install the same desktop entry and icons, and are updated automatically by the release workflow.
-
 - **AppImage (CLI and GUI).** `gameup-VERSION-x86_64.AppImage` is the terminal UI and `gameup-gui-VERSION-x86_64.AppImage` is the desktop GUI. Both bundle the third-party shared libraries GameUP needs:
 
   ```sh

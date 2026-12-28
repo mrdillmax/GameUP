@@ -774,11 +774,13 @@ fn user_and_contributor_docs_describe_windows_installer_and_zip() {
             "gameup-VERSION-windows-x86_64-setup.exe",
             "gameup-VERSION-windows-x86_64.zip",
             "certutil -hashfile",
-            "yay -S gameup",
-            "yay -S gameup-bin",
         ] {
             assert_contains(&doc, needle, rel);
         }
+        assert!(
+            !doc.contains("yay -S gameup"),
+            "{rel} must not advertise AUR packages before they are published"
+        );
     }
 
     let contributing = read("CONTRIBUTING.md");
