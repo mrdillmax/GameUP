@@ -329,6 +329,7 @@ fn windows_installer_template_and_build_script_contract() {
         "@OUTPUT_DIR@",
         "ISCC",
         "Inno Setup 6",
+        "MSYS_NO_PATHCONV=1",
         "gameup.exe",
         "gameup-gui.exe",
         "gameup-${version}-windows-x86_64-setup.exe",

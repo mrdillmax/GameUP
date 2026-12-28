@@ -103,7 +103,8 @@ sed \
   "$template" > "$iss_file"
 
 iss_win="$(to_win_path "$iss_file")"
-"$iscc" /Q "$iss_win"
+# MSYS/Git Bash converts /Q into a path; keep option arguments literal.
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$iscc" /Q "$iss_win"
 
 installer="${out_dir}/gameup-${version}-windows-x86_64-setup.exe"
 [ -s "$installer" ] || die "installer was not produced: $installer"
