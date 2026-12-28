@@ -2,27 +2,25 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use gameup::diff::ChangeReason;
 use gameup::disk;
-use gameup::doctor::{self, CheckStatus, DoctorOptions, OperationLog};
 use gameup::filter::{FilterOptions, PARTIAL_WARNING};
+use gameup::fingerprint;
 use gameup::flow::{self, ShareRequest, ShareSessionEvent};
 use gameup::format::{human, human_signed};
 use gameup::history::{self, HistoryInfo};
 use gameup::lifecycle::{DeferredCleanup, TemporaryGuard, deferred_cleanup_registry_path};
+use gameup::lt::NetworkLimits;
 use gameup::profile::{Profile, ProfileOptions, ProfileStore, SourceDescriptor};
 use gameup::reinstall::{self, ArchiveFormat, ReinstallOptions};
 use gameup::settings::AppSettings;
 use gameup::share::{
     self, ShareCode, ShareEvent, ShareInfo, ShareOptions, ShareProgress, ShareUpdateReport,
 };
-use gameup::lt::NetworkLimits;
 use gameup::torrent::{self, Seeder, TorrentConfig, TorrentReader, TorrentSourceSpec};
 use gameup::updater::{self, PlanSummary, Progress, SelectiveOptions, UpdateEvent, UpdateReport};
 use gameup::verify::{self, VerificationReport};
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::path::PathBuf;
 use std::time::Duration;
 
 #[derive(Parser)]
@@ -34,10 +32,6 @@ use std::time::Duration;
              clean full reinstall (old folder removed, archive fully unpacked)."
 )]
 struct Cli {
-    /// Write an opt-in readable operation log to FILE (no log by default)
-    #[arg(long, global = true, value_name = "FILE")]
-    log: Option<PathBuf>,
-
     /// Interactive terminal UI (the default with no subcommand)
     #[command(subcommand)]
     command: Option<Command>,
@@ -69,27 +63,19 @@ enum Command {
     /// Save, list, remove, and launch named profiles (remembered target,
     /// source, prefix, and options)
     Profile(ProfileArgs),
-    /// Check environment, permissions, disk space, network port, and archive readability
+    /// Diagnose the local environment for 7-Zip, permissions, disk, and network
     Doctor(DoctorArgs),
 }
 
 #[derive(Args)]
 struct DoctorArgs {
-    /// Target directory whose permissions and free space should be checked
-    #[arg(long = "target-dir", visible_alias = "game-dir", value_name = "DIR")]
-    target_dir: Option<PathBuf>,
+    /// Write an opt-in readable diagnostic log to this path
+    #[arg(long = "log", value_name = "FILE")]
+    log: Option<PathBuf>,
 
-    /// Archive to check for readability
-    #[arg(long, value_name = "PATH")]
+    /// Check that a local archive is readable
+    #[arg(long = "archive", value_name = "PATH")]
     archive: Option<PathBuf>,
-
-    /// TCP listen port to test-bind (default: configured listen_port or a free port)
-    #[arg(long, value_name = "PORT")]
-    port: Option<u16>,
-
-    /// Path to the 7z executable to check
-    #[arg(long, value_name = "PATH")]
-    seven_zip: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -218,6 +204,11 @@ struct TargetArgs {
     /// include; opt-in partial install)
     #[arg(long = "exclude", value_name = "GLOB")]
     exclude_filters: Vec<String>,
+
+    /// Expected SHA-256 fingerprint of the local archive (or share code info
+    /// dictionary); fails loudly before changing the target on mismatch
+    #[arg(long = "sha256", value_name = "HEX")]
+    expected_sha256: Option<String>,
 
     #[command(flatten)]
     network: NetworkArgs,
@@ -468,154 +459,40 @@ struct SeedArgs {
     dht: bool,
 }
 
-static OPLOG: OnceLock<Mutex<Option<OperationLog>>> = OnceLock::new();
-static LOG_WARNED: AtomicBool = AtomicBool::new(false);
-
-fn init_log(path: Option<&Path>) -> Result<()> {
-    let log = match path {
-        Some(path) => Some(
-            OperationLog::create(path)
-                .with_context(|| format!("cannot open operation log '{}'", path.display()))?,
-        ),
-        None => None,
-    };
-    let _ = OPLOG.set(Mutex::new(log));
-    Ok(())
-}
-
-fn warn_log_error(err: &std::io::Error) {
-    if !LOG_WARNED.swap(true, Ordering::Relaxed) {
-        eprintln!("warning: operation log could not be written: {err}");
-    }
-}
-
-fn log_phase(phase: &str) {
-    if let Some(lock) = OPLOG.get()
-        && let Ok(mut guard) = lock.lock()
-        && let Some(log) = guard.as_mut()
-        && let Err(err) = log.phase(phase)
-    {
-        warn_log_error(&err);
-    }
-}
-
-fn log_line(kind: &str, message: &str) {
-    if let Some(lock) = OPLOG.get()
-        && let Ok(mut guard) = lock.lock()
-        && let Some(log) = guard.as_mut()
-        && let Err(err) = log.line(kind, message)
-    {
-        warn_log_error(&err);
-    }
-}
-
-fn finish_log() {
-    if let Some(lock) = OPLOG.get()
-        && let Ok(mut guard) = lock.lock()
-        && let Some(log) = guard.as_mut()
-        && let Err(err) = log.flush()
-    {
-        warn_log_error(&err);
-    }
-}
-
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    init_log(cli.log.as_deref())?;
-    let result = match cli.command {
+    match cli.command {
         // No subcommand: the interactive TUI over the same library core.
-        None => gameup::tui::app::run().context("interactive TUI failed"),
-        Some(Command::Plan(args)) => {
-            log_phase("command: plan");
-            cmd_plan(args.target)
-        }
-        Some(Command::Update(args)) => {
-            log_phase("command: update");
-            cmd_update(args)
-        }
-        Some(Command::Install(args)) => {
-            log_phase("command: install");
-            cmd_install(args)
-        }
-        Some(Command::Verify(args)) => {
-            log_phase("command: verify");
-            cmd_verify(args)
-        }
-        Some(Command::CreateTorrent(args)) => {
-            log_phase("command: create-torrent");
-            cmd_create_torrent(args)
-        }
-        Some(Command::Seed(args)) => {
-            log_phase("command: seed");
-            cmd_seed(args)
-        }
-        Some(Command::Share(args)) => {
-            log_phase("command: share");
-            cmd_share(args)
-        }
-        Some(Command::Cleanup) => {
-            log_phase("command: cleanup");
-            cmd_cleanup()
-        }
-        Some(Command::History(args)) => {
-            log_phase("command: history");
-            cmd_history(args)
-        }
-        Some(Command::Rollback(args)) => {
-            log_phase("command: rollback");
-            cmd_rollback(args)
-        }
-        Some(Command::Profile(args)) => {
-            log_phase("command: profile");
-            cmd_profile(args)
-        }
-        Some(Command::Doctor(args)) => {
-            log_phase("command: doctor");
-            cmd_doctor(args)
-        }
-    };
-    if let Err(err) = &result {
-        log_line("error", &err.to_string());
+        None => gameup::tui::app::run().context("interactive TUI failed")?,
+        Some(Command::Plan(args)) => cmd_plan(args.target)?,
+        Some(Command::Update(args)) => cmd_update(args)?,
+        Some(Command::Install(args)) => cmd_install(args)?,
+        Some(Command::Verify(args)) => cmd_verify(args)?,
+        Some(Command::CreateTorrent(args)) => cmd_create_torrent(args)?,
+        Some(Command::Seed(args)) => cmd_seed(args)?,
+        Some(Command::Share(args)) => cmd_share(args)?,
+        Some(Command::Cleanup) => cmd_cleanup()?,
+        Some(Command::History(args)) => cmd_history(args)?,
+        Some(Command::Rollback(args)) => cmd_rollback(args)?,
+        Some(Command::Profile(args)) => cmd_profile(args)?,
+        Some(Command::Doctor(args)) => cmd_doctor(args)?,
     }
-    finish_log();
-    result
+    Ok(())
 }
 
 fn cmd_doctor(args: DoctorArgs) -> Result<()> {
     let settings = load_settings();
-    let port = args
-        .port
-        .or_else(|| (settings.listen_port != 0).then_some(settings.listen_port));
-    let options = DoctorOptions {
-        seven_zip: args.seven_zip,
-        target_dir: args.target_dir,
-        archive: args.archive,
-        port,
-        config_dir: None,
-        cache_dir: None,
-    };
-    log_phase("running environment checks");
-    let report = doctor::run_doctor(&options);
-    for check in &report.checks {
-        println!("{} {}: {}", check.status.label(), check.name, check.message);
-        log_line(
-            if check.status == CheckStatus::Pass {
-                "check-pass"
-            } else {
-                "check-fail"
-            },
-            &format!("{}: {}", check.name, check.message),
-        );
+    let report =
+        gameup::doctor::run_doctor_with_options(args.archive.as_deref(), settings.listen_port);
+    let text = report.format_text();
+    print!("{text}");
+    if let Some(path) = args.log {
+        let log = format!("Phase: doctor-start\n{text}Phase: checks-complete\n");
+        std::fs::write(&path, log)
+            .with_context(|| format!("failed to write doctor log {}", path.display()))?;
+        println!("Log: {}", path.display());
     }
-    if report.is_ok() {
-        println!("Doctor: all {} check(s) passed.", report.checks.len());
-        Ok(())
-    } else {
-        bail!(
-            "doctor found {} failed check(s); fix the items marked FAIL above",
-            report.failure_count()
-        );
-    }
+    Ok(())
 }
 
 fn cmd_profile(args: ProfileArgs) -> Result<()> {
@@ -652,7 +529,9 @@ fn profile_save(args: ProfileSaveArgs) -> Result<()> {
     } else if let Some(code) = args.share_code {
         SourceDescriptor::ShareCode(code)
     } else {
-        bail!("a source is required: --archive <PATH>, --torrent <FILE|MAGNET>, or --share-code <CODE>");
+        bail!(
+            "a source is required: --archive <PATH>, --torrent <FILE|MAGNET>, or --share-code <CODE>"
+        );
     };
     let settings = load_settings();
     let net = resolve_network(&args.network, &settings);
@@ -685,15 +564,6 @@ fn profile_save(args: ProfileSaveArgs) -> Result<()> {
     store
         .save(&path)
         .with_context(|| format!("cannot write profiles '{}'", path.display()))?;
-    log_line(
-        "profile",
-        &format!(
-            "saved profile '{}': {} -> {}",
-            profile.name,
-            profile.source.text(),
-            profile.target_dir.display()
-        ),
-    );
     println!(
         "Saved profile '{}': {} -> {}",
         profile.name,
@@ -754,7 +624,6 @@ fn profile_remove(name: &str) -> Result<()> {
     store
         .save(&path)
         .with_context(|| format!("cannot write profiles '{}'", path.display()))?;
-    log_line("profile", &format!("removed profile '{}'", removed.name));
     println!("Removed profile '{}'.", removed.name);
     Ok(())
 }
@@ -787,6 +656,7 @@ fn profile_to_target(profile: &Profile) -> TargetArgs {
         confirm_low_space_risk: options.low_space,
         include_filters: options.include_filters.clone(),
         exclude_filters: options.exclude_filters.clone(),
+        expected_sha256: None,
         network: NetworkArgs {
             download_limit: Some(options.download_limit_kib),
             upload_limit: Some(options.upload_limit_kib),
@@ -800,12 +670,10 @@ fn profile_run(name: &str, run: ProfileRun) -> Result<()> {
     let path = ProfileStore::default_path();
     let store = ProfileStore::load_optional(&path)
         .with_context(|| format!("cannot read profiles '{}'", path.display()))?;
-    let profile = store.get(name).cloned().ok_or_else(|| {
-        anyhow::anyhow!(
-            "profile '{name}' not found in '{}'",
-            path.display()
-        )
-    })?;
+    let profile = store
+        .get(name)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("profile '{name}' not found in '{}'", path.display()))?;
     profile.check_paths()?;
     let target = profile_to_target(&profile);
     match run {
@@ -899,10 +767,7 @@ fn share_options(target: &TargetArgs) -> ShareOptions {
 }
 
 fn share_progress() -> ShareProgress {
-    ShareProgress::new(|event| {
-        log_share_event(event);
-        print_share_event(event);
-    })
+    ShareProgress::new(print_share_event)
 }
 
 fn resolve_torrent_spec(target: &TargetArgs) -> Result<TorrentSourceSpec> {
@@ -994,7 +859,11 @@ fn cmd_history(args: HistoryArgs) -> Result<()> {
             println!(
                 "Cleared {} rollback history entr{} ({} bytes freed).",
                 report.removed_entries,
-                if report.removed_entries == 1 { "y" } else { "ies" },
+                if report.removed_entries == 1 {
+                    "y"
+                } else {
+                    "ies"
+                },
                 report.bytes_freed
             );
         }
@@ -1034,16 +903,6 @@ fn print_history(info: &HistoryInfo) {
 fn cmd_rollback(args: RollbackArgs) -> Result<()> {
     let root = history::default_root();
     let report = history::rollback(&root, &args.target_dir)?;
-    log_line(
-        "rollback",
-        &format!(
-            "restored {} file(s), {} bytes; removed {} added file(s); freed {} bytes",
-            report.restored_files,
-            report.bytes_restored,
-            report.removed_added,
-            report.history_bytes_freed
-        ),
-    );
     println!(
         "Restored {} file(s) ({} bytes restored); removed {} file(s) added by the update; \
          freed {} history bytes.",
@@ -1080,14 +939,6 @@ fn cmd_cleanup() -> Result<()> {
             });
         }
     }
-    log_line(
-        "cleanup",
-        &format!(
-            "freed {} bytes from {} deferred item(s)",
-            report.bytes_freed,
-            report.removed_items.len()
-        ),
-    );
     println!(
         "Cleaned {} bytes from {} deferred items.",
         report.bytes_freed,
@@ -1116,7 +967,9 @@ fn load_settings() -> AppSettings {
 
 fn resolve_network(network: &NetworkArgs, settings: &AppSettings) -> ResolvedNetwork {
     ResolvedNetwork {
-        download_limit_kib: network.download_limit.unwrap_or(settings.download_limit_kib),
+        download_limit_kib: network
+            .download_limit
+            .unwrap_or(settings.download_limit_kib),
         upload_limit_kib: network.upload_limit.unwrap_or(settings.upload_limit_kib),
         max_connections: network.max_connections.unwrap_or(settings.max_connections),
         listen_port: network.listen_port.unwrap_or(settings.listen_port),
@@ -1159,8 +1012,7 @@ fn torrent_config(
         upload_limit: limits.upload_limit,
         max_connections: limits.max_connections,
         timeout: Duration::from_secs(target.timeout.max(1)),
-        resume_root: (resume.resume || resume.discard_resume)
-            .then(gameup::resume::default_root),
+        resume_root: (resume.resume || resume.discard_resume).then(gameup::resume::default_root),
         discard_resume: resume.discard_resume,
         cancel: None,
     })
@@ -1204,9 +1056,42 @@ fn reject_share_filters(target: &TargetArgs) -> Result<()> {
     Ok(())
 }
 
+fn verify_expected_sha256(target: &TargetArgs, print_digest: bool) -> Result<()> {
+    let expected = target
+        .expected_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(archive) = &target.archive {
+        let digest = if let Some(expected) = expected {
+            fingerprint::verify_file_sha256(archive, expected)?
+        } else if print_digest {
+            fingerprint::compute_file_sha256(archive)?
+        } else {
+            return Ok(());
+        };
+        if print_digest {
+            println!("SHA-256 fingerprint: {digest}");
+        }
+        return Ok(());
+    }
+    if let Some(code_text) = &target.share_code {
+        if let Some(expected) = expected {
+            let code = ShareCode::decode(code_text)?;
+            fingerprint::verify_sha256_match(expected, code.sha256())?;
+        }
+        return Ok(());
+    }
+    if expected.is_some() {
+        bail!("--sha256 verification applies to local archive files and share codes, not torrent sources");
+    }
+    Ok(())
+}
+
 fn cmd_plan(target: TargetArgs) -> Result<()> {
     require_source(&target)?;
     filter_options(&target).validate()?;
+    verify_expected_sha256(&target, true)?;
     if let Some(code_text) = &target.share_code {
         reject_share_filters(&target)?;
         let code = ShareCode::decode(code_text)?;
@@ -1224,12 +1109,8 @@ fn cmd_plan(target: TargetArgs) -> Result<()> {
     }
     let progress = make_progress(true);
     if let Some(archive) = &target.archive {
-        let format = reinstall::detect_format(archive)?;
-        match format {
-            ArchiveFormat::Zip
-                if !target.force_reinstall
-                    && reinstall::can_selectively_update_archive(&format, archive) =>
-            {
+        match reinstall::detect_format(archive)? {
+            ArchiveFormat::Zip if !target.force_reinstall => {
                 updater::plan_from_local_archive(
                     archive,
                     &target.target_dir,
@@ -1238,7 +1119,6 @@ fn cmd_plan(target: TargetArgs) -> Result<()> {
                 )?;
             }
             _ => {
-                log_phase("plan full reinstall");
                 let plan = reinstall::plan_reinstall(
                     archive,
                     &target.target_dir,
@@ -1246,17 +1126,6 @@ fn cmd_plan(target: TargetArgs) -> Result<()> {
                 )?;
                 println!("Full reinstall ({}) planned:", plan.format.label());
                 println!("  Reason: {}", plan.reason);
-                log_line(
-                    "plan",
-                    &format!(
-                        "full reinstall ({}): {} new, {} modified, {} deleted, {} unchanged",
-                        plan.format.label(),
-                        plan.plan.new_files(),
-                        plan.plan.modified_files(),
-                        plan.plan.delete_files.len(),
-                        plan.plan.unchanged_count
-                    ),
-                );
                 print_plan(&plan.plan, true);
             }
         }
@@ -1298,12 +1167,6 @@ fn cmd_plan(target: TargetArgs) -> Result<()> {
              perform a clean reinstall (old target folder removed, archive fully unpacked). Showing \
              the exact change list requires the archive; run `gameup update` (or `gameup plan \
              --archive <path>` on a downloaded copy)."
-        );
-        log_line(
-            "plan",
-            &format!(
-                "{label} archive in torrent: {why}; full archive reinstall required"
-            ),
         );
         let filters = filter_options(&target);
         if filters.is_active() {
@@ -1354,6 +1217,7 @@ fn cmd_update(args: UpdateArgs) -> Result<()> {
     if dry_run {
         return cmd_plan(target);
     }
+    verify_expected_sha256(&target, false)?;
     if target.share_code.is_some() {
         receive_share_code(&target)?;
         return Ok(());
@@ -1361,12 +1225,8 @@ fn cmd_update(args: UpdateArgs) -> Result<()> {
     let progress = make_progress(true);
 
     if let Some(archive) = &target.archive {
-        let format = reinstall::detect_format(archive)?;
-        match format {
-            ArchiveFormat::Zip
-                if !target.force_reinstall
-                    && reinstall::can_selectively_update_archive(&format, archive) =>
-            {
+        match reinstall::detect_format(archive)? {
+            ArchiveFormat::Zip if !target.force_reinstall => {
                 updater::selective_update_from_archive(
                     archive,
                     &target.target_dir,
@@ -1418,6 +1278,7 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
     } = args;
     require_source(&target)?;
     filter_options(&target).validate()?;
+    verify_expected_sha256(&target, false)?;
     match std::fs::metadata(&target.target_dir) {
         Ok(meta) if meta.is_dir() => {
             let non_empty = std::fs::read_dir(&target.target_dir)
@@ -1447,11 +1308,8 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
     }
     let progress = make_progress(true);
     if let Some(archive) = &target.archive {
-        let format = reinstall::detect_format(archive)?;
-        match format {
-            ArchiveFormat::Zip
-                if !force && reinstall::can_selectively_update_archive(&format, archive) =>
-            {
+        match reinstall::detect_format(archive)? {
+            ArchiveFormat::Zip if !force => {
                 let mut options = selective_options(&target);
                 options.delete_orphans = true;
                 updater::selective_update_from_archive(
@@ -1497,34 +1355,16 @@ fn cmd_install(args: InstallArgs) -> Result<()> {
 fn cmd_verify(args: VerifyArgs) -> Result<()> {
     let target = args.target;
     require_source(&target)?;
-    log_phase("verify target against source");
     let report = verify_target(&target)?;
     print_verification(&report);
-    log_line(
-        "verify",
-        &format!(
-            "checked {} file(s), found {} problem(s)",
-            report.checked_files,
-            report.problem_count()
-        ),
-    );
     if args.repair && !report.is_clean() {
         println!(
             "Repairing {} file(s) through the update pipeline...",
             report.problem_count()
         );
-        log_phase("repair affected files through update pipeline");
         repair_target(&target)?;
         let after = verify_target(&target)?;
         print_verification(&after);
-        log_line(
-            "verify",
-            &format!(
-                "after repair: checked {} file(s), found {} problem(s)",
-                after.checked_files,
-                after.problem_count()
-            ),
-        );
         if !after.is_clean() {
             bail!(
                 "verification still reports {} problem(s) after repair",
@@ -1537,6 +1377,7 @@ fn cmd_verify(args: VerifyArgs) -> Result<()> {
 
 fn verify_target(target: &TargetArgs) -> Result<VerificationReport> {
     filter_options(target).validate()?;
+    verify_expected_sha256(target, false)?;
     if let Some(code_text) = &target.share_code {
         reject_share_filters(target)?;
         let code = ShareCode::decode(code_text)?;
@@ -1762,20 +1603,8 @@ fn cmd_share(args: ShareArgs) -> Result<()> {
             .with_context(|| format!("cannot write '{}'", out.display()))?;
         println!("Saved torrent: {}", out.display());
     }
-    log_line(
-        "share",
-        &format!(
-            "prepared '{}': {} file(s), {}, {} piece(s), SHA-256 fingerprint {}",
-            prepared.info.name,
-            prepared.info.files,
-            human(prepared.info.total_size),
-            prepared.info.num_pieces,
-            prepared.info.sha256
-        ),
-    );
     print_share_info(&prepared.info);
     if args.no_seed {
-        log_line("share", "not seeding (--no-seed)");
         println!("Not seeding (--no-seed).");
         return Ok(());
     }
@@ -1784,14 +1613,6 @@ fn cmd_share(args: ShareArgs) -> Result<()> {
     flow::run_share(&prepared, &req, &stopping, |event| match event {
         ShareSessionEvent::Ready(_) => {}
         ShareSessionEvent::Status(status) => {
-            log_line(
-                "seed",
-                &format!(
-                    "peers {}, uploaded {}",
-                    status.peers,
-                    human(status.uploaded)
-                ),
-            );
             println!(
                 "Peers connected: {} | uploaded {} | state {}",
                 status.peers,
@@ -1950,124 +1771,7 @@ fn print_share_report(report: &ShareUpdateReport) {
 }
 
 fn make_progress(orphans_checked: bool) -> Progress {
-    Progress::new(move |event| {
-        log_update_event(event);
-        print_event(event, orphans_checked);
-    })
-}
-
-fn log_update_event(event: &UpdateEvent) {
-    match event {
-        UpdateEvent::ParsingArchive => log_phase("read ZIP tail / central directory"),
-        UpdateEvent::TorrentMetadata {
-            archive_size,
-            pieces_total,
-            ..
-        } => log_line(
-            "torrent",
-            &format!("metadata ready: {pieces_total} pieces, {} archive", human(*archive_size)),
-        ),
-        UpdateEvent::Plan(plan) => log_line(
-            "plan",
-            &format!(
-                "{} new, {} modified, {} deleted, {} unchanged",
-                plan.new_files(),
-                plan.modified_files(),
-                plan.delete_files.len(),
-                plan.unchanged_count
-            ),
-        ),
-        UpdateEvent::DeletionWarning { files } => log_line(
-            "warning",
-            &format!("{} local file(s) absent from the archive", files.len()),
-        ),
-        UpdateEvent::FileStarted { path, .. } => {
-            log_line("write", &path.display().to_string())
-        }
-        UpdateEvent::FileFinished { path, .. } => {
-            log_line("written", &path.display().to_string())
-        }
-        UpdateEvent::FileDeleted { path } => log_line("delete", &path.display().to_string()),
-        UpdateEvent::FileKept { path } => log_line("keep", &path.display().to_string()),
-        UpdateEvent::ReinstallDownload {
-            archive_size,
-            format,
-        } => log_phase(&format!(
-            "download full {format} archive ({} bytes) for reinstall",
-            archive_size
-        )),
-        UpdateEvent::ReinstallPlanned { plan, format, .. } => log_line(
-            "plan",
-            &format!(
-                "reinstall ({format}): {} new, {} modified, {} deleted, {} unchanged",
-                plan.new_files(),
-                plan.modified_files(),
-                plan.delete_files.len(),
-                plan.unchanged_count
-            ),
-        ),
-        UpdateEvent::ExtractStarted {
-            total_entries,
-            total_bytes,
-        } => log_phase(&format!(
-            "extract full archive into staging ({total_entries} entries, {total_bytes} bytes)"
-        )),
-        UpdateEvent::ReinstallComplete {
-            extracted_entries,
-            total_bytes,
-        } => log_phase(&format!(
-            "swap extracted tree into place ({extracted_entries} entries, {total_bytes} bytes)"
-        )),
-        UpdateEvent::Complete(report) => log_line(
-            "complete",
-            &format!(
-                "{} file(s) written, {} bytes written, {} deleted, {} kept",
-                report.files_written,
-                report.bytes_written,
-                report.files_deleted,
-                report.files_kept.len()
-            ),
-        ),
-    }
-}
-
-fn log_share_event(event: &ShareEvent) {
-    match event {
-        ShareEvent::Metadata {
-            files, total_size, ..
-        } => log_line(
-            "metadata",
-            &format!("{} file(s), {} total", files, human(*total_size)),
-        ),
-        ShareEvent::Plan(plan) => log_line(
-            "plan",
-            &format!(
-                "{} file(s) to write, {} deleted, {} unchanged",
-                plan.changed.len(),
-                plan.delete_list.files.len(),
-                plan.unchanged_count
-            ),
-        ),
-        ShareEvent::DeletionWarning { files } => log_line(
-            "warning",
-            &format!("{} local file(s) absent from the share", files.len()),
-        ),
-        ShareEvent::FileStarted { path, .. } => log_line("write", &path.display().to_string()),
-        ShareEvent::FileFinished { path, .. } => log_line("written", &path.display().to_string()),
-        ShareEvent::FileDeleted { path } => log_line("delete", &path.display().to_string()),
-        ShareEvent::FileKept { path } => log_line("keep", &path.display().to_string()),
-        ShareEvent::Complete(report) => log_line(
-            "complete",
-            &format!(
-                "{} file(s) written, {} bytes written, {} deleted, {} skipped, {} piece(s) downloaded",
-                report.files_written,
-                report.bytes_written,
-                report.files_deleted,
-                report.files_skipped,
-                report.pieces_downloaded
-            ),
-        ),
-    }
+    Progress::new(move |event| print_event(event, orphans_checked))
 }
 
 fn print_event(event: &UpdateEvent, orphans_checked: bool) {
@@ -2179,6 +1883,9 @@ fn print_event(event: &UpdateEvent, orphans_checked: bool) {
 }
 
 fn print_plan(plan: &PlanSummary, orphans_checked: bool) {
+    if let Some(sha256) = &plan.archive_sha256 {
+        println!("SHA-256 fingerprint: {sha256}");
+    }
     if plan.filters.is_active() {
         println!("Filters: {}", plan.filters.describe());
         println!("Warning: {PARTIAL_WARNING}");

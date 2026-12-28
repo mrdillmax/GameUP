@@ -81,12 +81,6 @@ pub enum ReinstallError {
     },
     #[error("unexpected archive tool output: {0}")]
     UnexpectedOutput(String),
-    #[error("missing archive volume '{0}'")]
-    MissingVolume(PathBuf),
-    #[error(
-        "multi-volume archive '{archive}' is incomplete or a volume is missing: {detail}"
-    )]
-    IncompleteVolumes { archive: PathBuf, detail: String },
     #[error("diff error: {0}")]
     Diff(#[from] diff::DiffError),
     #[error(transparent)]
@@ -168,221 +162,6 @@ pub struct ReinstallReport {
     pub files_kept: Vec<PathBuf>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VolumeKind {
-    /// Split archive volumes such as `app.7z.001`, `.002`, ...
-    Numbered,
-    /// Multi-part RAR volumes such as `app.part1.rar`, `.part2.rar`.
-    RarParts,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct VolumeInfo {
-    kind: VolumeKind,
-    parent: PathBuf,
-    /// Base file name without the volume suffix (`app.7z` or `app`).
-    base: String,
-    width: usize,
-    index: u32,
-}
-
-impl VolumeInfo {
-    fn path(&self, index: u32) -> PathBuf {
-        let name = match self.kind {
-            VolumeKind::Numbered => format!("{}.{index:0width$}", self.base, width = self.width),
-            VolumeKind::RarParts => format!(
-                "{}.part{index:0width$}.rar",
-                self.base,
-                width = self.width
-            ),
-        };
-        self.parent.join(name)
-    }
-
-    fn same_set(&self, other: &VolumeInfo) -> bool {
-        self.kind == other.kind && self.parent == other.parent && self.base == other.base
-    }
-}
-
-fn parse_volume_filename(name: &str) -> Option<VolumeInfo> {
-    let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".rar") {
-        let stem = &name[..name.len() - 4];
-        if let Some((base, part)) = stem.rsplit_once('.')
-            && part.len() > 4
-            && part[..4].eq_ignore_ascii_case("part")
-            && part[4..].bytes().all(|b| b.is_ascii_digit())
-        {
-            let digits = &part[4..];
-            let index = digits.parse::<u32>().ok().filter(|i| *i > 0)?;
-            return Some(VolumeInfo {
-                kind: VolumeKind::RarParts,
-                parent: PathBuf::new(),
-                base: base.to_string(),
-                width: digits.len(),
-                index,
-            });
-        }
-    }
-    let (base, digits) = name.rsplit_once('.')?;
-    if digits.len() < 3 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let base_lower = base.to_ascii_lowercase();
-    if !(base_lower.ends_with(".zip")
-        || base_lower.ends_with(".7z")
-        || base_lower.ends_with(".rar"))
-    {
-        return None;
-    }
-    let index = digits.parse::<u32>().ok().filter(|i| *i > 0)?;
-    Some(VolumeInfo {
-        kind: VolumeKind::Numbered,
-        parent: PathBuf::new(),
-        base: base.to_string(),
-        width: digits.len(),
-        index,
-    })
-}
-
-fn volume_info(path: &Path) -> Option<VolumeInfo> {
-    let name = path.file_name()?.to_str()?;
-    let mut info = parse_volume_filename(name)?;
-    info.parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
-    Some(info)
-}
-
-/// Whether a local archive is a plain single-file ZIP eligible for selective
-/// updates (split ZIP volumes must go through the reinstall path).
-pub fn can_selectively_update_archive(format: &ArchiveFormat, path: &Path) -> bool {
-    *format == ArchiveFormat::Zip && !is_multi_volume_path(path)
-}
-
-/// Whether this path names one volume of a supported split archive
-/// (`.7z.001` / `.zip.001` / `.rar.001` or `.partN.rar`).
-pub fn is_multi_volume_path(path: &Path) -> bool {
-    volume_info(path).is_some()
-}
-
-fn max_volume_index(info: &VolumeInfo) -> u32 {
-    let mut max = info.index;
-    if let Ok(entries) = fs::read_dir(&info.parent) {
-        for entry in entries.flatten() {
-            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-                continue;
-            };
-            let Some(other) = parse_volume_filename(&name) else {
-                continue;
-            };
-            let mut other = other;
-            other.parent = info.parent.clone();
-            if info.same_set(&other) {
-                max = max.max(other.index);
-            }
-        }
-    }
-    max
-}
-
-/// Fail with a clear missing-volume error when a split archive has a gap in
-/// its numbering. A missing final volume cannot be inferred from names alone;
-/// that case is reported by the archive tool and mapped to
-/// [`ReinstallError::IncompleteVolumes`].
-pub fn validate_volumes(path: &Path) -> Result<(), ReinstallError> {
-    let Some(info) = volume_info(path) else {
-        return Ok(());
-    };
-    let max = max_volume_index(&info);
-    for index in 1..=max {
-        let expected = info.path(index);
-        if !expected.is_file() {
-            return Err(ReinstallError::MissingVolume(expected));
-        }
-    }
-    Ok(())
-}
-
-/// Files that make up an archive in hash/extraction order: all volumes for a
-/// split archive, or the single archive itself.
-pub fn archive_hash_files(path: &Path) -> Vec<PathBuf> {
-    if let Some(info) = volume_info(path) {
-        let max = max_volume_index(&info);
-        return (1..=max).map(|index| info.path(index)).collect();
-    }
-    vec![path.to_path_buf()]
-}
-
-fn archive_total_size(path: &Path) -> Result<u64, ReinstallError> {
-    if let Some(info) = volume_info(path) {
-        let max = max_volume_index(&info);
-        let mut total = 0u64;
-        for index in 1..=max {
-            let volume = info.path(index);
-            match fs::metadata(&volume) {
-                Ok(meta) => total = total.saturating_add(meta.len()),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    return Err(ReinstallError::MissingVolume(volume));
-                }
-                Err(err) => return Err(ReinstallError::Io(err)),
-            }
-        }
-        return Ok(total);
-    }
-    Ok(fs::metadata(path)?.len())
-}
-
-fn volume_tool_error(
-    archive: &Path,
-    tool: &str,
-    code: Option<i32>,
-    stderr: String,
-    stdout: String,
-) -> ReinstallError {
-    let combined = format!("{stderr}\n{stdout}");
-    let combined_lower = combined.to_ascii_lowercase();
-    let known_reason = combined.contains("Unexpected end of archive")
-        || combined_lower.contains("missing volume")
-        || combined_lower.contains("cannot open the file as");
-    // 7-Zip's split-ZIP listing can exit 2 with only a partial listing on
-    // stdout and no error text when the final volume is missing.
-    let silent_partial_listing = stderr.trim().is_empty() && !stdout.trim().is_empty();
-    if is_multi_volume_path(archive) && (known_reason || silent_partial_listing) {
-        let detail = if known_reason {
-            combined
-                .lines()
-                .map(str::trim)
-                .find(|line| {
-                    let lower = line.to_ascii_lowercase();
-                    lower.contains("unexpected end")
-                        || lower.contains("missing volume")
-                        || lower.contains("cannot open the file as")
-                })
-                .or_else(|| combined.lines().map(str::trim).find(|l| !l.is_empty()))
-                .unwrap_or("archive tool could not read all volumes")
-                .to_string()
-        } else {
-            format!(
-                "archive tool exited with code {} while listing/extracting and stopped before \
-                 reading all volumes; the archive is truncated or a volume is missing",
-                code.map(|c| c.to_string()).unwrap_or_else(|| "?".into())
-            )
-        };
-        return ReinstallError::IncompleteVolumes {
-            archive: archive.to_path_buf(),
-            detail,
-        };
-    }
-    ReinstallError::ToolFailed {
-        tool: tool.to_string(),
-        code,
-        stderr,
-    }
-}
-
 /// Identify the archive format from its leading magic bytes.
 pub fn detect_format_magic(magic: &[u8]) -> Option<ArchiveFormat> {
     if magic.starts_with(b"Rar!\x1a\x07") {
@@ -402,60 +181,105 @@ pub fn detect_format_magic(magic: &[u8]) -> Option<ArchiveFormat> {
 
 /// Detect the archive format from magic bytes, with a filename extension
 /// fallback when the magic is inconclusive.
+fn numbered_volume(path: &Path) -> Option<(String, u32, u32)> {
+    let name = path.file_name()?.to_str()?;
+    let lower = name.to_ascii_lowercase();
+    let dot = lower.rfind('.')?;
+    let suffix = &lower[dot + 1..];
+    if suffix.len() != 3 || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number = suffix.parse::<u32>().ok()?;
+    let stem = &name[..dot];
+    Some((stem.to_string(), number, suffix.len() as u32))
+}
+
+fn validate_volume_set(path: &Path) -> Result<(), ReinstallError> {
+    let Some((stem, first, width)) = numbered_volume(path) else {
+        return Ok(());
+    };
+    if first != 1 {
+        return Ok(());
+    }
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+
+    let mut highest = first;
+    for number in first..=9999 {
+        let candidate = parent.join(format!("{stem}.{:0width$}", number, width = width as usize));
+        if candidate.exists() {
+            highest = number;
+        }
+    }
+
+    for number in first..=highest {
+        let candidate = parent.join(format!("{stem}.{:0width$}", number, width = width as usize));
+        if !candidate.exists() {
+            return Err(ReinstallError::Unsupported(format!(
+                "missing archive volume '{}' (volume set is incomplete)",
+                candidate.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn detect_format(path: &Path) -> Result<ArchiveFormat, ReinstallError> {
+    let lower = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let split_zip = lower.rsplit('.').next().is_some_and(|suffix| {
+        (suffix.len() == 3
+            && suffix.starts_with('z')
+            && suffix[1..].bytes().all(|b| b.is_ascii_digit()))
+            || (lower.contains(".zip.")
+                && suffix.len() == 3
+                && suffix.bytes().all(|b| b.is_ascii_digit()))
+    });
+    if split_zip {
+        return Err(ReinstallError::Unsupported(format!(
+            "split ZIP is not supported by the 7-Zip reinstall path ('{}'); use a complete ZIP archive",
+            path.display()
+        )));
+    }
+
     let mut file = File::open(path)?;
     let mut magic = [0u8; 6];
     let n = file.read(&mut magic)?;
-    let format = if let Some(format) = detect_format_magic(&magic[..n]) {
-        format
-    } else {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_lowercase());
-        match ext.as_deref() {
-            Some("zip") => ArchiveFormat::Zip,
-            Some("7z") => ArchiveFormat::SevenZip,
-            Some("rar") => ArchiveFormat::Rar,
-            _ => path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(format_from_name)
-                .ok_or_else(|| {
-                    ReinstallError::Unsupported(format!(
-                        "'{}' is not a recognized archive (expected ZIP, 7z or RAR)",
-                        path.display()
-                    ))
-                })?,
-        }
-    };
-    validate_volumes(path)?;
-    Ok(format)
+    if let Some(format) = detect_format_magic(&magic[..n]) {
+        return Ok(format);
+    }
+    if lower.ends_with(".zip") {
+        return Ok(ArchiveFormat::Zip);
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("001") if lower.contains(".7z.") => Ok(ArchiveFormat::SevenZip),
+        Some("001") if lower.contains(".rar.") => Ok(ArchiveFormat::Rar),
+        Some("zip") => Ok(ArchiveFormat::Zip),
+        Some("7z") => Ok(ArchiveFormat::SevenZip),
+        Some("rar") => Ok(ArchiveFormat::Rar),
+        _ => Err(ReinstallError::Unsupported(format!(
+            "'{}' is not a recognized archive (expected ZIP, 7z or RAR)",
+            path.display()
+        ))),
+    }
 }
 
-/// Guess the archive format from a filename (including split-volume names
-/// such as `.7z.001` or `.part1.rar`). Used to avoid fetching content pieces
-/// just to probe the leading magic bytes of a torrent archive.
+/// Guess the archive format from a filename extension (used to avoid fetching
+/// content pieces just to probe the leading magic bytes of a torrent archive).
 pub fn format_from_name(name: &str) -> Option<ArchiveFormat> {
-    if let Some(info) = parse_volume_filename(name) {
-        let lower = info.base.to_ascii_lowercase();
-        if lower.ends_with(".zip") {
-            return Some(ArchiveFormat::Zip);
-        }
-        if lower.ends_with(".7z") {
-            return Some(ArchiveFormat::SevenZip);
-        }
-        if lower.ends_with(".rar") || info.kind == VolumeKind::RarParts {
-            return Some(ArchiveFormat::Rar);
-        }
-        return None;
-    }
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".zip") {
         Some(ArchiveFormat::Zip)
-    } else if lower.ends_with(".7z") {
+    } else if lower.ends_with(".7z") || lower.contains(".7z.") {
         Some(ArchiveFormat::SevenZip)
-    } else if lower.ends_with(".rar") {
+    } else if lower.ends_with(".rar") || lower.contains(".rar.") {
         Some(ArchiveFormat::Rar)
     } else {
         None
@@ -488,7 +312,7 @@ pub fn list_archive(
     archive: &Path,
     tools: &ToolConfig,
 ) -> Result<Vec<ListedEntry>, ReinstallError> {
-    validate_volumes(archive)?;
+    validate_volume_set(archive)?;
     let out = run_tool(
         &tools.seven_zip,
         &[
@@ -501,15 +325,11 @@ pub fn list_archive(
         ],
     )?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        return Err(volume_tool_error(
-            archive,
-            &tool_name(&tools.seven_zip),
-            out.status.code(),
-            stderr,
-            stdout,
-        ));
+        return Err(ReinstallError::ToolFailed {
+            tool: tool_name(&tools.seven_zip),
+            code: out.status.code(),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        });
     }
     parse_7z_slt(&String::from_utf8_lossy(&out.stdout))
 }
@@ -602,6 +422,7 @@ pub fn plan_reinstall(
     game_dir: &Path,
     options: &ReinstallOptions,
 ) -> Result<ReinstallPlan, ReinstallError> {
+    validate_volume_set(archive)?;
     let format = detect_format(archive)?;
     plan_reinstall_with_format(archive, format, game_dir, options)
 }
@@ -613,7 +434,7 @@ fn plan_reinstall_with_format(
     options: &ReinstallOptions,
 ) -> Result<ReinstallPlan, ReinstallError> {
     let listed = list_archive(archive, &options.tools)?;
-    let archive_size = archive_total_size(archive)?;
+    let archive_size = fs::metadata(archive)?.len();
     let total_entries = listed.len();
     let total_uncompressed = listed.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
     let zip_entries: Vec<ZipEntry> = listed
@@ -916,6 +737,7 @@ pub fn reinstall_archive(
     options: &ReinstallOptions,
     progress: &Progress,
 ) -> Result<ReinstallReport, ReinstallError> {
+    validate_volume_set(archive)?;
     let format = detect_format(archive)?;
     let plan = plan_reinstall_with_format(archive, format, game_dir, options)?;
     let mut effective_options = options.clone();
@@ -1002,7 +824,6 @@ pub fn reinstall_archive(
     });
 
     // --- Extract the whole archive into staging --------------------------
-    validate_volumes(archive)?;
     let out = run_tool(
         &options.tools.seven_zip,
         &[
@@ -1018,15 +839,11 @@ pub fn reinstall_archive(
         ],
     )?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        return Err(volume_tool_error(
-            archive,
-            &tool_name(&options.tools.seven_zip),
-            out.status.code(),
-            stderr,
-            stdout,
-        ));
+        return Err(ReinstallError::ToolFailed {
+            tool: tool_name(&options.tools.seven_zip),
+            code: out.status.code(),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        });
     }
 
     // Locate the extracted content root.
@@ -1176,54 +993,58 @@ CRC = 3610A686
     }
 
     #[test]
-    fn recognizes_split_volume_names_and_formats() {
-        assert!(is_multi_volume_path(Path::new("/tmp/app.7z.001")));
-        assert!(is_multi_volume_path(Path::new("/tmp/app.zip.002")));
-        assert!(is_multi_volume_path(Path::new("/tmp/app.rar.003")));
-        assert!(is_multi_volume_path(Path::new("/tmp/app.part1.rar")));
-        assert!(is_multi_volume_path(Path::new("/tmp/app.part02.rar")));
-        assert!(!is_multi_volume_path(Path::new("/tmp/app.7z")));
-        assert!(!is_multi_volume_path(Path::new("/tmp/app.7z.01")));
-        assert!(!is_multi_volume_path(Path::new("/tmp/app.txt.001")));
-
-        assert_eq!(format_from_name("app.7z.001"), Some(ArchiveFormat::SevenZip));
-        assert_eq!(format_from_name("app.zip.002"), Some(ArchiveFormat::Zip));
-        assert_eq!(format_from_name("app.rar.001"), Some(ArchiveFormat::Rar));
-        assert_eq!(format_from_name("app.part1.rar"), Some(ArchiveFormat::Rar));
-        assert_eq!(format_from_name("app.part02.rar"), Some(ArchiveFormat::Rar));
-        assert_eq!(format_from_name("app.7z"), Some(ArchiveFormat::SevenZip));
-    }
-
-    #[test]
-    fn missing_middle_volume_is_reported_explicitly() {
+    fn recognizes_numbered_external_archive_formats_and_rejects_split_zip() {
         let dir = std::env::temp_dir().join(format!(
-            "gameup-volumes-unit-{}",
+            "gameup-volume-format-test-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let first = dir.join("app.7z.001");
-        let third = dir.join("app.7z.003");
-        fs::write(&first, b"first").unwrap();
-        fs::write(&third, b"third").unwrap();
-        let err = validate_volumes(&first).unwrap_err();
+
+        let seven = dir.join("game.7z.001");
+        fs::write(&seven, b"7z\xbc\xaf\x27\x1cdummy").unwrap();
+        assert_eq!(detect_format(&seven).unwrap(), ArchiveFormat::SevenZip);
+
+        let rar = dir.join("game.rar.001");
+        fs::write(&rar, b"Rar!\x1a\x07\x01\x00dummy").unwrap();
+        assert_eq!(detect_format(&rar).unwrap(), ArchiveFormat::Rar);
+
+        let split_zip = dir.join("game.z04");
+        fs::write(&split_zip, b"PK\x03\x04dummy").unwrap();
+        let err = detect_format(&split_zip).unwrap_err();
         assert!(
-            matches!(err, ReinstallError::MissingVolume(ref path) if path == &dir.join("app.7z.002")),
-            "got {err:?}"
+            err.to_string().contains("split ZIP is not supported")
+                && err.to_string().contains("game.z04"),
+            "unexpected error: {err}"
         );
-        fs::write(dir.join("app.7z.002"), b"second").unwrap();
-        assert!(validate_volumes(&first).is_ok());
-        assert_eq!(
-            archive_total_size(&first).unwrap(),
-            fs::metadata(&first).unwrap().len()
-                + fs::metadata(dir.join("app.7z.002")).unwrap().len()
-                + fs::metadata(&third).unwrap().len()
-        );
-        fs::remove_file(dir.join("app.7z.002")).unwrap();
-        assert!(matches!(
-            archive_total_size(&first),
-            Err(ReinstallError::MissingVolume(ref path)) if path == &dir.join("app.7z.002")
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validates_numbered_7z_volume_sets() {
+        let dir = std::env::temp_dir().join(format!(
+            "gameup-volume-test-{}",
+            std::process::id()
         ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let first = dir.join("game.7z.001");
+        fs::write(&first, b"volume 1").unwrap();
+        fs::write(dir.join("game.7z.002"), b"volume 2").unwrap();
+
+        assert!(validate_volume_set(&first).is_ok());
+
+        fs::remove_file(dir.join("game.7z.002")).unwrap();
+        fs::write(dir.join("game.7z.003"), b"volume 3").unwrap();
+        let err = validate_volume_set(&first).unwrap_err();
+        assert!(
+            err.to_string().contains("missing archive volume")
+                && err.to_string().contains("game.7z.002"),
+            "unexpected error: {err}"
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 

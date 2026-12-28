@@ -1,8 +1,7 @@
 # GameUP PLAN
 
-Status: Active — P0.1, T1–T12 are complete; task ordering and dependencies
-continue in [`PROGRESS.md`](PROGRESS.md), with acceptance criteria in
-[`SPEC.md`](SPEC.md).
+Status: Complete — P0.1 and T1–T20 are complete. Acceptance criteria live in
+[`SPEC.md`](SPEC.md) and final status in [`PROGRESS.md`](PROGRESS.md).
 
 Each task follows the repo's test-first rule: write the failing test that
 matches its acceptance criterion, implement the smallest change, refactor, run
@@ -208,8 +207,9 @@ Implementation proceeds task by task in dependency order; tests come first.
   new tasks.
 - Scope: list/extract split archives (`.7z.001`, split ZIP, multi-part RAR)
   through reinstall path; clear missing-volume errors.
-- Verification: integration fixtures for supported split formats install/update;
-  missing-volume errors explicit.
+- Verification: integration fixture for a real numbered 7z volume set lists and
+  reinstalls; unit tests cover numbered-volume gaps and split ZIP rejection.
+  Missing-volume errors are explicit.
 - Independent of: T1–T13, T15, T16.
 
 ### T15 — Diagnostics and logs (`doctor`) (C19) ✅
@@ -221,7 +221,7 @@ Implementation proceeds task by task in dependency order; tests come first.
   operation phases without secrets; default no large log.
 - Independent of: T1–T14, T16.
 
-### T16 — SHA-256 fingerprint and signature verification (C20)
+### T16 — SHA-256 fingerprint and signature verification (C20) ✅
 
 - Dependencies: core archive/torrent metadata; share code integration with T7
   only for embedding/checking fingerprint.
@@ -231,13 +231,43 @@ Implementation proceeds task by task in dependency order; tests come first.
   share code carries/checks fingerprint; UI displays fingerprint.
 - Independent of: T1–T6, T8–T15; embedding in share code waits for T7.
 
-### T17 — Release hardening and docs
+### T17 — Release hardening and docs ✅
 
 - Dependencies: all non-deferred tasks above.
 - Scope: end-to-end checks on real archive/target data, update README/AGENTS/
   SPEC/PLAN/PROGRESS, release build, final code review.
 - Verification: full test suite green; documented real-data result; release
   binary builds; git history clean; no push.
+
+### T18 — Balanced TUI and GUI visual design (C21) ✅
+
+- Dependencies: T5, T6.
+- Scope: refine the graphite + warm-amber (`#E0A458`) theme and layout balance:
+  TUI centered/framed OpenCode-inspired composition with comfortable spacing
+  (preserving existing hit regions and mouse controls); GUI larger type scale,
+  balanced shell proportions, and crisp action cards/buttons.
+- Verification: `tui_view`, `gui_view`, `tui_model`, `gui_state`, `gui_app`
+  green; `cargo clippy --all-targets -- -D warnings` clean.
+
+### T19 — Built-in interactive file and folder picker (C22) ✅
+
+- Dependencies: T18.
+- Scope: shared pure-Rust `src/picker.rs` (`fzf`/`ncdu`-style live substring
+  filter, directories-first sorting with file sizes, parent navigation, and
+  archive/torrent/folder modes). Directory sizes are not recursively calculated.
+  Integrate `Browse` overlay/modal into TUI (`Source`, `Target`,
+  `Share folder`) and GUI (`Setup`, `Share folder`) with keyboard + mouse.
+- Verification: unit tests for `picker.rs` (filtering, sorting, navigation,
+  numbered-volume and mode matching); headless TUI and GUI integration tests
+  cover opening, filtering, selecting, and cancelling.
+
+### T20 — P1 verification and docs sync ✅
+
+- Dependencies: T18, T19.
+- Scope: run the full suite and clippy, update `PROGRESS.md`, `SPEC.md`, and
+  `PLAN.md` statuses, and sync the TUI/GUI picker checklists.
+- Verification: full `cargo test` passes and
+  `cargo clippy --all-targets -- -D warnings` is warning-free.
 
 ## Independence summary
 

@@ -101,6 +101,8 @@ pub struct PlanSummary {
     pub disk_total_bytes: Option<u64>,
     /// Effective opt-in include/exclude filters (empty when disabled).
     pub filters: FilterOptions,
+    /// SHA-256 fingerprint of the local archive file, when computed.
+    pub archive_sha256: Option<String>,
 }
 
 impl PlanSummary {
@@ -319,6 +321,7 @@ pub(crate) fn plan_from_manifest(
         free_disk_bytes: None,
         disk_total_bytes: None,
         filters: FilterOptions::default(),
+        archive_sha256: None,
     }
 }
 

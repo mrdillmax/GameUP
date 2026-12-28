@@ -6,6 +6,7 @@
 use crate::diff::DeletionOptions;
 use crate::disk::DiskBudgetOptions;
 use crate::filter::{FilterError, FilterOptions};
+use crate::fingerprint::{self, FingerprintError};
 use crate::format::human;
 use crate::lt::NetworkLimits;
 use crate::reinstall::{self, ArchiveFormat, ReinstallOptions, ReinstallReport, ToolConfig};
@@ -63,6 +64,10 @@ pub enum FlowError {
     Filter(#[from] FilterError),
     #[error("--include/--exclude filters apply to archive/torrent sources, not share codes")]
     FiltersNotSupportedForShare,
+    #[error(transparent)]
+    Fingerprint(#[from] FingerprintError),
+    #[error("--sha256 verification applies to local archive files and share codes, not torrent sources")]
+    Sha256NotSupportedForTorrent,
 }
 
 /// Action chosen from the main menu; drives the install target-directory
@@ -262,6 +267,9 @@ pub struct RunRequest {
     pub include_filters: Vec<String>,
     /// Opt-in exclude filter globs (empty = none excluded).
     pub exclude_filters: Vec<String>,
+    /// Optional expected SHA-256 fingerprint verified before planning,
+    /// extracting, or repairing (SPEC C20).
+    pub expected_sha256: Option<String>,
 }
 
 /// Result of the plan phase, ready for review on the plan screen.
@@ -315,6 +323,18 @@ impl PlanOutcome {
 
     pub fn is_reinstall(&self) -> bool {
         matches!(self, PlanOutcome::Reinstall { .. })
+    }
+
+    /// SHA-256 fingerprint of the source (archive file or share code info
+    /// dictionary), when available.
+    pub fn sha256(&self) -> Option<&str> {
+        match self {
+            PlanOutcome::Selective { plan } | PlanOutcome::Reinstall { plan, .. } => {
+                plan.archive_sha256.as_deref()
+            }
+            PlanOutcome::Share(plan) => Some(plan.meta.sha256.as_str()),
+            PlanOutcome::TorrentNonZip { .. } => None,
+        }
     }
 }
 
@@ -530,6 +550,50 @@ fn torrent_format(reader: &mut TorrentReader) -> std::io::Result<Option<ArchiveF
     Ok(reinstall::detect_format_magic(&magic[..n]))
 }
 
+fn expected_sha256_opt(req: &RunRequest) -> Option<&str> {
+    req.expected_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn verify_expected_sha256_for_request(
+    req: &RunRequest,
+    source: &Path,
+    compute_when_absent: bool,
+) -> Result<Option<String>, FlowError> {
+    let expected = expected_sha256_opt(req);
+    match req.source_mode {
+        SourceMode::Archive => {
+            if let Some(expected) = expected {
+                Ok(Some(fingerprint::verify_file_sha256(source, expected)?))
+            } else if compute_when_absent {
+                Ok(Some(fingerprint::compute_file_sha256(source)?))
+            } else {
+                Ok(None)
+            }
+        }
+        SourceMode::ShareCode => {
+            if let Some(expected) = expected {
+                let code = ShareCode::decode(&req.source)?;
+                Ok(Some(fingerprint::verify_sha256_match(
+                    expected,
+                    code.sha256(),
+                )?))
+            } else {
+                Ok(None)
+            }
+        }
+        SourceMode::Torrent => {
+            if expected.is_some() {
+                Err(FlowError::Sha256NotSupportedForTorrent)
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
 /// The plan phase: exactly what `cmd_plan` does, reported as a `PlanOutcome`.
 pub fn plan_work(
     req: &RunRequest,
@@ -539,18 +603,19 @@ pub fn plan_work(
     validate_request_filters(req)?;
     let selective = selective_options(req);
     let source = PathBuf::from(&req.source);
+    let archive_sha256 = verify_expected_sha256_for_request(req, &source, true)?;
     match req.source_mode {
         SourceMode::Archive => {
             let format = reinstall::detect_format(&source)?;
-            if !req.force_reinstall
-                && reinstall::can_selectively_update_archive(&format, &source)
-            {
-                let result =
+            if format == ArchiveFormat::Zip && !req.force_reinstall {
+                let mut result =
                     updater::plan_from_local_archive(&source, &req.target, &selective, progress)?;
+                result.plan.archive_sha256 = archive_sha256;
                 Ok(PlanOutcome::Selective { plan: result.plan })
             } else {
-                let plan =
+                let mut plan =
                     reinstall::plan_reinstall(&source, &req.target, &reinstall_options(req))?;
+                plan.plan.archive_sha256 = archive_sha256;
                 Ok(PlanOutcome::Reinstall {
                     plan: plan.plan,
                     format: plan.format.label().to_string(),
@@ -609,12 +674,11 @@ pub fn run_work(
     validate_request_filters(req)?;
     let selective = selective_options(req);
     let source = PathBuf::from(&req.source);
+    verify_expected_sha256_for_request(req, &source, false)?;
     match req.source_mode {
         SourceMode::Archive => {
             let format = reinstall::detect_format(&source)?;
-            if !req.force_reinstall
-                && reinstall::can_selectively_update_archive(&format, &source)
-            {
+            if format == ArchiveFormat::Zip && !req.force_reinstall {
                 let report = updater::selective_update_from_archive(
                     &source,
                     &req.target,
@@ -719,6 +783,7 @@ pub fn verify_work(
     let selective = selective_options(req);
     let reinstall = reinstall_options(req);
     let source = PathBuf::from(&req.source);
+    verify_expected_sha256_for_request(req, &source, false)?;
     match req.source_mode {
         SourceMode::Archive => Ok(verify::verify_local_archive(
             &source,

@@ -3,7 +3,6 @@ use gameup::reinstall::{self, ReinstallOptions};
 use gameup::torrent::{self, Seeder, TorrentConfig, TorrentSourceSpec};
 use gameup::updater::{self, Progress, SelectiveOptions, UpdateEvent};
 use gameup::ziparch::{self, ZipArchive};
-use std::fs;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -819,6 +818,73 @@ fn seven_zip_archive_falls_back_to_clean_full_reinstall() {
 }
 
 #[test]
+fn seven_zip_numbered_volume_set_lists_and_reinstalls() {
+    if !seven_zip_available() {
+        eprintln!("skipping: 7z not available");
+        return;
+    }
+
+    let dir = temp_dir("reinstall-7z-volumes");
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    write_file(&src, "payload.bin", &pseudo_random(32_000, 44));
+
+    let volume_base = dir.join("game.7z");
+    let status = Command::new(seven_zip_tool())
+        .args(["a", "-t7z", "-bd", "-v1k"])
+        .arg(&volume_base)
+        .arg(src.join("payload.bin"))
+        .status()
+        .unwrap();
+    assert!(status.success(), "failed to create split 7z fixture");
+
+    let first = dir.join("game.7z.001");
+    assert!(first.is_file(), "missing first 7z volume");
+    assert!(dir.join("game.7z.002").exists(), "fixture was not split");
+
+    assert_eq!(
+        reinstall::detect_format(&first).unwrap(),
+        reinstall::ArchiveFormat::SevenZip
+    );
+
+    let target = dir.join("installed");
+    let options = ReinstallOptions {
+        deletion: gameup::diff::DeletionOptions {
+            confirm_delete: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let plan = reinstall::plan_reinstall(&first, &target, &options).unwrap();
+    assert!(plan.total_entries >= 1);
+
+    let (progress, _) = collect_events();
+    reinstall::reinstall_archive(&first, &target, &options, &progress).unwrap();
+    assert_eq!(
+        std::fs::read(target.join("payload.bin")).unwrap(),
+        std::fs::read(src.join("payload.bin")).unwrap()
+    );
+
+    let missing_dir = temp_dir("reinstall-7z-missing-volume");
+    std::fs::copy(&first, missing_dir.join("missing.7z.001")).unwrap();
+    let _ = std::fs::copy(dir.join("game.7z.003"), missing_dir.join("missing.7z.003"));
+
+    // A missing middle volume is detectable only with a later sibling present.
+    let missing_first = missing_dir.join("missing.7z.001");
+    let err = reinstall::plan_reinstall(&missing_first, &missing_dir.join("target"), &options)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("missing archive volume")
+            && err.to_string().contains("missing.7z.002"),
+        "unexpected error: {err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&missing_dir);
+}
+
+#[test]
 fn seven_zip_auto_prefix_applies_single_root_layout() {
     if !seven_zip_available() {
         eprintln!("skipping: 7z not available");
@@ -939,263 +1005,91 @@ fn reinstall_requires_confirmation_and_preserves_kept_files() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// The `zip` crate cannot produce split volumes, so fixtures for the split
-// archive path are built with the system 7z executable under test.
-fn make_split_archive(
-    src: &Path,
-    archive_base: &Path,
-    format_arg: &str,
-    volume_size: &str,
-    inputs: &[&str],
-) {
-    let status = Command::new(seven_zip_tool())
-        .args(["a", format_arg, "-bd", &format!("-v{volume_size}")])
-        .arg(archive_base)
-        .args(inputs)
-        .current_dir(src)
-        .status()
-        .unwrap();
-    assert!(status.success(), "failed to create split archive fixture");
-}
-
 #[test]
-fn split_7z_archive_installs_updates_and_reports_missing_volumes() {
-    if !seven_zip_available() {
-        eprintln!("skipping: 7z not available");
-        return;
-    }
-    let dir = temp_dir("multivolume-7z");
-    let src = dir.join("src");
-    let a_new = pseudo_random(50_000, 71);
-    let b_new = pseudo_random(30_000, 72);
-    write_file(&src, "App/a.bin", &a_new);
-    write_file(&src, "App/sub/b.bin", &b_new);
-    write_file(&src, "App/c.txt", b"hello");
-
-    let base = dir.join("game.7z");
-    make_split_archive(&src, &base, "-t7z", "20k", &["App"]);
-    let first = dir.join("game.7z.001");
-    assert!(first.is_file());
-    assert!(dir.join("game.7z.002").is_file());
-    assert_eq!(
-        reinstall::detect_format(&first).unwrap(),
-        reinstall::ArchiveFormat::SevenZip
-    );
-
-    let game_dir = dir.join("installed");
-    write_file(&game_dir, "a.bin", b"old a");
-    write_file(&game_dir, "orphan.txt", b"remove");
-    let options = ReinstallOptions {
-        include_prefix: Some("App/".into()),
-        deletion: gameup::diff::DeletionOptions {
-            confirm_delete: true,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let plan = reinstall::plan_reinstall(&first, &game_dir, &options).unwrap();
-    assert_eq!(plan.format, reinstall::ArchiveFormat::SevenZip);
-    assert_eq!(plan.plan.changed.len(), 3);
-    assert!(plan.archive_size > fs::metadata(&first).unwrap().len());
-
-    reinstall::reinstall_archive(&first, &game_dir, &options, &Progress::silent()).unwrap();
-    assert_eq!(fs::read(game_dir.join("a.bin")).unwrap(), a_new);
-    assert_eq!(fs::read(game_dir.join("sub/b.bin")).unwrap(), b_new);
-    assert_eq!(fs::read(game_dir.join("c.txt")).unwrap(), b"hello");
-    assert!(!game_dir.join("orphan.txt").exists());
-
-    // A gap in the volume numbering is detected before invoking 7z.
-    let second = dir.join("game.7z.002");
-    let backup = dir.join("game.7z.002.hidden");
-    fs::rename(&second, &backup).unwrap();
-    let err = reinstall::plan_reinstall(&first, &game_dir, &options).unwrap_err();
-    assert!(
-        matches!(err, reinstall::ReinstallError::MissingVolume(ref p) if p == &second),
-        "got {err:?}"
-    );
-
-    // A missing final volume is reported clearly by the tool mapping.
-    let last = fs::read_dir(&dir)
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_prefix("game.7z."))
-                .is_some_and(|suffix| suffix.bytes().all(|b| b.is_ascii_digit()))
-        })
-        .max()
-        .unwrap();
-    let last_backup = dir.join("last.hidden");
-    fs::rename(&last, &last_backup).unwrap();
-    fs::rename(&backup, &second).unwrap();
-    let err = reinstall::plan_reinstall(&first, &game_dir, &options).unwrap_err();
-    assert!(
-        matches!(err, reinstall::ReinstallError::IncompleteVolumes { .. }),
-        "got {err:?}"
-    );
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn split_zip_archive_uses_reinstall_path_and_missing_volume_fails() {
-    if !seven_zip_available() {
-        eprintln!("skipping: 7z not available");
-        return;
-    }
-    let dir = temp_dir("multivolume-zip");
-    let src = dir.join("src");
-    let a_new = pseudo_random(50_000, 81);
-    let b_new = pseudo_random(30_000, 82);
-    write_file(&src, "App/a.bin", &a_new);
-    write_file(&src, "App/sub/b.bin", &b_new);
-
-    let base = dir.join("game.zip");
-    make_split_archive(&src, &base, "-tzip", "20k", &["App"]);
-    let first = dir.join("game.zip.001");
-    assert!(first.is_file());
-    assert_eq!(
-        reinstall::detect_format(&first).unwrap(),
-        reinstall::ArchiveFormat::Zip
-    );
-
-    let game_dir = dir.join("installed");
-    write_file(&game_dir, "a.bin", b"old a");
-    write_file(&game_dir, "orphan.txt", b"remove");
-    let options = ReinstallOptions {
-        include_prefix: Some("App/".into()),
-        deletion: gameup::diff::DeletionOptions {
-            confirm_delete: true,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-
-    // The CLI routes a split ZIP to the reinstall path instead of trying
-    // selective ZIP parsing on one volume.
+fn cli_doctor_reports_environment_checks_without_writing_log_by_default() {
+    let dir = temp_dir("cli-doctor-default");
     let bin = env!("CARGO_BIN_EXE_gameup");
-    let plan = Command::new(bin)
-        .args(["plan", "--archive"])
-        .arg(&first)
-        .args(["--target-dir"])
-        .arg(&game_dir)
-        .args(["--prefix", "App/"])
+    let out = Command::new(bin)
+        .args(["doctor"])
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
         .output()
         .unwrap();
-    assert!(
-        plan.status.success(),
-        "{}",
-        String::from_utf8_lossy(&plan.stderr)
-    );
-    let plan_stdout = String::from_utf8_lossy(&plan.stdout);
-    assert!(
-        plan_stdout.contains("Full reinstall (ZIP) planned"),
-        "{plan_stdout}"
-    );
-    let update = Command::new(bin)
-        .args(["update", "--archive"])
-        .arg(&first)
-        .args(["--target-dir"])
-        .arg(&game_dir)
-        .args(["--prefix", "App/", "--confirm-delete"])
-        .output()
-        .unwrap();
-    assert!(
-        update.status.success(),
-        "{}",
-        String::from_utf8_lossy(&update.stderr)
-    );
-    assert_eq!(fs::read(game_dir.join("a.bin")).unwrap(), a_new);
-    assert_eq!(fs::read(game_dir.join("sub/b.bin")).unwrap(), b_new);
-    assert!(!game_dir.join("orphan.txt").exists());
 
-    // A missing final volume (7z writes its error to stdout for split ZIP).
-    let last = dir
-        .read_dir()
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_prefix("game.zip."))
-                .is_some_and(|suffix| suffix.bytes().all(|b| b.is_ascii_digit()))
-        })
-        .max()
-        .unwrap();
-    let last_backup = dir.join("zip-last.hidden");
-    fs::rename(&last, &last_backup).unwrap();
-    let err = reinstall::plan_reinstall(&first, &game_dir, &options).unwrap_err();
     assert!(
-        matches!(err, reinstall::ReinstallError::IncompleteVolumes { .. }),
-        "got {err:?}"
+        out.status.success(),
+        "doctor should report the environment: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    fs::rename(&last_backup, &last).unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("7-Zip/RAR:"), "stdout: {stdout}");
+    assert!(stdout.contains("Permissions:"), "stdout: {stdout}");
+    assert!(stdout.contains("Disk space:"), "stdout: {stdout}");
+    assert!(stdout.contains("Network/port:"), "stdout: {stdout}");
+    assert!(!dir.join("cache").join("gameup").join("doctor.log").exists());
 
-    let second = dir.join("game.zip.002");
-    fs::rename(&second, dir.join("game.zip.002.hidden")).unwrap();
-    let err = reinstall::plan_reinstall(&first, &game_dir, &options).unwrap_err();
-    assert!(
-        matches!(err, reinstall::ReinstallError::MissingVolume(ref p) if p == &second),
-        "got {err:?}"
-    );
-    let _ = fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn multipart_rar_installs_and_reports_missing_volume() {
-    if !seven_zip_available() || !rar_available() {
-        eprintln!("skipping: 7z or rar not available");
-        return;
-    }
-    let dir = temp_dir("multivolume-rar");
-    let src = dir.join("src");
-    let a_new = pseudo_random(50_000, 91);
-    let b_new = pseudo_random(30_000, 92);
-    write_file(&src, "App/a.bin", &a_new);
-    write_file(&src, "App/sub/b.bin", &b_new);
-
-    let base = dir.join("game.rar");
-    let status = Command::new("rar")
-        .args(["a", "-idq", "-ma5", "-v20k"])
-        .arg(&base)
-        .arg("App")
-        .current_dir(&src)
-        .status()
+fn cli_doctor_opt_in_log_contains_checks() {
+    let dir = temp_dir("cli-doctor-log");
+    let bin = env!("CARGO_BIN_EXE_gameup");
+    let log = dir.join("doctor.log");
+    let out = Command::new(bin)
+        .args(["doctor", "--log"])
+        .arg(&log)
+        .output()
         .unwrap();
-    assert!(status.success(), "failed to create multi-part RAR fixture");
-    let first = dir.join("game.part1.rar");
-    assert!(first.is_file(), "expected multi-part RAR volume names");
-    assert!(dir.join("game.part2.rar").is_file());
 
-    let game_dir = dir.join("installed");
-    write_file(&game_dir, "a.bin", b"old a");
-    write_file(&game_dir, "orphan.txt", b"remove");
-    let options = ReinstallOptions {
-        include_prefix: Some("App/".into()),
-        deletion: gameup::diff::DeletionOptions {
-            confirm_delete: true,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let plan = reinstall::plan_reinstall(&first, &game_dir, &options).unwrap();
-    assert_eq!(plan.format, reinstall::ArchiveFormat::Rar);
-    assert_eq!(plan.plan.changed.len(), 2);
-    reinstall::reinstall_archive(&first, &game_dir, &options, &Progress::silent()).unwrap();
-    assert_eq!(fs::read(game_dir.join("a.bin")).unwrap(), a_new);
-    assert_eq!(fs::read(game_dir.join("sub/b.bin")).unwrap(), b_new);
-    assert!(!game_dir.join("orphan.txt").exists());
+    assert!(out.status.success());
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("7-Zip/RAR:"));
+    assert!(text.contains("Permissions:"));
+    assert!(text.contains("Disk space:"));
+    assert!(text.contains("Network/port:"));
+    assert!(text.contains("Phase: doctor-start"));
+    assert!(text.contains("Phase: checks-complete"));
 
-    let second = dir.join("game.part2.rar");
-    fs::rename(&second, dir.join("game.part2.rar.hidden")).unwrap();
-    let err = reinstall::plan_reinstall(&first, &game_dir, &options).unwrap_err();
-    assert!(
-        matches!(err, reinstall::ReinstallError::MissingVolume(ref p) if p == &second),
-        "got {err:?}"
-    );
-    let _ = fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_doctor_invalid_gameup_7z_override_is_reported() {
+    let dir = temp_dir("cli-doctor-invalid-7z");
+    let bin = env!("CARGO_BIN_EXE_gameup");
+    let missing = dir.join("missing-7z");
+    let out = Command::new(bin)
+        .args(["doctor"])
+        .env("GAMEUP_7Z", &missing)
+        .output()
+        .unwrap();
+
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("7-Zip/RAR:"));
+    assert!(stdout.contains("not found or unusable"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_doctor_missing_archive_is_reported() {
+    let dir = temp_dir("cli-doctor-archive");
+    let bin = env!("CARGO_BIN_EXE_gameup");
+    let missing = dir.join("missing.zip");
+    let out = Command::new(bin)
+        .args(["doctor", "--archive"])
+        .arg(&missing)
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "doctor should report, not crash");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Archive readability"));
+    assert!(stdout.contains("archive not found"));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -8,9 +8,9 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use gameup::diff::ChangeReason;
 use gameup::disk::DiskAccounting;
+use gameup::filter::FilterOptions;
 use gameup::tui::model::{Confirm, Model, PlanOutcome, RunOutcome, Screen};
 use gameup::tui::view;
-use gameup::filter::FilterOptions;
 use gameup::updater::{PlanSummary, PlannedChange, UpdateEvent, UpdateReport};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -108,6 +108,7 @@ fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
         free_disk_bytes: Some(1_000_000),
         disk_total_bytes: Some(10_000_000),
         filters: Default::default(),
+        archive_sha256: None,
     }
 }
 
@@ -131,6 +132,13 @@ fn main_screen_shows_menu_selection_and_hints() {
         );
     }
     assert!(lines[3].contains('>'), "selected menu row is marked");
+    let selected_at = lines[3].find("> Update").expect("selected row label");
+    assert_eq!(selected_at + 4, 40, "main menu selection is centered");
+    assert_eq!(
+        model.regions().menu[0].x,
+        2,
+        "hit-test region stays unchanged"
+    );
     assert!(
         lines[23].to_lowercase().contains("quit"),
         "bottom hint mentions quit: {}",
@@ -232,20 +240,13 @@ fn torrent_options_show_dht_lsd_and_peers_rows() {
     model.set_size(80, 24);
     to_torrent_options(&mut model, "game.torrent", "/tmp/target");
     let (lines, _) = render(&model, 80, 24);
-    assert!(
-        lines[8].contains("Include filters"),
-        "{}",
-        lines[8]
-    );
-    assert!(
-        lines[9].contains("Exclude filters"),
-        "{}",
-        lines[9]
-    );
+    assert!(lines[8].contains("Include filters"), "{}", lines[8]);
+    assert!(lines[9].contains("Exclude filters"), "{}", lines[9]);
     assert!(lines[10].contains("Enable DHT"), "{}", lines[10]);
     assert!(
         lines[11].contains("Enable local peer discovery"),
-        "{}", lines[11]
+        "{}",
+        lines[11]
     );
     assert!(lines[12].contains("Peers"), "{}", lines[12]);
     assert!(lines[13].contains("Download limit"), "{}", lines[13]);
@@ -291,13 +292,19 @@ fn plan_screen_shows_summary_lists_marks_and_disk_impact() {
     model.set_size(80, 24);
     to_options(&mut model, "game.zip", "/tmp/target");
     model.handle_key(key(KeyCode::Enter));
-    model.apply_plan_result(Ok(PlanOutcome::Selective {
-        plan: plan_summary(2, 2),
-    }));
+    let mut plan = plan_summary(2, 2);
+    let sha = "a".repeat(64);
+    plan.archive_sha256 = Some(sha.clone());
+    model.apply_plan_result(Ok(PlanOutcome::Selective { plan }));
     let (lines, _) = render(&model, 80, 24);
     assert!(lines[1].contains("2 new"), "summary counts: {}", lines[1]);
     assert!(lines[1].contains("2 deleted"), "{}", lines[1]);
     assert!(lines[2].contains("Disk impact"), "disk row: {}", lines[2]);
+    assert!(
+        lines[3].contains("SHA-256 fingerprint:") && lines[3].contains(&sha[..16]),
+        "sha row: {}",
+        lines[3]
+    );
     let joined = lines.join("\n");
     assert!(joined.contains("file0.txt") && joined.contains("file1.txt"));
     assert!(joined.contains("old0.bin") && joined.contains("old1.bin"));
@@ -581,6 +588,7 @@ fn help_screen_documents_keys_mouse_and_confirmations() {
         "wheel",
         "non-atomic",
         "y / Y",
+        "Esc goes back",
     ] {
         assert!(joined.contains(needle), "help documents {needle:?}");
     }
@@ -811,4 +819,41 @@ fn profiles_screen_lists_saved_profiles_and_navigation_hint() {
         "{}",
         lines.join("\n")
     );
+}
+
+#[test]
+fn picker_overlay_and_browse_button_render_from_model_state() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("gameup-tui-view-picker-{nonce}"));
+    std::fs::create_dir_all(root.join("mods")).unwrap();
+    std::fs::write(root.join("update.zip"), b"zip").unwrap();
+
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    model.handle_key(key(KeyCode::Enter));
+    type_text(&mut model, &root.to_string_lossy());
+    let (lines, _) = render(&model, 80, 24);
+    let joined = lines.join("\n");
+    assert!(joined.contains("Browse"), "{joined}");
+
+    let browse = model.regions().browse;
+    model.handle_mouse(&crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column: browse.x + 1,
+        row: browse.y,
+        modifiers: KeyModifiers::NONE,
+    });
+    let (lines, _) = render(&model, 80, 24);
+    let joined = lines.join("\n");
+    assert!(joined.contains("Select archive"), "{joined}");
+    assert!(joined.contains("update.zip"), "{joined}");
+    assert!(joined.contains("mods/"), "{joined}");
+    assert!(joined.contains("Filter:"), "{joined}");
+
+    let _ = std::fs::remove_dir_all(&root);
 }

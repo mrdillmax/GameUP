@@ -6,8 +6,8 @@
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, Vec2};
 use gameup::diff::ChangeReason;
 use gameup::disk::DiskAccounting;
-use gameup::flow::{PlanOutcome, RunOutcome, SourceMode};
 use gameup::filter::FilterOptions;
+use gameup::flow::{PlanOutcome, RunOutcome, SourceMode};
 use gameup::gui::state::{GuiAction, GuiConfirm, GuiScreen, GuiState, MenuItem};
 use gameup::gui::view::GuiWindow;
 use gameup::updater::{PlanSummary, PlannedChange, UpdateEvent, UpdateReport};
@@ -19,15 +19,21 @@ struct Harness {
     ctx: egui::Context,
     window: GuiWindow,
     time: f64,
+    screen: Vec2,
     texts: Vec<(String, Pos2)>,
 }
 
 impl Harness {
     fn new(state: GuiState) -> Self {
+        Self::new_at(state, SCREEN)
+    }
+
+    fn new_at(state: GuiState, screen: Vec2) -> Self {
         let mut harness = Self {
             ctx: egui::Context::default(),
             window: GuiWindow::with_state(state),
             time: 0.0,
+            screen,
             texts: Vec::new(),
         };
         harness.frame(vec![]);
@@ -47,7 +53,7 @@ impl Harness {
     fn frame(&mut self, events: Vec<Event>) {
         self.time += 1.0 / 60.0;
         let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.screen)),
             time: Some(self.time),
             events,
             ..Default::default()
@@ -153,6 +159,22 @@ fn collect_text(shape: &Shape, out: &mut Vec<(String, Pos2)>) {
     }
 }
 
+#[test]
+fn desktop_main_overview_uses_the_available_vertical_space() {
+    let harness = Harness::new_at(GuiState::new(), Vec2::new(960.0, 640.0));
+    harness.find_text("Selective ZIP updates");
+    harness.find_text("Clean reinstall & direct P2P");
+    harness.find_text("Selective ZIP updates");
+    harness.find_text("Clean reinstall & direct P2P");
+    let top = harness.find_text("Install, update, and share folders").y;
+    let bottom = harness.find_text("↑↓ move selection").y;
+    let content_center = (top + bottom) / 2.0;
+    assert!(
+        (content_center - 320.0).abs() < 80.0,
+        "main overview center should use the desktop workspace height: {content_center}"
+    );
+}
+
 fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
     PlanSummary {
         archive_size: 1000,
@@ -187,6 +209,7 @@ fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
         free_disk_bytes: Some(1_000_000),
         disk_total_bytes: Some(10_000_000),
         filters: Default::default(),
+        archive_sha256: None,
     }
 }
 
@@ -284,9 +307,8 @@ fn keyboard_tab_focus_activates_buttons_and_checkboxes() {
     let mut harness = Harness::new(state);
     assert_eq!(harness.state().screen(), GuiScreen::Setup);
 
-    // Tab through the focusable widgets to "Next: Options".
-    // (three source-type tabs, three text edits, Back, Next)
-    for _ in 0..8 {
+    // Tab through the source tabs, edits, Browse buttons, Back, and Next.
+    for _ in 0..10 {
         harness.tab();
     }
     harness.key(Key::Space);
@@ -319,11 +341,14 @@ fn modal_escape_cancels_and_enter_confirms() {
 fn plan_screen_keep_selection_and_deletion_modal_work_by_mouse() {
     let mut state = update_state();
     state.request_plan();
-    state.apply_plan_result(Ok(PlanOutcome::Selective {
-        plan: plan_summary(1, 2),
-    }));
+    let mut plan = plan_summary(1, 2);
+    let sha = "b".repeat(64);
+    plan.archive_sha256 = Some(sha.clone());
+    state.apply_plan_result(Ok(PlanOutcome::Selective { plan }));
     let mut harness = Harness::new(state);
     assert_eq!(harness.state().screen(), GuiScreen::Plan);
+    harness.find_text("SHA-256 fingerprint");
+    harness.find_text(&sha);
 
     harness.click_label("old0.bin");
     assert!(
@@ -556,9 +581,11 @@ fn keyboard_tab_and_space_fill_the_setup_form() {
     harness.tab();
     harness.type_text("game.zip");
     assert_eq!(harness.state().source_text(), "game.zip");
-    harness.tab();
+    harness.tab(); // Browse source
+    harness.tab(); // target
     harness.type_text("/tmp/target");
     assert_eq!(harness.state().target_text(), "/tmp/target");
+    harness.tab(); // Browse target
     harness.tab(); // prefix
     harness.tab(); // Back
     harness.tab(); // Next: Options
@@ -880,4 +907,104 @@ fn profiles_page_lists_saved_entries_and_opens_update_flow() {
     assert_eq!(harness.state().screen(), GuiScreen::Main);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn picker_browse_filters_selects_and_cancels_from_setup_and_share() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("gameup-gui-picker-{nonce}"));
+    std::fs::create_dir_all(root.join("patches")).unwrap();
+    std::fs::write(root.join("update.zip"), b"zip").unwrap();
+    std::fs::write(root.join("notes.txt"), b"ignore").unwrap();
+    std::fs::write(root.join("seed.torrent"), b"torrent").unwrap();
+
+    let mut setup = GuiState::new();
+    setup.select(0);
+    setup.activate();
+    setup.set_source_text(root.to_string_lossy());
+    let mut harness = Harness::new(setup);
+    harness.click_label("Browse source");
+    harness.find_text("Select archive");
+
+    let filter_label = harness.find_text("Filter");
+    harness.click_at(filter_label + Vec2::new(55.0, 0.0));
+    harness.type_text("update");
+    assert_eq!(harness.window.app().picker().unwrap().filter(), "update");
+    assert_eq!(
+        harness
+            .window
+            .app()
+            .picker()
+            .unwrap()
+            .entries()
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["..", "update.zip"]
+    );
+    harness.frame(vec![]);
+    let file_row = harness.find_text("update.zip");
+    harness.click_at(file_row - Vec2::new(0.0, 4.0));
+    assert_eq!(harness.window.app().picker().unwrap().selected(), 1);
+    harness.click_label("Choose");
+    assert_eq!(
+        harness.state().source_text(),
+        root.join("update.zip").to_string_lossy()
+    );
+
+    harness.click_label("Browse target");
+    harness.find_text("Select folder");
+    harness.key(Key::Escape);
+    assert_eq!(harness.state().screen(), GuiScreen::Setup);
+    assert_eq!(harness.state().target_text(), "");
+    harness
+        .state_mut()
+        .set_target_text(root.to_string_lossy().into_owned());
+    harness.click_label("Browse target");
+    harness.click_label("Choose this folder");
+    assert_eq!(
+        harness.state().target_text(),
+        root.to_string_lossy().into_owned()
+    );
+
+    harness.state_mut().set_source_mode(SourceMode::Torrent);
+    harness
+        .state_mut()
+        .set_source_text(root.to_string_lossy().into_owned());
+    harness.frame(vec![]);
+    harness.click_label("Browse source");
+    let filter_label = harness.find_text("Filter");
+    harness.click_at(filter_label + Vec2::new(55.0, 0.0));
+    harness.type_text("seed");
+    harness.find_text("seed.torrent");
+    assert_eq!(harness.window.app().picker().unwrap().filter(), "seed");
+    assert_eq!(harness.window.app().picker().unwrap().entries().len(), 2);
+    harness.key(Key::ArrowDown);
+    harness.key(Key::Enter);
+    assert_eq!(
+        harness.state().source_text(),
+        root.join("seed.torrent").to_string_lossy()
+    );
+
+    let mut share = GuiState::new();
+    share.select(
+        MenuItem::ALL
+            .iter()
+            .position(|&item| item == MenuItem::Share)
+            .unwrap(),
+    );
+    share.activate();
+    share.set_share_folder_text(root.to_string_lossy());
+    let mut harness = Harness::new(share);
+    harness.click_label("Browse folder");
+    harness.find_text("Select folder");
+    harness.click_label("Choose this folder");
+    assert_eq!(harness.state().share_folder_text(), root.to_string_lossy());
+
+    let _ = std::fs::remove_dir_all(&root);
 }

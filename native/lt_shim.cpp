@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -939,6 +940,42 @@ int lt_sha1_hex(const unsigned char *data, size_t len, char *buf, size_t buflen,
     return -1;
   } catch (...) {
     set_err(errbuf, errlen, "sha1 failed: unknown error");
+    return -1;
+  }
+}
+
+int lt_sha256_file_hex(const char *path, char *buf, size_t buflen, char *errbuf, size_t errlen) {
+  try {
+    if (!path || !buf || buflen < 65) {
+      set_err(errbuf, errlen, "invalid arguments or output buffer too small");
+      return -1;
+    }
+    std::ifstream in(std::filesystem::path(path), std::ios::binary);
+    if (!in) {
+      set_err(errbuf, errlen, std::string("cannot open file: ") + path);
+      return -1;
+    }
+    lt::hasher256 h;
+    std::vector<char> chunk(64 * 1024);
+    while (in) {
+      in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+      std::streamsize n = in.gcount();
+      if (n > 0) {
+        h.update(lt::span<char const>(chunk.data(), static_cast<std::ptrdiff_t>(n)));
+      }
+    }
+    if (in.bad()) {
+      set_err(errbuf, errlen, std::string("error reading file: ") + path);
+      return -1;
+    }
+    lt::sha256_hash digest = h.final();
+    copy_hex(buf, buflen, hex_lower(digest.data(), digest.size()));
+    return 0;
+  } catch (std::exception const &e) {
+    set_err(errbuf, errlen, e.what());
+    return -1;
+  } catch (...) {
+    set_err(errbuf, errlen, "sha256 failed: unknown error");
     return -1;
   }
 }

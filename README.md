@@ -3,7 +3,9 @@
 Rust tool for updating or installing any local folder from an archive or a
 BitTorrent swarm, downloading only the pieces that cover new or modified
 files. Running `gameup` without a subcommand starts an interactive terminal
-UI; the CLI subcommands below cover the same operations.
+UI; the CLI subcommands below cover the same operations. The TUI and GUI include
+an in-app browser for archives, torrent files, target directories, and share
+folders. You can also enter paths manually.
 
 ## How it works
 
@@ -12,7 +14,9 @@ UI; the CLI subcommands below cover the same operations.
      Central Directory are parsed, fetching just the torrent pieces that hold
      them.
   2. The archive entries are diffed against the installed folder by size and
-     CRC32; orphan deletion is optional.
+     CRC32; files absent from the new archive trigger a deletion warning and
+     exact list where you can choose which files to keep (optional manifest
+     mode is available too).
   3. Only entries whose compressed spans overlap changed files are requested
      from the swarm, streamed to a temporary sibling file, CRC32-verified and
      atomically renamed into place.
@@ -20,12 +24,11 @@ UI; the CLI subcommands below cover the same operations.
   listed with the external `7z` executable, changes are shown, the archive is
   extracted to a sibling staging folder, and only then is the old target folder
   replaced. On extraction failure the old install is untouched.
-- **Multi-volume archives** (split `.7z.001`, `.zip.001`, and multi-part RAR
-  volumes) are listed and extracted through the same reinstall path: pass the
-  first volume (for example `game.7z.001`), keep all volumes in one folder, and
-  GameUP reports a missing volume explicitly before changing the target.
 - RAR support delegates extraction to the system `7z` process (7-Zip); GameUP
   does not link or bundle UnRAR code, so there are no UnRAR licensing issues.
+  Numbered 7z/RAR volume sets are validated before listing or extraction, and
+  missing volumes produce an explicit error. Split ZIP volumes are not supported
+  by the clean-reinstall path; use a complete ZIP archive.
 - **Folder sharing between people** builds one multi-file torrent directly from
   the selected files (no temporary archive), prints a single copyable share
   code, and lets the receiver compare local piece hashes, download only
@@ -61,13 +64,6 @@ UI; the CLI subcommands below cover the same operations.
   as expected files for deletion safety, so existing local copies are kept and
   never become orphan deletions; a clean reinstall preserves excluded local
   files across the staging swap. Filters are rejected for share-code sources.
-- **Diagnostics and opt-in logs** (`doctor`): checks 7z availability, RAR
-  support, config/cache/target permissions, free disk space, the TCP listen
-  port, and optional archive readability, printing PASS/FAIL per check with
-  actionable messages (nonzero exit if any check fails). Pass `--log FILE`
-  before any command to append a plain-text operation log with phases, counts,
-  and file paths; no log is created by default and raw source URIs or share
-  codes are never written.
 - **Rollback history** is opt-in (`--history` on CLI plan/update/install/verify,
   the TUI/GUI options screens, or saved profiles): before modifying the target,
   GameUP backs up replaced/deleted files, the manifest when enabled, or the
@@ -79,6 +75,10 @@ UI; the CLI subcommands below cover the same operations.
   atomically, preserving file permissions and removing files added by the
   update. Without `--history` no history is created, and future update runs
   without it leave any existing saved history untouched for explicit cleanup.
+- **SHA-256 fingerprint verification**: `plan`, `update`, `install`, and
+  `verify` compute and display the archive SHA-256 fingerprint, and `--sha256
+  <HEX>` verifies the expected hash before planning, extracting, or modifying
+  the target (share codes carry and verify the info-dictionary SHA-256).
 
 ## Commands
 
@@ -93,6 +93,8 @@ controls and manual verification checklist are in
 # Show planned changes and disk space requirements (no modifications)
 gameup plan --archive app.zip --target-dir "/path/to/App"
 gameup plan --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/to/App"
+# Verify an expected archive SHA-256 before planning or modifying the target
+gameup plan --archive app.zip --sha256 <HEX> --target-dir "/path/to/App"
 
 # Apply a selective ZIP update or a clean 7z/RAR reinstall
 gameup update --archive app.zip --target-dir "/path/to/App" --confirm-delete
@@ -111,6 +113,10 @@ gameup update --archive app.zip --target-dir "/path/to/App" \
 # Install into a new or empty directory (--force cleanly replaces a non-empty one)
 gameup install --archive app.zip --target-dir "/path/to/App"
 gameup install --torrent app.zip.torrent --peer 127.0.0.1:6881 --target-dir "/path/to/App"
+
+# Diagnose the environment (7-Zip/RAR, permissions, disk, network/port, optional archive)
+gameup doctor
+gameup doctor --archive app.zip --log /path/to/gameup-doctor.log
 
 # Verify an installed directory and repair only affected files
 gameup verify --archive app.zip --target-dir "/path/to/App"
@@ -141,10 +147,6 @@ gameup profile remove app
 # Share an archive over BitTorrent
 gameup create-torrent game.zip
 gameup seed game.zip --port 6881
-
-# Environment diagnostics and opt-in readable operation log
-gameup doctor --target-dir "/path/to/App" --archive app.zip
-gameup --log gameup.log update --archive app.zip --target-dir "/path/to/App" --confirm-delete
 ```
 
 `plan` prints archive size and piece count, changed compressed vs uncompressed
@@ -162,8 +164,7 @@ two-machine ZeroTier walkthrough with firewall and address instructions.
 - `g++` (C++17) and `pkg-config` with `libtorrent-rasterbar`
 - Boost headers, found via `BOOST_ROOT`, `/usr/include`, `/usr/local/include`,
   or `~/.local/boost/include`
-- `7z` for 7z/RAR listing and extraction (`GAMEUP_7Z` overrides the executable);
-  split archives are extracted by `7z` and need all of their volumes present
+- `7z` for 7z/RAR listing and extraction (`GAMEUP_7Z` overrides the executable)
 
 Run `cargo test` for unit and integration tests. Integration tests use local
 loopback seeding and require no external network; the 7z/RAR reinstall tests

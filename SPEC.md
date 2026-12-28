@@ -1,8 +1,7 @@
 # GameUP SPEC
 
-Status: Active — P0.1 requirements clarification complete. All open decisions
-are resolved; implementation tasks are tracked in [`PLAN.md`](PLAN.md) and
-current status in [`PROGRESS.md`](PROGRESS.md).
+Status: Complete — P0.1 and capabilities C1–C22 are implemented. Task history
+lives in [`PLAN.md`](PLAN.md) and final status in [`PROGRESS.md`](PROGRESS.md).
 
 ## Product
 
@@ -215,7 +214,7 @@ and the README/UI terminology states support for any folder/archive.
 - No optional feature (rollback, filters, resume cache, etc.) stores data on disk
   unless enabled, and disabling/cleaning it removes its data.
 
-Ready when tests prove default update removes torch work/temp data; deferred
+Ready when tests prove default update removes torrent work/temp data; deferred
 cleanup keeps only declared cleanup data, later cleanup deletes it and reports
 sizes; completion-prompt setting is optional; optional features create no
 artifacts when disabled.
@@ -312,6 +311,40 @@ default runs create no large log files.
 Ready when tests verify matching hash succeeds, wrong hash fails before target
 changes, share code carries/checks fingerprint, and UI shows fingerprint.
 
+### C21 — Balanced TUI and GUI visual design
+
+- Both TUI and GUI share a cohesive dark graphite + warm-amber (`#E0A458`)
+  palette without raw ANSI defaults, hue gradients, or dead empty voids.
+- TUI uses a calm, centered OpenCode-inspired composition with readable spacing,
+  clear active-row highlighting, Unicode progress gauges, and concise bottom
+  hints; existing `Model::regions()` hit-testing and mouse controls continue to
+  work.
+- GUI uses a larger, comfortable type scale, balanced proportions (no cramped
+  left column with empty right space), structured cards, a 2-column options
+  layout for torrent/share sources, a metric-tile Disk impact card, and crisp
+  confirmation modals.
+
+Ready when `tui_view`, `gui_view`, `tui_model`, `gui_state`, and `gui_app` pass
+with zero clippy warnings.
+
+### C22 — Built-in interactive file and folder picker
+
+- Users can browse and choose archives (`.zip`, `.7z`, `.rar`, numbered
+  multi-volume hints), `.torrent` files, target directories, and share folders
+  without typing paths manually; manual path editing remains available.
+- Implemented as a shared pure-Rust, zero-dependency picker (`src/picker.rs`)
+  inspired by `fzf` / `ncdu` / `gdu`: instant live substring filter, sorted
+  directories-first listing with file sizes; directory sizes are not recursively
+  calculated. Keyboard navigation includes `↑↓`, `Enter` to open a directory or
+  pick a file, `Backspace` / `..` to go up, `Esc` to cancel, and an explicit
+  select-current-directory action in folder mode. Mouse clicks are supported.
+- Accessible from both TUI and GUI on `Source` (Archive/Torrent), `Target`, and
+  `Share folder` screens via a `Browse` button (and keyboard shortcut in TUI).
+
+Ready when unit tests cover filtering, sorting, parent navigation, and
+file/folder mode selection, and both TUI and GUI integrate the picker with
+headless tests green.
+
 ## Limitations
 
 - Selective piece-level update is ZIP-only; 7z/RAR use clean full reinstall.
@@ -362,6 +395,12 @@ changes, share code carries/checks fingerprint, and UI shows fingerprint.
   hashes using the same file order and piece layout, downloads only differing
   pieces, and writes only changed files atomically; the torrent's file list
   supplies the expected set for the C4 deletion warning/list.
+- Visual polish and path picker (2026-12-27): graphite + warm-amber (`#E0A458`)
+  theme shared across TUI and GUI; built-in pure-Rust `fzf`/`ncdu`-style
+  interactive file/folder picker (no external `rfd`/GTK dependency) so pickers
+  match the theme and stay headless-testable.
+- Picker size scope (2026-12-27): show sizes for files only. Do not recursively
+  calculate directory sizes so opening a picker stays responsive.
 - Share code format (2026-12-19): one-line
   `gameup://share/1/<base64url(json)>`; the JSON payload holds `name`,
   `info_hash` (v1, hex), `peer` (`IP:port`), and `sha256` (hex SHA-256 of the

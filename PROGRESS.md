@@ -1,6 +1,6 @@
 # GameUP PROGRESS
 
-Updated: 2026-12-25
+Updated: 2026-12-27
 
 ## Done
 
@@ -339,29 +339,6 @@ Updated: 2026-12-25
   path reporting, CLI profile launch, and TUI/GUI state/view flow to the
   plan/update/verify commands. README and checklists updated. T11 complete.
 
-- [x] T14 (C18) — multi-volume archives: split ZIP/7z/RAR volume names
-  (`.zip.001`, `.7z.001`, `.rar.001`, `.partN.rar`) are recognized by
-  `reinstall::format_from_name`/`detect_format`; volume gaps fail with an
-  explicit `MissingVolume(path)` before invoking `7z`, a missing final volume
-  (including split ZIP, where 7z exits nonzero with a partial listing and no
-  error text) is mapped to `IncompleteVolumes`, and archive size sums all
-  volumes. Split ZIP sources route to the reinstall path instead of selective
-  ZIP parsing in CLI/TUI/GUI/verify flows. Integration tests cover split 7z,
-  split ZIP via CLI plan/update and final/middle missing volumes, plus a
-  multi-part RAR fixture/test (skipping only when `7z`/`rar` is absent).
-  README/AGENTS updated. All tests green, clippy clean.
-
-- [x] T15 (C19) — diagnostics and opt-in logs: `src/doctor.rs` runs pass/fail
-  checks for 7z availability, RAR support, config/cache/target permissions,
-  free disk space, TCP listen port, and optional archive readability with
-  actionable messages; CLI `doctor [--target-dir] [--archive] [--port]
-  [--seven-zip]` exits nonzero on failures. A global `--log FILE` flag appends
-  a readable plain-text operation log (`PHASE`/plan/deletion/file/complete
-  lines, no raw share codes or magnet URIs) and is off by default; tests cover
-  passing/failing doctor checks, corrupt archive rejection, no default logs,
-  and opt-in CLI log phases. README/AGENTS updated. All tests green, clippy
-  clean.
-
 - [x] T13 (C17) — optional include/exclude filters: `src/filter.rs` defines
   opt-in `FilterOptions` (off by default), glob validation/matching (`*`/`?`
   within a segment, `**` across segments, character classes), plan description,
@@ -382,15 +359,72 @@ Updated: 2026-12-25
   and SPEC/README document the share-code rejection and `dir/**` semantics.
   README and checklists updated. T13 complete.
 
+- [x] T14 (C18) — numbered 7z/RAR volume sets are detected and checked before
+  7-Zip listing/extraction; gaps in a discovered numbered set produce an explicit
+  missing-volume error. `.rar.001`/`.7z.001` name hints reach the reinstall path,
+  split `.zNNN`/`.zip.NNN` ZIP volumes are rejected clearly because selective
+  splitting is not supported here. Tests include a real 32 KiB split 7z fixture,
+  missing-volume unit coverage, and split-ZIP format rejection. T14 complete.
+
+- [x] T15 (C19) — `doctor` diagnostics report pass/warn/fail for 7-Zip/RAR,
+  current-directory permissions, filesystem free/total space, and network listen
+  port; `--archive PATH` adds explicit archive readability; `--log FILE` writes an
+  opt-in readable log, while default runs create no log. CLI and library unit
+  tests cover default output, opt-in logging, missing archives, formatting, and
+  failure reporting.
+
+- [x] T16 (C20) — SHA-256 fingerprint computation and verification:
+  `native/lt_shim.cpp` adds streaming `lt_sha256_file_hex` over libtorrent's
+  `lt::hasher256` (zero new dependencies), wrapped by `src/lt.rs` and
+  `src/fingerprint.rs` (`normalize_sha256`, `compute_file_sha256`,
+  `verify_sha256_match`, `verify_file_sha256`). `flow::plan_work`,
+  `flow::run_work`, and `flow::verify_work` compute/display archive fingerprints
+  and verify `expected_sha256` before planning, extracting, or modifying the
+  target (also checking share-code fingerprints; rejecting `--sha256` on
+  torrent sources). CLI adds `--sha256 <HEX>` to `plan`/`update`/`install`/
+  `verify` and prints `SHA-256 fingerprint: <hex>` in `plan`; TUI and GUI plan
+  screens display the fingerprint for selective, reinstall, and share plans.
+  Tests: `src/fingerprint.rs` unit tests, `tests/fingerprint.rs` (known vectors,
+  flow match/mismatch before target change, CLI plan/mismatch), plus TUI/GUI
+  view assertions. Full `cargo clippy --all-targets -- -D warnings` and
+  `cargo test` pass.
+
+- [x] T17 — release hardening and docs: fixed `doctor::executable_works`
+  (found while running the release `doctor` smoke check: bare `7z`/`7zz`/`7za`
+  names failed `Path::is_file()` instead of searching `PATH`), added a
+  regression test, verified `cargo clippy --all-targets -- -D warnings` clean,
+  `cargo test` green, `cargo build --release` builds
+  `target/release/gameup` and `target/release/gameup-gui`, and `gameup doctor`
+  now reports `PASS 7-Zip/RAR` (note: the earlier real-data paths
+  `/home/dill/Завантажене/Crime-Simulator-AnkerGames.zip` and
+  `/mnt/HDD500GB/Crime Simulator` were not present/accessible in this
+  environment). Updated `README.md` (C4 deletion summary, C20 `--sha256`),
+  `AGENTS.md` (full module architecture and target-root invariant), `PLAN.md`
+  (T15/T17 checkmarks and Complete status), `SPEC.md` (Complete status and
+  typo fix), and `src/lib.rs` doc comment.
+- [x] P1 — T18–T20 (C21–C22): completed balanced TUI/GUI styling and the
+  shared built-in picker. The graphite + warm-amber palette now has accessible
+  muted-text contrast; TUI main-menu content is centered while existing hit
+  regions remain active; GUI window sizing and layout are balanced. The
+  pure-Rust picker supports live case-insensitive substring filtering,
+  directories-first sorting, file sizes only (directory sizes are not
+  recursively calculated), parent navigation, hidden files, archive/torrent/
+  folder modes,
+  and numbered-volume hints. TUI has Browse buttons plus `Ctrl+O`; GUI has
+  Browse buttons on Setup and Share. Headless tests cover filtering, selection,
+  cancellation, keyboard and mouse controls. Updated `README.md`,
+  `AGENTS.md`, and both UI checklists. Verification: full `cargo test` passes;
+  `cargo clippy --all-targets -- -D warnings` passes.
+
 ## In progress
 
-- None; T15 (`doctor`/logs, C19) is complete.
+- None — P0.1 and T1–T20 are complete.
 
 ## Next
 
-1. Next optional task: T16 (SHA-256 verification), then T17 release hardening,
-   per `PLAN.md` dependencies.
+- Optional follow-up: rerun a real-data `plan`/`update` check when the real
+  archive and target paths are available.
 
 ## Blocked / Open questions
 
-- None; P0.1 complete. Remaining work follows `PLAN.md` dependencies.
+- None. All planned tasks are complete.

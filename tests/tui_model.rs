@@ -392,6 +392,7 @@ fn plan_summary(changed: usize, deletes: usize) -> PlanSummary {
         free_disk_bytes: Some(1_000_000),
         disk_total_bytes: Some(10_000_000),
         filters: Default::default(),
+        archive_sha256: None,
     }
 }
 
@@ -1632,4 +1633,40 @@ fn tui_profiles_select_a_saved_profile_and_reach_update_and_verify_flows() {
             .unwrap_or_default()
             .contains("cannot load profiles")
     );
+}
+
+#[test]
+fn tui_browse_button_filters_and_selects_an_archive() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("gameup-tui-picker-{nonce}"));
+    std::fs::create_dir_all(root.join("patches")).unwrap();
+    std::fs::write(root.join("update.zip"), b"zip").unwrap();
+    std::fs::write(root.join("notes.txt"), b"ignore").unwrap();
+
+    let mut model = Model::new();
+    model.set_size(80, 24);
+    model.handle_key(key(KeyCode::Enter));
+    type_text(&mut model, &root.to_string_lossy());
+
+    let browse = model.regions().browse;
+    model.handle_mouse(&click(browse));
+    assert!(model.picker().is_some());
+    assert_eq!(model.picker().unwrap().dir(), root);
+
+    type_text(&mut model, "upd");
+    assert_eq!(model.picker().unwrap().entries().len(), 2);
+    model.handle_key(key(KeyCode::Down));
+    model.handle_key(key(KeyCode::Enter));
+    assert!(model.picker().is_none());
+    assert_eq!(
+        model.source_text(),
+        root.join("update.zip").to_string_lossy().into_owned()
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
 }

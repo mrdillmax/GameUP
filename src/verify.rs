@@ -184,9 +184,8 @@ pub fn verify_local_archive(
     reinstall_options: &ReinstallOptions,
     progress: &Progress,
 ) -> Result<VerificationReport, VerifyError> {
-    let format = reinstall::detect_format(archive)?;
-    match format {
-        ArchiveFormat::Zip if reinstall::can_selectively_update_archive(&format, archive) => {
+    match reinstall::detect_format(archive)? {
+        ArchiveFormat::Zip => {
             let result = updater::plan_from_local_archive(
                 archive,
                 target,
@@ -303,9 +302,8 @@ pub fn repair_local_archive(
     let options = verify_options(options.clone());
     let mut reinstall_options = verify_reinstall_options(reinstall_options.clone());
     reinstall_options.deletion.confirm_delete = false;
-    let format = reinstall::detect_format(archive)?;
-    match format {
-        ArchiveFormat::Zip if reinstall::can_selectively_update_archive(&format, archive) => {
+    match reinstall::detect_format(archive)? {
+        ArchiveFormat::Zip => {
             updater::selective_update_from_archive(archive, target, &options, progress)?;
         }
         _ => {
