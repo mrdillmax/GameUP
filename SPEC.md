@@ -256,6 +256,11 @@ Optional features expose their disk cost before use.
 - `build.rs` and `native/` are adapted for Windows toolchains: compiler and
   archiver selection, C++ runtime linking (`-lstdc++` vs Windows equivalent),
   and Boost/libtorrent discovery paths without relying on Linux-only paths.
+- `native/lt_shim.cpp` compiles against libtorrent 2.0.5 (Ubuntu 22.04),
+  2.0.10, and 2.1.x. Torrent bytes are parsed through one shared helper using
+  `load_torrent_buffer` when `<libtorrent/load_torrent.hpp>` is available and
+  the `torrent_info(buffer, size, error_code)` constructor with
+  `add_torrent_params.ti` otherwise.
 - CI verification: the workflow builds both targets cleanly on its own runners
   (manual `workflow_dispatch` or test tag), and the resulting archives contain
   both binaries and pass a basic `--version`/`--help` smoke check where the

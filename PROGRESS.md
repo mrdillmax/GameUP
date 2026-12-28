@@ -33,11 +33,16 @@ Implemented areas:
   rpm, and CLI/GUI AppImages; uploads all artifacts; and on `v*` tags publishes
   everything with merged `SHA256SUMS` via `softprops/action-gh-release`.
   `build.rs` supports `CXX`/`AR`/`PKG_CONFIG` overrides, MSYS2 Boost paths, and
-  MinGW system libraries; `native/lt_shim.cpp` compiles against both
-  libtorrent 2.0.x and 2.1.x. Previous workflow dry-run 52209045747
-  (2026-12-28, `workflow_dispatch`) passed all jobs; the T24 dry run is pending
-  after push. The deb control no longer requires the nonexistent
-  `libboost-json1.74.0` on Ubuntu 22.04.
+  MinGW system libraries; `native/lt_shim.cpp` compiles against libtorrent
+  2.0.5 (Ubuntu 22.04), 2.0.10, and 2.1.x. Previous workflow dry-run
+  52209045747 (2026-12-28, `workflow_dispatch`) passed all jobs; T24 dry-run
+  52214798188 passed the arch and windows jobs but the linux job failed because
+  libtorrent 2.0.5 lacks `<libtorrent/load_torrent.hpp>`. `lt_shim.cpp` now
+  parses torrent bytes through one shared helper: `load_torrent_buffer` when
+  the header exists, otherwise the `torrent_info(buffer, size, ec)` constructor
+  with `add_torrent_params.ti`; the next dry run is pending after push. The deb
+  control no longer requires the nonexistent `libboost-json1.74.0` on Ubuntu
+  22.04.
 - Linux packaging assets (C25/T23): freedesktop desktop entry and 256x256
   graphite/amber icon (`packaging/linux/`), reusable `build-packages.sh`
   (tar.gz/tar.xz, deb, rpm, CLI/GUI AppImages), RPM and Arch templates

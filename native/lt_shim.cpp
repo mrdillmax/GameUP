@@ -2,7 +2,9 @@
 // GameUP needs: selective piece priorities, per-piece reads, seeding and
 // torrent creation. All functions are synchronous and catch C++ exceptions.
 // A few APIs differ between 2.0.x (Ubuntu packages) and 2.1.x (MSYS2, newer
-// distros); those spots are guarded with LIBTORRENT_VERSION_NUM.
+// distros); those spots are guarded with LIBTORRENT_VERSION_NUM, and torrent
+// parsing checks for <libtorrent/load_torrent.hpp> so 2.0.5 (Ubuntu 22.04)
+// works as well as 2.0.10 and 2.1.x.
 #include "lt_shim.h"
 
 #include <libtorrent/add_torrent_params.hpp>
@@ -17,7 +19,9 @@
 #include <libtorrent/file_storage.hpp>
 #include <libtorrent/hasher.hpp>
 #include <libtorrent/hex.hpp>
+#if __has_include(<libtorrent/load_torrent.hpp>)
 #include <libtorrent/load_torrent.hpp>
+#endif
 #include <libtorrent/magnet_uri.hpp>
 #include <libtorrent/session.hpp>
 #include <libtorrent/session_params.hpp>
@@ -186,6 +190,48 @@ void drain_alerts(LtSession *s, ReadPieceCapture *rp = nullptr) {
   // set at zero.
 }
 
+// Parse a .torrent byte buffer into add_torrent_params. libtorrent 2.0.5
+// (Ubuntu 22.04) predates load_torrent_buffer()/<libtorrent/load_torrent.hpp>;
+// there the torrent_info buffer constructor populates `ti` directly.
+bool load_torrent_info(const unsigned char *data, size_t len, char *errbuf, size_t errlen,
+                       lt::add_torrent_params &out) {
+  if (!data || len == 0) {
+    set_err(errbuf, errlen, "empty torrent data");
+    return false;
+  }
+  try {
+#if __has_include(<libtorrent/load_torrent.hpp>)
+    out = lt::load_torrent_buffer(lt::span<char const>(
+        reinterpret_cast<char const *>(data), static_cast<std::ptrdiff_t>(len)));
+#else
+    if (len > static_cast<size_t>(INT_MAX)) {
+      set_err(errbuf, errlen, "torrent data is too large");
+      return false;
+    }
+    lt::error_code ec;
+    auto ti = std::make_shared<lt::torrent_info>(
+        reinterpret_cast<char const *>(data), static_cast<int>(len), ec);
+    if (ec) {
+      set_err(errbuf, errlen, ec.message());
+      return false;
+    }
+    out = lt::add_torrent_params{};
+    out.ti = std::move(ti);
+#endif
+    if (!out.ti) {
+      set_err(errbuf, errlen, "torrent has no metadata");
+      return false;
+    }
+    return true;
+  } catch (std::exception const &e) {
+    set_err(errbuf, errlen, e.what());
+    return false;
+  } catch (...) {
+    set_err(errbuf, errlen, "failed to parse torrent");
+    return false;
+  }
+}
+
 } // namespace
 
 extern "C" {
@@ -296,8 +342,8 @@ int lt_session_add_torrent(LtSession *s, const unsigned char *data, size_t len,
       set_err(errbuf, errlen, "invalid session");
       return -1;
     }
-    lt::add_torrent_params p = lt::load_torrent_buffer(
-        lt::span<char const>(reinterpret_cast<char const *>(data), static_cast<std::ptrdiff_t>(len)));
+    lt::add_torrent_params p;
+    if (!load_torrent_info(data, len, errbuf, errlen, p)) return -1;
     p.save_path = save_path ? save_path : ".";
     // Disable libtorrent's auto-manager so pausing a selective leech torrent
     // actually sticks until it selects its first piece.
@@ -838,29 +884,6 @@ int lt_create_torrent_from_files(const char *const *paths, size_t count, const c
   } catch (...) {
     set_err(errbuf, errlen, "create_torrent_from_files failed: unknown error");
     return -1;
-  }
-}
-
-static bool load_torrent_info(const unsigned char *data, size_t len, char *errbuf, size_t errlen,
-                              lt::add_torrent_params &out) {
-  try {
-    if (!data || len == 0) {
-      set_err(errbuf, errlen, "empty torrent data");
-      return false;
-    }
-    out = lt::load_torrent_buffer(lt::span<char const>(
-        reinterpret_cast<char const *>(data), static_cast<std::ptrdiff_t>(len)));
-    if (!out.ti) {
-      set_err(errbuf, errlen, "torrent has no metadata");
-      return false;
-    }
-    return true;
-  } catch (std::exception const &e) {
-    set_err(errbuf, errlen, e.what());
-    return false;
-  } catch (...) {
-    set_err(errbuf, errlen, "failed to parse torrent");
-    return false;
   }
 }
 
