@@ -12,7 +12,7 @@ not a menu item. For sharing between two machines over a VPN, see
 
 The in-app **Help** screen (main menu → **Help**) is the single authoritative
 list of keys, mouse controls, button-to-key equivalents, and confirmations
-(source of truth: `HELP_LINES` in `src/tui/model.rs`). The manual checks below
+(source of truth: `HELP_LINES` in `src/tui/model/mod.rs`). The manual checks below
 only need `Enter`, `Tab`, `Down`, `y`, and typing paths.
 
 For archive or torrent sources, targets, and share-folder paths, press `Ctrl+O`

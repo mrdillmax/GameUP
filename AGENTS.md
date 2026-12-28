@@ -103,10 +103,10 @@ Core library modules (exported from [`src/lib.rs`](src/lib.rs)):
 Front-ends and binaries:
 
 - [`src/main.rs`](src/main.rs): `clap` CLI and bare `gameup` TUI entry.
-- [`src/tui/mod.rs`](src/tui/mod.rs), [`src/tui/app.rs`](src/tui/app.rs),
-  [`src/tui/model.rs`](src/tui/model.rs), [`src/tui/view.rs`](src/tui/view.rs),
-  [`src/tui/theme.rs`](src/tui/theme.rs): `ratatui` + `crossterm` interactive
-  terminal UI (primary interface, C6).
+- [`src/tui/mod.rs`](src/tui/mod.rs), [`src/tui/app/`](src/tui/app/mod.rs),
+  [`src/tui/model/`](src/tui/model/mod.rs),
+  [`src/tui/view/`](src/tui/view/mod.rs), [`src/tui/theme.rs`](src/tui/theme.rs):
+  `ratatui` + `crossterm` interactive terminal UI (primary interface, C6).
 - [`src/bin/gameup-gui.rs`](src/bin/gameup-gui.rs), [`src/gui/mod.rs`](src/gui/mod.rs),
   [`src/gui/app.rs`](src/gui/app.rs), [`src/gui/state.rs`](src/gui/state.rs),
   [`src/gui/view.rs`](src/gui/view.rs), [`src/gui/theme.rs`](src/gui/theme.rs):

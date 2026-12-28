@@ -1,21 +1,11 @@
 # GameUP PLAN
 
-Completed: P0.1 and T1–T26 (capabilities C1–C26) plus the Windows Inno Setup
-installer release packaging slice. Requirements and acceptance criteria live in
+Completed: P0.1 and T1–T26 (capabilities C1–C26), the Windows Inno Setup
+installer release packaging slice, and refactor slices T27–T28. Requirements and acceptance criteria live in
 [`SPEC.md`](SPEC.md); status lives in [`PROGRESS.md`](PROGRESS.md).
 
 ## Remaining tasks
 
-- T27: Refactor the CLI binary (`src/main.rs`, ~2k lines) into a focused
-  `src/cli/` module tree (argument parsing, command handlers grouped by
-  domain, shared output/network/work-dir helpers) with `src/main.rs` as a thin
-  entry point; preserve every `clap` flag/subcommand and CLI output/exit
-  behavior. Update `docs/architecture.md` module map.
-- T28: Refactor the TUI (`src/tui/model.rs`, `src/tui/view.rs`, `src/tui/app.rs`)
-  into focused submodules for state/transitions, options/text input, plan view,
-  hit regions, commands, rendering screens, and event-loop glue while keeping
-  the public API and all `tests/tui_*.rs` behavior unchanged. Update
-  `docs/architecture.md`.
 - T29: Refactor the GUI (`src/gui/state.rs`, `src/gui/view.rs`, `src/gui/app.rs`)
   into focused submodules for screens/state transitions, dialogs/options,
   rendering pages/widgets, and eframe/worker glue while keeping the public API,

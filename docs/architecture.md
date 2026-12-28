@@ -172,9 +172,24 @@ Every Rust source file under `src/` is listed below.
 | [`src/worker.rs`](../src/worker.rs) | Panic guard for front-end worker threads. |
 | [`src/picker.rs`](../src/picker.rs) | Shared pure-Rust file/folder picker state, filtering, sorting, and navigation. |
 | [`src/tui/mod.rs`](../src/tui/mod.rs) | TUI module exports. |
-| [`src/tui/app.rs`](../src/tui/app.rs) | Crossterm/ratatui event loop, model rendering, worker execution, clipboard/share session glue. |
-| [`src/tui/model.rs`](../src/tui/model.rs) | I/O-free TUI state machine, screen transitions, mouse/keyboard hit-testing, help text, returned commands. |
-| [`src/tui/view.rs`](../src/tui/view.rs) | Ratatui rendering for every TUI screen. |
+| [`src/tui/app/mod.rs`](../src/tui/app/mod.rs) | Crossterm event loop, worker-result feeding, command execution, clipboard and quit handling. |
+| [`src/tui/app/terminal.rs`](../src/tui/app/terminal.rs) | Raw-mode/alternate-screen/mouse-capture setup and drop guard. |
+| [`src/tui/app/workers.rs`](../src/tui/app/workers.rs) | Worker-thread spawning, progress channel plumbing, and work-dir/share-stop glue. |
+| [`src/tui/model/mod.rs`](../src/tui/model/mod.rs) | I/O-free TUI state types, help text, core fields/getters, and submodule root. |
+| [`src/tui/model/flow.rs`](../src/tui/model/flow.rs) | Top-level key dispatch, confirmations, cleanup, target checks, and worker results. |
+| [`src/tui/model/forms.rs`](../src/tui/model/forms.rs) | Main menu, profiles, source/target/prefix/share-folder forms, and form reset. |
+| [`src/tui/model/input.rs`](../src/tui/model/input.rs) | Single-line text input state and key-editing helpers. |
+| [`src/tui/model/mouse.rs`](../src/tui/model/mouse.rs) | Mouse hit-testing, clicks, scrolling, and modal/picker pointer handling. |
+| [`src/tui/model/options.rs`](../src/tui/model/options.rs) | Option rows, network inputs, parsing, and options-screen key handling. |
+| [`src/tui/model/picker.rs`](../src/tui/model/picker.rs) | Built-in file/folder picker overlay state transitions. |
+| [`src/tui/model/plan.rs`](../src/tui/model/plan.rs) | Plan-screen transitions, deletion keep-selection, and run-request building. |
+| [`src/tui/model/regions.rs`](../src/tui/model/regions.rs) | Terminal size and model-derived mouse hit regions. |
+| [`src/tui/model/share.rs`](../src/tui/model/share.rs) | Folder-share exclusion tree, share status screen, and share updates. |
+| [`src/tui/model/verify.rs`](../src/tui/model/verify.rs) | Verification report state and repair transitions. |
+| [`src/tui/view/mod.rs`](../src/tui/view/mod.rs) | Ratatui frame dispatch and shared model imports. |
+| [`src/tui/view/common.rs`](../src/tui/view/common.rs) | Shared header, row/button, status, hint, and confirmation rendering. |
+| [`src/tui/view/forms.rs`](../src/tui/view/forms.rs) | Rendering for menu, forms, options, profiles, and share folder screens. |
+| [`src/tui/view/flow.rs`](../src/tui/view/flow.rs) | Rendering for working, plan, result, verify, share, cleanup, help, picker, and errors. |
 | [`src/tui/theme.rs`](../src/tui/theme.rs) | Graphite/warm-amber TUI palette and styles. |
 | [`src/gui/mod.rs`](../src/gui/mod.rs) | GUI module exports. |
 | [`src/gui/app.rs`](../src/gui/app.rs) | Eframe application glue, worker spawning, picker/share/profile command execution. |
@@ -253,9 +268,10 @@ The optional target manifest lives at `<target>/.gameup-manifest`. See
   `src/cli/output.rs` and common target/runtime helpers); add shared behavior
   in the library rather than in the binary. Update both READMEs and the
   relevant docs and tests.
-- **TUI or GUI control:** add state/transition in `src/tui/model.rs` or
-  `src/gui/state.rs` and render it in the matching `view.rs`; keep I/O and
-  worker execution in `app.rs` and shared option mapping in `flow.rs`. Add
+- **TUI or GUI control:** add state/transition in the matching `src/tui/model/`
+  submodule or `src/gui/state.rs` and render it in the matching `view` module;
+  keep I/O and worker execution in `app/` and shared option mapping in
+  `flow.rs`. Add
   headless tests in `tests/tui_model.rs`/`tests/tui_view.rs` or
   `tests/gui_state.rs`/`tests/gui_view.rs`.
 - **New source type or pipeline stage:** extend `flow` request/outcome types so

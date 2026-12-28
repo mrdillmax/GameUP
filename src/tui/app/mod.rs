@@ -35,6 +35,11 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
+mod terminal;
+mod workers;
+
+use terminal::{TuiTerminal, init_terminal};
+
 /// Messages a worker sends back to the event loop.
 enum WorkerMsg {
     /// A progress event streamed from a plan/run worker.
@@ -61,8 +66,6 @@ enum WorkerMsg {
     VerifyRepair(Result<VerificationReport, String>),
 }
 
-type TuiTerminal = Terminal<CrosstermBackend<std::io::Stdout>>;
-
 /// Runs the interactive TUI: the bare `gameup` entry point (SPEC C6).
 pub fn run() -> std::io::Result<()> {
     let mut guard = init_terminal()?;
@@ -71,45 +74,6 @@ pub fn run() -> std::io::Result<()> {
     drop(guard);
     result
 }
-
-/// Raw mode + alternate screen + mouse capture; the guard restores them.
-struct TerminalGuard {
-    terminal: TuiTerminal,
-}
-
-impl Drop for TerminalGuard {
-    fn drop(&mut self) {
-        restore_terminal();
-        let _ = self.terminal.show_cursor();
-    }
-}
-
-/// Leave the alternate screen, release mouse capture, and disable raw mode.
-/// Safe after a partially completed setup: the terminal commands that were
-/// never sent are harmless no-ops.
-fn restore_terminal() {
-    let _ = execute!(std::io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
-    let _ = disable_raw_mode();
-}
-
-fn init_terminal() -> std::io::Result<TerminalGuard> {
-    enable_raw_mode()?;
-    let mut stdout = std::io::stdout();
-    let terminal = (|| -> std::io::Result<TuiTerminal> {
-        execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
-        Terminal::new(CrosstermBackend::new(stdout))
-    })();
-    match terminal {
-        Ok(terminal) => Ok(TerminalGuard { terminal }),
-        Err(err) => {
-            // Never leave the terminal in raw mode or on the alternate screen
-            // after a failed setup.
-            restore_terminal();
-            Err(err)
-        }
-    }
-}
-
 /// The event-loop state: model, worker channel, and the torrent flow's work
 /// directory.
 struct App {
@@ -122,7 +86,6 @@ struct App {
     /// Stop signal of the active folder-share seeding worker.
     share_stop: Option<Arc<AtomicBool>>,
 }
-
 fn event_loop(terminal: &mut TuiTerminal) -> std::io::Result<()> {
     let mut model = Model::new();
     let size = terminal.size()?;
@@ -334,196 +297,5 @@ impl App {
             Some(cmd) => self.execute(cmd),
             None => true,
         }
-    }
-
-    /// A progress callback cloning every event into the loop's channel.
-    fn progress(&self) -> Progress {
-        let tx = self.tx.clone();
-        Progress::new(move |event: &UpdateEvent| {
-            let _ = tx.send(WorkerMsg::Event(event.clone()));
-        })
-    }
-
-    fn spawn_plan(&mut self, req: &RunRequest) {
-        // Torrent plans need a work directory as the torrent save dir; it
-        // lives until the run's completion choice. Archive plans need none.
-        if matches!(req.source_mode, SourceMode::Torrent | SourceMode::ShareCode) {
-            // Replace any stale work directory from an abandoned flow.
-            drop(self.work.take());
-            match WorkDir::create_default() {
-                Ok(work) => self.work = Some(work),
-                Err(err) => {
-                    self.model
-                        .apply_error(format!("cannot create work directory: {err}"));
-                    return;
-                }
-            }
-        }
-        let save_dir = self.work_dir_path();
-        let progress = self.progress();
-        let tx = self.tx.clone();
-        let req = req.clone();
-        thread::spawn(move || {
-            let result = guard_worker(|| {
-                plan_work(&req, save_dir.as_deref(), &progress).map_err(|err| err.to_string())
-            });
-            let _ = tx.send(WorkerMsg::Plan(result));
-        });
-    }
-
-    fn spawn_run(&mut self, req: &RunRequest) {
-        // The plan phase normally created the work directory; recreate it
-        // defensively if the flow somehow reaches a run without one.
-        if matches!(req.source_mode, SourceMode::Torrent | SourceMode::ShareCode)
-            && self.work.is_none()
-        {
-            match WorkDir::create_default() {
-                Ok(work) => self.work = Some(work),
-                Err(err) => {
-                    self.model
-                        .apply_error(format!("cannot create work directory: {err}"));
-                    return;
-                }
-            }
-        }
-        let save_dir = self.work_dir_path();
-        let progress = self.progress();
-        let tx = self.tx.clone();
-        let req = req.clone();
-        thread::spawn(move || {
-            let result = guard_worker(|| {
-                run_work(&req, save_dir.as_deref(), &progress).map_err(|err| err.to_string())
-            });
-            let _ = tx.send(WorkerMsg::Run(result));
-        });
-    }
-
-    fn spawn_verify(&mut self, req: &RunRequest, repair: bool) {
-        if matches!(req.source_mode, SourceMode::Torrent | SourceMode::ShareCode)
-            && self.work.is_none()
-        {
-            match WorkDir::create_default() {
-                Ok(work) => self.work = Some(work),
-                Err(err) => {
-                    self.model
-                        .apply_error(format!("cannot create work directory: {err}"));
-                    return;
-                }
-            }
-        }
-        let save_dir = self.work_dir_path();
-        let progress = self.progress();
-        let tx = self.tx.clone();
-        let req = req.clone();
-        thread::spawn(move || {
-            let result = guard_worker(|| {
-                let report = if repair {
-                    repair_verify_work(&req, save_dir.as_deref(), &progress)
-                } else {
-                    verify_work(&req, save_dir.as_deref(), &progress)
-                };
-                report.map_err(|err| err.to_string())
-            });
-            let _ = tx.send(if repair {
-                WorkerMsg::VerifyRepair(result)
-            } else {
-                WorkerMsg::Verify(result)
-            });
-        });
-    }
-
-    fn spawn_share_list(&self, folder: PathBuf) {
-        let tx = self.tx.clone();
-        thread::spawn(move || {
-            let result =
-                guard_worker(|| share::list_folder_entries(&folder).map_err(|err| err.to_string()));
-            let _ = tx.send(WorkerMsg::ShareList(result));
-        });
-    }
-
-    fn spawn_share(&mut self, req: ShareRequest) {
-        self.stop_share();
-        let stopping = Arc::new(AtomicBool::new(false));
-        self.share_stop = Some(stopping.clone());
-        let tx = self.tx.clone();
-        thread::spawn(move || {
-            let prepared =
-                match guard_worker(|| flow::prepare_share(&req).map_err(|err| err.to_string())) {
-                    Ok(prepared) => prepared,
-                    Err(message) => {
-                        let _ = tx.send(WorkerMsg::ShareReady(Err(message)));
-                        return;
-                    }
-                };
-            let events_tx = tx.clone();
-            let result = guard_worker(|| {
-                flow::run_share(&prepared, &req, &stopping, |event| match event {
-                    ShareSessionEvent::Ready(info) => {
-                        let _ = events_tx.send(WorkerMsg::ShareReady(Ok(info)));
-                    }
-                    ShareSessionEvent::Status(status) => {
-                        let _ = events_tx.send(WorkerMsg::ShareStatus(status));
-                    }
-                })
-                .map_err(|err| err.to_string())
-            });
-            if let Err(message) = result {
-                let _ = tx.send(WorkerMsg::ShareReady(Err(message)));
-            }
-        });
-    }
-
-    fn work_dir_path(&self) -> Option<PathBuf> {
-        self.work.as_ref().map(|work| work.path().to_path_buf())
-    }
-
-    fn spawn_cleanup_list(&self) {
-        let tx = self.tx.clone();
-        thread::spawn(move || {
-            let result = lifecycle::load_cleanup_items().map_err(|err| err.to_string());
-            let _ = tx.send(WorkerMsg::CleanupList(result));
-        });
-    }
-
-    fn spawn_cleanup_now(&self) {
-        let tx = self.tx.clone();
-        thread::spawn(move || {
-            let result = lifecycle::cleanup_deferred().map_err(|err| err.to_string());
-            let _ = tx.send(WorkerMsg::CleanupDone(result));
-        });
-    }
-
-    fn spawn_clean_work(&mut self) {
-        let Some(mut work) = self.work.take() else {
-            self.model
-                .apply_error("no temporary work data to clean".into());
-            return;
-        };
-        let tx = self.tx.clone();
-        thread::spawn(move || {
-            let result = work
-                .cleanup_now()
-                .map(|bytes| format!("Cleaned temporary work data ({bytes} bytes)."))
-                .map_err(|err| format!("failed to clean temporary work data: {err}"));
-            let _ = tx.send(WorkerMsg::WorkDone(result));
-        });
-    }
-
-    fn spawn_defer_work(&mut self) {
-        let Some(mut work) = self.work.take() else {
-            self.model
-                .apply_error("no temporary work data to defer".into());
-            return;
-        };
-        let tx = self.tx.clone();
-        thread::spawn(move || {
-            let result = lifecycle::defer_work(&mut work)
-                .map(|()| "Temporary work data kept for later cleanup.".to_string())
-                // On any failure the work guard is dropped and its directory
-                // is removed with it; say so instead of leaving the user
-                // thinking the data is still around.
-                .map_err(|err| format!("{err} (the temporary work data was removed)"));
-            let _ = tx.send(WorkerMsg::WorkDone(result));
-        });
     }
 }
