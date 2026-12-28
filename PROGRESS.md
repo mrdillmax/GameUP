@@ -5,7 +5,9 @@ Updated: 2026-12-28
 ## Current state
 
 P0.1 and T1–T26 are complete (capabilities C1–C26). GameUP v0.1.1 was tagged
-and published on 2026-12-28; see the release record below.
+and published on 2026-12-28, and the Windows Inno Setup installer packaging
+slice is committed. A behavior-preserving maintainability refactor (C27,
+T27–T32) is in progress.
 
 Implemented areas:
 
@@ -109,11 +111,13 @@ Implemented areas:
 
 ## In progress
 
-- None.
+- C27 maintainability refactor (T27–T32): split large CLI/TUI/GUI/core modules
+  into focused submodules while preserving behavior, then re-run the full gate,
+  review, and release-workflow dry run.
 
 ## Next
 
-- None (P0.1 and T1–T26 complete).
+- T27–T32 as listed in `PLAN.md`.
 
 ## Blocked / Open questions
 

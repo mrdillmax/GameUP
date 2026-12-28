@@ -329,6 +329,19 @@ Optional features expose their disk cost before use.
   packaging procedures, and workflow rules so agents can work autonomously and
   hand off reliably.
 
+### C27 — Maintainability refactor
+
+- The codebase is organized into focused modules with clear boundaries: the
+  CLI, TUI, GUI, share, updater, reinstall, history, ZIP archive, and torrent
+  layers are split into submodule directories instead of monolithic files.
+- Public library APIs, CLI flags/subcommands, UI behavior, package artifacts,
+  and existing tests stay behavior-compatible during the refactor; no feature
+  behavior changes are bundled into refactor slices.
+- Repeated low-level helpers are shared where they have identical semantics,
+  and the architecture/module documentation and `AGENTS.md` track every source
+  file. The full test suite, clippy gate, code review, and a release workflow
+  dry run pass after the refactor.
+
 ## Limitations
 
 - Selective piece-level update is ZIP-only; 7z/RAR use clean full reinstall.
