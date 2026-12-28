@@ -4,9 +4,9 @@ Updated: 2026-12-28
 
 ## Current state
 
-P0.1 and T1–T24 are implemented (capabilities C1–C25). The T24 GitHub Actions
-`workflow_dispatch` dry run is pending on the main session pushing the branch;
-the documentation set and version bump/release remain in PLAN.md (T25–T26).
+P0.1 and T1–T24 are complete (capabilities C1–C25). The documented
+developer/maintainer/agent documentation set and the v0.1.1 version bump/release
+remain in PLAN.md (T25–T26).
 
 Implemented areas:
 
@@ -44,8 +44,10 @@ Implemented areas:
   and uses `upload_mode` for metadata-only magnets before 2.0.8, clearing it
   after explicit piece priorities are applied. The shim syntax-checks against
   libtorrent v2.0.5 and v2.0.10 headers and builds against local 2.1.3; the
-  next dry run is pending after push. The deb control no longer requires the
-  nonexistent `libboost-json1.74.0` on Ubuntu 22.04.
+  fixed. Workflow dry-run 52217983757 (2026-12-28, `workflow_dispatch`) passed
+  all jobs and produced all 8 artifacts with a self-verified merged
+  `SHA256SUMS` (downloaded and checked locally). The deb control no longer
+  requires the nonexistent `libboost-json1.74.0` on Ubuntu 22.04.
 - Linux packaging assets (C25/T23): freedesktop desktop entry and 256x256
   graphite/amber icon (`packaging/linux/`), reusable `build-packages.sh`
   (tar.gz/tar.xz, deb, rpm, CLI/GUI AppImages), RPM and Arch templates
@@ -64,8 +66,8 @@ Implemented areas:
 
 ## Next
 
-- T24: integrate Linux packaging builds into `.github/workflows/release.yml`.
-- T25–T26: documentation set and version bump/release per `PLAN.md`.
+- T25: add the developer/maintainer/agent documentation set (C26).
+- T26: bump version to 0.1.1, run review/gate, tag and publish release.
 
 ## Blocked / Open questions
 
