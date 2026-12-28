@@ -179,7 +179,7 @@ fn main() {
             panic!(
                 "Boost headers (boost/config.hpp) not found. Install them (Linux: e.g. \
                  `sudo pacman -S boost` or `libboost-dev`; Windows/MSYS2: \
-                 `mingw-w64-x86_64-boost`), or set BOOST_ROOT to a prefix containing include/boost."
+                 `mingw-w64-ucrt-x86_64-boost`), or set BOOST_ROOT to a prefix containing include/boost."
             )
         });
 

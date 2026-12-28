@@ -1,6 +1,8 @@
-// Small C ABI shim over libtorrent-rasterbar 2.1 exposing exactly what GameUP
-// needs: selective piece priorities, per-piece reads, seeding and torrent
-// creation. All functions are synchronous and catch C++ exceptions.
+// Small C ABI shim over libtorrent-rasterbar 2.0/2.1 exposing exactly what
+// GameUP needs: selective piece priorities, per-piece reads, seeding and
+// torrent creation. All functions are synchronous and catch C++ exceptions.
+// A few APIs differ between 2.0.x (Ubuntu packages) and 2.1.x (MSYS2, newer
+// distros); those spots are guarded with LIBTORRENT_VERSION_NUM.
 #include "lt_shim.h"
 
 #include <libtorrent/add_torrent_params.hpp>
@@ -34,6 +36,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -599,7 +602,7 @@ int lt_session_file_name(LtSession *s, char *buf, size_t buflen) {
   try {
     auto ti = s->th.torrent_file();
     if (!ti || !buf || buflen == 0) return -1;
-    return copy_string(buf, buflen, ti->layout().file_path(lt::file_index_t(0)));
+    return copy_string(buf, buflen, ti->files().file_path(lt::file_index_t(0)));
   } catch (...) {
     return -1;
   }
@@ -612,7 +615,7 @@ int lt_session_file_path(LtSession *s, int index, char *buf, size_t buflen) {
     if (!ti || !buf || buflen == 0) return -1;
     lt::file_index_t fi(index);
     if (index < 0 || index >= ti->num_files()) return -1;
-    return copy_string(buf, buflen, ti->layout().file_path(fi));
+    return copy_string(buf, buflen, ti->files().file_path(fi));
   } catch (...) {
     return -1;
   }
@@ -623,7 +626,7 @@ long long lt_session_file_size(LtSession *s, int index) {
   try {
     auto ti = s->th.torrent_file();
     if (!ti || index < 0 || index >= ti->num_files()) return -1;
-    return static_cast<long long>(ti->layout().file_size(lt::file_index_t(index)));
+    return static_cast<long long>(ti->files().file_size(lt::file_index_t(index)));
   } catch (...) {
     return -1;
   }
@@ -728,16 +731,24 @@ int lt_create_torrent(const char *file_path, unsigned int piece_size, unsigned c
       return -1;
     }
     std::string name = fp.filename().string();
+#if LIBTORRENT_VERSION_NUM >= 20100
     std::vector<lt::create_file_entry> files;
     files.emplace_back(name, static_cast<std::int64_t>(size));
     lt::create_torrent ct(std::move(files), static_cast<int>(piece_size),
                           lt::create_torrent::v1_only);
+#else
+    lt::file_storage files;
+    files.add_file(name, static_cast<std::int64_t>(size));
+    lt::create_torrent ct(files, static_cast<int>(piece_size),
+                          lt::create_torrent::v1_only);
+#endif
     ct.set_creator("gameup");
     std::string parent = fp.parent_path().string();
     if (parent.empty()) parent = ".";
     lt::set_piece_hashes(ct, parent);
     lt::entry e = ct.generate();
-    std::vector<char> bytes = lt::bencode(e);
+    std::vector<char> bytes;
+    lt::bencode(std::back_inserter(bytes), e);
     void *buf = std::malloc(bytes.size());
     if (!buf) {
       set_err(errbuf, errlen, "out of memory");
@@ -765,8 +776,13 @@ int lt_create_torrent_from_files(const char *const *paths, size_t count, const c
       return -1;
     }
     std::string base = (base_dir && *base_dir) ? base_dir : ".";
+#if LIBTORRENT_VERSION_NUM >= 20100
     std::vector<lt::create_file_entry> files;
     files.reserve(count);
+#else
+    lt::file_storage files;
+    files.reserve(static_cast<int>(count));
+#endif
     for (size_t i = 0; i < count; ++i) {
       if (!paths[i] || !*paths[i]) {
         set_err(errbuf, errlen, "empty file path");
@@ -779,10 +795,24 @@ int lt_create_torrent_from_files(const char *const *paths, size_t count, const c
         set_err(errbuf, errlen, std::string("cannot stat file ") + paths[i] + ": " + fec.message());
         return -1;
       }
+#if LIBTORRENT_VERSION_NUM >= 20100
       files.emplace_back(std::string(paths[i]), static_cast<std::int64_t>(size));
+#else
+      lt::error_code aec;
+      files.add_file(aec, std::string(paths[i]), static_cast<std::int64_t>(size));
+      if (aec) {
+        set_err(errbuf, errlen, std::string("failed to add file ") + paths[i] + ": " + aec.message());
+        return -1;
+      }
+#endif
     }
+#if LIBTORRENT_VERSION_NUM >= 20100
     lt::create_torrent ct(std::move(files), static_cast<int>(piece_size),
                           lt::create_torrent::v1_only);
+#else
+    lt::create_torrent ct(files, static_cast<int>(piece_size),
+                          lt::create_torrent::v1_only);
+#endif
     ct.set_creator("gameup");
     lt::error_code ec;
     lt::set_piece_hashes(ct, base, ec);
@@ -791,7 +821,8 @@ int lt_create_torrent_from_files(const char *const *paths, size_t count, const c
       return -1;
     }
     lt::entry e = ct.generate();
-    std::vector<char> bytes = lt::bencode(e);
+    std::vector<char> bytes;
+    lt::bencode(std::back_inserter(bytes), e);
     void *buf = std::malloc(bytes.size());
     if (!buf) {
       set_err(errbuf, errlen, "out of memory");

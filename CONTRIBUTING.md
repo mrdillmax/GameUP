@@ -26,16 +26,16 @@ sudo apt-get install -y --no-install-recommends \
 
 The X11 and Wayland packages build the `egui`/`eframe` desktop GUI.
 
-Windows: build from an MSYS2 MINGW64 shell with these packages:
+Windows: build from an MSYS2 UCRT64 shell with these packages:
 
 ```sh
 pacman -S --needed base-devel zip \
-  mingw-w64-x86_64-gcc mingw-w64-x86_64-pkgconf \
-  mingw-w64-x86_64-libtorrent-rasterbar mingw-w64-x86_64-boost \
-  mingw-w64-x86_64-rust mingw-w64-x86_64-ntldd
+  mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf \
+  mingw-w64-ucrt-x86_64-libtorrent-rasterbar mingw-w64-ucrt-x86_64-boost \
+  mingw-w64-ucrt-x86_64-rust mingw-w64-ucrt-x86_64-ntldd
 ```
 
-The release workflow runs in `msystem: MINGW64`; see [.github/workflows/release.yml](.github/workflows/release.yml). The Windows zip bundles the MinGW runtime and third-party DLLs (libtorrent, Boost, OpenSSL, and others) found by `ntldd`.
+The release workflow runs in `msystem: UCRT64`; see [.github/workflows/release.yml](.github/workflows/release.yml). The Windows zip bundles the MinGW runtime and third-party DLLs (libtorrent, Boost, OpenSSL, and others) found by `ntldd`.
 
 ## Build and run
 
