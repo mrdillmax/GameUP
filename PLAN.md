@@ -1,6 +1,6 @@
 # GameUP PLAN
 
-Completed: P0.1 and T1–T20 (capabilities C1–C22). Requirements and acceptance
+Completed: P0.1 and T1–T21 (capabilities C1–C23). Requirements and acceptance
 criteria live in [`SPEC.md`](SPEC.md); status lives in [`PROGRESS.md`](PROGRESS.md).
 
 Remaining tasks follow the repo's test-first rule: write the failing test or
@@ -10,29 +10,10 @@ per task is in addition to `cargo test` and pre-commit code review.
 
 ## Remaining tasks
 
-### T21 — Prebuilt Linux and Windows releases (C23)
-
-- Dependencies: none; release build already works on Linux.
-- Scope:
-  - Add a GitHub Actions workflow triggered on tags `v*` (and a manual
-    `workflow_dispatch` for dry runs) building Linux x86_64 on `ubuntu-latest`
-    and Windows x86_64 on `windows-latest` through MSYS2/MinGW with
-    `g++`, `pkg-config`, `libtorrent-rasterbar`, and Boost.
-  - Build both binaries (`gameup` and `gameup-gui`) per platform and publish
-    `.tar.gz` (Linux) and `.zip` (Windows) plus a SHA-256 checksum file to the
-    GitHub Release for the tag.
-  - Adapt `build.rs` and `native/` for Windows toolchains: compiler/archiver
-    selection, C++ runtime linking (`-lstdc++` vs Windows equivalent), and
-    Boost/libtorrent discovery without Linux-only paths.
-  - Add workflow smoke verification that both binaries exist and respond to
-    `--help`/`--version` where the runner can execute them.
-- Verification: workflow run produces downloadable Linux and Windows archives
-  containing both binaries and checksums; both platform builds succeed from a
-  clean checkout in CI; existing `cargo test` and clippy stay green on Linux.
-
 ### T22 — End-user README rewrite in English and Ukrainian (C24)
 
-- Dependencies: none required; link to T21 release artifacts when available.
+- Dependencies: none required; link to release artifacts from the release
+  workflow when available.
 - Scope:
   - Rewrite `README.md` (English) and add `README.uk.md` (Ukrainian) at the
     repository root with equivalent, end-user-focused content and language
@@ -53,4 +34,4 @@ per task is in addition to `cargo test` and pre-commit code review.
 
 ## Independence summary
 
-- T21 and T22 are independent and can run in parallel.
+- T22 is the only remaining task; it can be done independently of future work.

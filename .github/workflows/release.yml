@@ -1,0 +1,162 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve version
+        id: version
+        run: |
+          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Building version ${VERSION}"
+
+  linux:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ pkg-config libtorrent-rasterbar-dev libboost-dev p7zip-full \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - name: Build release binaries
+        run: cargo build --release --locked --bins
+      - name: Smoke check
+        run: |
+          set -euo pipefail
+          ./target/release/gameup --version
+          ./target/release/gameup --help > /dev/null
+          test -x ./target/release/gameup-gui
+      - name: Package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          NAME="gameup-${VERSION}-linux-x86_64"
+          rm -rf dist
+          mkdir -p "dist/${NAME}"
+          install -m 755 target/release/gameup "dist/${NAME}/"
+          install -m 755 target/release/gameup-gui "dist/${NAME}/"
+          cp README.md "dist/${NAME}/"
+          if [ -f LICENSE ]; then cp LICENSE "dist/${NAME}/"; fi
+          tar -czf "dist/${NAME}.tar.gz" -C dist "${NAME}"
+          rm -rf "dist/${NAME}"
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gameup-linux-x86_64
+          path: dist/gameup-*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          path-type: inherit
+          update: true
+          install: >-
+            base-devel
+            zip
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-libtorrent-rasterbar
+            mingw-w64-x86_64-boost
+            mingw-w64-x86_64-rust
+            mingw-w64-x86_64-ntldd
+      - name: Build release binaries
+        run: cargo build --release --locked --bins
+      - name: Smoke check
+        run: |
+          set -euo pipefail
+          ./target/release/gameup.exe --version
+          ./target/release/gameup.exe --help > /dev/null
+          test -f ./target/release/gameup-gui.exe
+      - name: Package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          NAME="gameup-${VERSION}-windows-x86_64"
+          rm -rf dist
+          mkdir -p "dist/${NAME}"
+          cp target/release/gameup.exe target/release/gameup-gui.exe "dist/${NAME}/"
+          # Bundle the non-Windows DLLs (MinGW runtime, libtorrent, Boost,
+          # OpenSSL, ...) so the zip runs on machines without MSYS2.
+          {
+            for exe in target/release/gameup.exe target/release/gameup-gui.exe; do
+              ntldd -R "$exe" | sed -n 's/.*=> *\([^ ]*\.dll\).*/\1/p'
+            done
+          } | sort -u | while read -r dll; do
+            unix="$(cygpath -u "$dll" 2>/dev/null || true)"
+            case "$unix" in
+              /mingw64/*) cp -L "$unix" "dist/${NAME}/" ;;
+            esac
+          done
+          cp README.md "dist/${NAME}/"
+          if [ -f LICENSE ]; then cp LICENSE "dist/${NAME}/"; fi
+          (cd dist && zip -r -9 "${NAME}.zip" "${NAME}")
+          rm -rf "dist/${NAME}"
+          ls -l dist
+          ls -l "dist/${NAME}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gameup-windows-x86_64
+          path: dist/gameup-*.zip
+          if-no-files-found: error
+
+  release:
+    needs: [prepare, linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA-256 checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum gameup-*.tar.gz gameup-*.zip > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gameup-release-checksums
+          path: dist/SHA256SUMS
+          if-no-files-found: error
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true

@@ -113,10 +113,12 @@ Current architecture:
 ## Build and tests
 
 Build needs `g++` (C++17), `pkg-config` with `libtorrent-rasterbar`, Boost
-headers (`BOOST_ROOT`, system, or `~/.local`), and optionally `7z`
-(`GAMEUP_7Z` overrides the executable path). Current build scripts assume a
-Linux toolchain; Windows release support is T21. T22 moves these developer
-build details to `CONTRIBUTING.md` (linked from the user-facing READMEs).
+headers (`BOOST_ROOT`, system, MSYS2, or `~/.local`), and optionally `7z`
+(`GAMEUP_7Z` overrides the executable path). `build.rs` honors `CXX`, `AR`,
+and `PKG_CONFIG` overrides. Linux and Windows x86_64 (MSYS2/MinGW) release
+builds are defined in `.github/workflows/release.yml`. T22 moves these
+developer build details to `CONTRIBUTING.md` (linked from the user-facing
+READMEs).
 
 - Run `cargo test` for unit and integration tests.
 - Pre-commit gate: enable per clone with `git config core.hooksPath

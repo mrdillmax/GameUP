@@ -4,7 +4,7 @@ Updated: 2026-12-28
 
 ## Current state
 
-P0.1 and T1–T20 are complete (capabilities C1–C22); the project is
+P0.1 and T1–T21 are complete (capabilities C1–C23); the project is
 feature-complete.
 
 Implemented areas:
@@ -24,6 +24,13 @@ Implemented areas:
 - TUI (`gameup`, ratatui/crossterm), native GUI (`gameup-gui`, egui/eframe),
   and CLI over one shared core; graphite/warm-amber visual design; shared
   pure-Rust file/folder picker in both UIs.
+- Prebuilt releases (C23): `.github/workflows/release.yml` builds Linux
+  x86_64 on `ubuntu-latest` and Windows x86_64 on `windows-latest` via
+  MSYS2/MinGW, smoke-checks `gameup`, packages both binaries (plus MinGW DLLs
+  on Windows and README/LICENSE when present), uploads artifacts, and on `v*`
+  tags publishes `.tar.gz`/`.zip` with `SHA256SUMS` via `softprops/action-gh-release`;
+  `build.rs` supports `CXX`/`AR`/`PKG_CONFIG` overrides, MSYS2 Boost paths, and
+  MinGW system libraries.
 - Docs: `SPEC.md`, `PLAN.md`, `PROGRESS.md`, `AGENTS.md`, `CODING_STANDARDS.md`,
   `README.md`, `docs/tui-checklist.md`, `docs/gui-checklist.md`,
   `docs/zerotier-walkthrough.md`.
@@ -34,7 +41,6 @@ Implemented areas:
 
 ## Next
 
-- T21 (C23): prebuilt Linux and Windows releases via GitHub Actions.
 - T22 (C24): end-user README rewrite in English and Ukrainian with visuals.
 
 ## Blocked / Open questions
