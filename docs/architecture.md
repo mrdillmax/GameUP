@@ -131,7 +131,21 @@ Every Rust source file under `src/` is listed below.
 | Path | Responsibility |
 | --- | --- |
 | [`src/lib.rs`](../src/lib.rs) | Library crate root and public module exports. |
-| [`src/main.rs`](../src/main.rs) | `clap` CLI: `plan`, `update`, `install`, `verify`, `create-torrent`, `seed`, `share`, `cleanup`, `history`, `rollback`, `profile`, `doctor`; bare `gameup` starts the TUI. |
+| [`src/main.rs`](../src/main.rs) | Thin `gameup` binary entry point: declares `cli` and calls `cli::run()`. |
+| [`src/cli/mod.rs`](../src/cli/mod.rs) | CLI module root and subcommand dispatch; bare `gameup` starts the TUI. |
+| [`src/cli/args.rs`](../src/cli/args.rs) | `clap` parser structs and enums for `plan`, `update`, `install`, `verify`, `create-torrent`, `seed`, `share`, `cleanup`, `history`, `rollback`, `profile`, and `doctor`. |
+| [`src/cli/common.rs`](../src/cli/common.rs) | Shared CLI settings/network resolution, torrent config, resume notice, and temporary work-directory guard. |
+| [`src/cli/target.rs`](../src/cli/target.rs) | Shared CLI target option builders (selective/reinstall/share/filter/history/disk/network), source checks, and expected SHA-256 verification. |
+| [`src/cli/output.rs`](../src/cli/output.rs) | CLI printing of plans, update/reinstall events, reports, verification results, share info/plans/reports, and progress callbacks. |
+| [`src/cli/plan.rs`](../src/cli/plan.rs) | `plan` command handler for archives, torrents, and share codes. |
+| [`src/cli/update.rs`](../src/cli/update.rs) | `update` and `install` command handlers. |
+| [`src/cli/verify.rs`](../src/cli/verify.rs) | `verify` command handler and repair flow. |
+| [`src/cli/share.rs`](../src/cli/share.rs) | `share` command handler and share-code receiver helper. |
+| [`src/cli/torrent.rs`](../src/cli/torrent.rs) | `create-torrent` and `seed` command handlers. |
+| [`src/cli/history.rs`](../src/cli/history.rs) | `history` and `rollback` command handlers. |
+| [`src/cli/cleanup.rs`](../src/cli/cleanup.rs) | `cleanup` command handler for deferred temporary work data. |
+| [`src/cli/profile.rs`](../src/cli/profile.rs) | `profile` save/list/remove/plan/update/verify command handlers. |
+| [`src/cli/doctor.rs`](../src/cli/doctor.rs) | `doctor` diagnostics command handler and optional log writing. |
 | [`src/bin/gameup-gui.rs`](../src/bin/gameup-gui.rs) | Desktop GUI binary entry point using `eframe`. |
 | [`src/ziparch.rs`](../src/ziparch.rs) | ZIP/ZIP64 tail and Central Directory parser, byte-span mapping, lazy local headers, streaming verified extraction (store/deflate/zstd), safe-path checks. |
 | [`src/diff.rs`](../src/diff.rs) | Local folder vs archive diff (uncompressed size + CRC32), prefix auto-detection, deletion/keep list, safety checks, optional manifest construction. |
@@ -234,9 +248,11 @@ The optional target manifest lives at `<target>/.gameup-manifest`. See
 
 ## Extension points
 
-- **CLI command or option:** add the clap definition and handler in
-  `src/main.rs`; add shared behavior in the library rather than in the binary.
-  Update both READMEs and the relevant docs and tests.
+- **CLI command or option:** add the clap definition in `src/cli/args.rs` and
+  the handler in the matching `src/cli/` module (sharing output helpers from
+  `src/cli/output.rs` and common target/runtime helpers); add shared behavior
+  in the library rather than in the binary. Update both READMEs and the
+  relevant docs and tests.
 - **TUI or GUI control:** add state/transition in `src/tui/model.rs` or
   `src/gui/state.rs` and render it in the matching `view.rs`; keep I/O and
   worker execution in `app.rs` and shared option mapping in `flow.rs`. Add

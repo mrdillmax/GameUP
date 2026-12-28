@@ -12,10 +12,32 @@ use std::time::Duration;
 
 #[test]
 fn front_ends_use_library_core_without_cli_subprocesses() {
-    let main_source = include_str!("../src/main.rs");
-    assert!(!main_source.contains("std::process::Command"));
-    assert!(!main_source.contains("Command::new"));
-    assert!(main_source.contains("gameup::updater"));
+    let cli_sources = [
+        include_str!("../src/main.rs"),
+        include_str!("../src/cli/mod.rs"),
+        include_str!("../src/cli/args.rs"),
+        include_str!("../src/cli/cleanup.rs"),
+        include_str!("../src/cli/common.rs"),
+        include_str!("../src/cli/doctor.rs"),
+        include_str!("../src/cli/history.rs"),
+        include_str!("../src/cli/output.rs"),
+        include_str!("../src/cli/plan.rs"),
+        include_str!("../src/cli/profile.rs"),
+        include_str!("../src/cli/share.rs"),
+        include_str!("../src/cli/target.rs"),
+        include_str!("../src/cli/torrent.rs"),
+        include_str!("../src/cli/update.rs"),
+        include_str!("../src/cli/verify.rs"),
+    ];
+    for source in cli_sources {
+        assert!(!source.contains("std::process::Command"));
+        assert!(!source.contains("Command::new"));
+    }
+    assert!(
+        cli_sources
+            .iter()
+            .any(|source| source.contains("gameup::updater"))
+    );
 }
 
 #[test]
