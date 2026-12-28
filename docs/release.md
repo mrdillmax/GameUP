@@ -126,12 +126,15 @@ Workflow environment sets `APPIMAGE_EXTRACT_AND_RUN=1` (no FUSE needed) and
 
 ## Security controls
 
-- Every GitHub Action in `.github/workflows/release.yml` is pinned to a full
-  commit SHA; update pins deliberately and let Dependabot open review PRs.
+- Every GitHub Action in `.github/workflows/release.yml` and
+  `.github/workflows/audit.yml` is pinned to a full commit SHA; update pins
+  deliberately and let Dependabot open review PRs.
 - Top-level workflow permissions are `contents: read`; only the `release` job
   gets `contents: write` for publishing GitHub Releases.
 - `cargo audit` runs in the `linux` job with pinned `cargo-audit 0.23.0`, in
-  addition to the local release gate.
+  addition to the local release gate. `.github/workflows/audit.yml` runs the
+  same audit on pushes, pull requests, and a weekly schedule with read-only
+  permissions and pinned actions.
 - AppImage tools are verified by SHA-256, the Arch container image is pinned by
   digest, and Inno Setup is pinned to version 6.7.1.
 - `.github/dependabot.yml` tracks Cargo and GitHub Actions updates weekly.

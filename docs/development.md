@@ -86,9 +86,10 @@ cargo audit
 ```
 
 Install `cargo-audit` once with `cargo install --locked --version 0.23.0
-cargo-audit`. The release workflow runs the same audit; `.github/dependabot.yml`
-tracks weekly Cargo and GitHub Actions updates, and workflow actions are pinned
-to full commit SHAs.
+cargo-audit`. The Dependency audit workflow runs the same audit on pushes, pull
+requests, and a weekly schedule, and the release workflow runs it before
+publishing artifacts; `.github/dependabot.yml` tracks weekly Cargo and GitHub
+Actions updates, and workflow actions are pinned to full commit SHAs.
 
 The pre-commit hook in [.githooks/pre-commit](../.githooks/pre-commit) runs the
 same clippy command and `cargo test`. Enable it once per clone:

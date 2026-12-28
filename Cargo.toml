@@ -22,6 +22,12 @@ eframe = { version = "0.38", default-features = false, features = [
     "wgpu",
     "x11",
 ] }
+# eframe's defaults also enable winit's Wayland features; keep the decoration
+# and dlopen defaults that eframe does not expose as its own features.
+winit = { version = "0.30.13", default-features = false, features = [
+    "wayland-csd-adwaita",
+    "wayland-dlopen",
+] }
 flate2 = "1"
 libc = "0.2"
 ratatui = "0.30.2"

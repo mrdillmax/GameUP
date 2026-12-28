@@ -254,8 +254,9 @@ cargo audit                     # cargo install --locked --version 0.23.0 cargo-
 2. Run the full local gate (`cargo clippy --all-targets -- -D warnings`,
    `cargo test`, `cargo audit`, and `code-review`); fix findings before
    committing. Keep dependencies upgraded and GitHub Actions pinned to commit
-   SHAs; release workflow security controls are documented in
-   [`docs/release.md`](docs/release.md).
+   SHAs; the Dependency audit workflow runs `cargo audit` on pushes, pull
+   requests, and weekly, and release workflow security controls are documented
+   in [`docs/release.md`](docs/release.md).
 3. Update [`PROGRESS.md`](PROGRESS.md) after every completed slice and
    [`PLAN.md`](PLAN.md) when tasks complete; commit code and docs together.
 4. Release publishing is a separate, explicitly authorized step (for example

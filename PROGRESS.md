@@ -125,15 +125,21 @@ Implemented areas:
 
 ### Security hardening (2026-12-28)
 
-- Dependency audit is clean (`cargo audit` with 0 vulnerabilities): upgraded
-  `zip` dev-dependency 2.6.1 -> 9.10.1 and refreshed `Cargo.lock`; disabled
-  `eframe` AccessKit to remove vulnerable `zbus` 5.x (RUSTSEC-2026-0724), with
-  a comment to re-enable once upstream supports `zbus >= 6.9`.
+- Dependency audit is clean of vulnerabilities (`cargo audit` with 0
+  vulnerabilities; one unmaintained-warning remains for transitive
+  `ttf-parser` used by Wayland window decorations): upgraded `zip`
+  dev-dependency 2.6.1 -> 9.10.1 and refreshed `Cargo.lock`; disabled `eframe`
+  AccessKit to remove vulnerable `zbus` 5.x (RUSTSEC-2026-0724), with a comment
+  to re-enable once upstream supports `zbus >= 6.9`, and kept eframe's Wayland
+  `winit` defaults (`wayland-csd-adwaita`, `wayland-dlopen`) via a direct
+  `winit` dependency. Recorded the AccessKit limitation in `SPEC.md`.
 - Release workflow hardening: least-privilege top-level `contents: read` with
   `contents: write` only on the `release` job; all Actions pinned to full
-  commit SHAs; Arch image digest-pinned; Inno Setup pinned to 6.7.1; Linux job
-  runs pinned `cargo-audit 0.23.0`. Added `.github/dependabot.yml` for weekly
-  Cargo and GitHub Actions updates.
+  commit SHAs (current Node 24 releases); Arch image digest-pinned; Inno Setup
+  pinned to 6.7.1; Linux job runs pinned `cargo-audit 0.23.0`. Added
+  `.github/workflows/audit.yml` to run pinned `cargo audit` on pushes, pull
+  requests, and weekly with read-only permissions, plus `.github/dependabot.yml`
+  for weekly Cargo and GitHub Actions updates.
 - Repository protection enabled: Dependabot alerts and automated security fixes,
   private vulnerability reporting, and rulesets for `master` and `v*` tags
   blocking force pushes and deletion (secret scanning and push protection were

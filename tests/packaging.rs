@@ -494,6 +494,25 @@ fn packaging_templates_use_version_placeholder_not_hardcoded_version() {
     }
 }
 
+fn assert_actions_pinned(workflow: &str, label: &str) {
+    for line in workflow.lines() {
+        let Some(reference) = line.trim().strip_prefix("uses: ") else {
+            continue;
+        };
+        let reference = reference.split('#').next().unwrap_or("").trim();
+        if reference.starts_with("./") {
+            continue;
+        }
+        let (_, rev) = reference
+            .split_once('@')
+            .unwrap_or_else(|| panic!("{label}: action reference without revision: {reference}"));
+        assert!(
+            rev.len() == 40 && rev.chars().all(|c| c.is_ascii_hexdigit()),
+            "{label}: GitHub Action must be pinned to a full commit SHA: {reference}"
+        );
+    }
+}
+
 fn workflow_job(workflow: &str, job: &str) -> String {
     let header = format!("  {job}:");
     let mut lines = workflow.lines();
@@ -735,12 +754,17 @@ fn release_workflow_checksums_all_artifacts_and_keeps_dry_run() {
 #[test]
 fn release_workflow_uses_least_privilege_pinned_actions_and_audit() {
     let workflow = read(".github/workflows/release.yml");
-    for needle in [
+    assert_contains(
+        &workflow,
         "permissions:\n  contents: read\n",
+        ".github/workflows/release.yml",
+    );
+    let linux = workflow_job(&workflow, "linux");
+    for needle in [
         "cargo install --locked --version 0.23.0 cargo-audit",
         "cargo audit",
     ] {
-        assert_contains(&workflow, needle, ".github/workflows/release.yml");
+        assert_contains(&linux, needle, "linux job");
     }
     let release = workflow_job(&workflow, "release");
     assert_contains(
@@ -748,22 +772,7 @@ fn release_workflow_uses_least_privilege_pinned_actions_and_audit() {
         "permissions:\n      contents: write",
         "release job permissions",
     );
-    for line in workflow.lines() {
-        let Some(reference) = line.trim().strip_prefix("uses: ") else {
-            continue;
-        };
-        let reference = reference.split('#').next().unwrap_or("").trim();
-        if reference.starts_with("./") {
-            continue;
-        }
-        let (_, rev) = reference
-            .split_once('@')
-            .unwrap_or_else(|| panic!("action reference without revision: {reference}"));
-        assert!(
-            rev.len() == 40 && rev.chars().all(|c| c.is_ascii_hexdigit()),
-            "GitHub Action must be pinned to a full commit SHA: {reference}"
-        );
-    }
+    assert_actions_pinned(&workflow, ".github/workflows/release.yml");
 
     let dependabot = read(".github/dependabot.yml");
     for needle in [
@@ -774,6 +783,23 @@ fn release_workflow_uses_least_privilege_pinned_actions_and_audit() {
     ] {
         assert_contains(&dependabot, needle, ".github/dependabot.yml");
     }
+}
+
+#[test]
+fn audit_workflow_runs_on_changes_and_is_read_only_and_pinned() {
+    let workflow = read(".github/workflows/audit.yml");
+    for needle in [
+        "name: Dependency audit",
+        "push:",
+        "pull_request:",
+        "schedule:",
+        "permissions:\n  contents: read\n",
+        "cargo install --locked --version 0.23.0 cargo-audit",
+        "cargo audit",
+    ] {
+        assert_contains(&workflow, needle, ".github/workflows/audit.yml");
+    }
+    assert_actions_pinned(&workflow, ".github/workflows/audit.yml");
 }
 
 #[test]

@@ -368,6 +368,10 @@ Optional features expose their disk cost before use.
   glibc baseline, while the Arch package is built against Arch's current
   libraries. AppImages bundle third-party libraries but still need either FUSE
   (`libfuse2`) or `--appimage-extract-and-run` at runtime.
+- Desktop GUI screen-reader accessibility (AccessKit) is currently disabled
+  because accesskit on Linux still pulls `zbus` 5.x, which has an unfixed D-Bus
+  DoS advisory (RUSTSEC-2026-0724); re-enable it once upstream supports
+  `zbus >= 6.9`.
 
 ## Key policies
 
