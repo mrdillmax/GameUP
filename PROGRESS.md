@@ -4,9 +4,8 @@ Updated: 2026-12-28
 
 ## Current state
 
-P0.1 and T1–T25 are complete (capabilities C1–C26). T26 (v0.1.1 release) is
-in progress: version bumped to 0.1.1 in `Cargo.toml`/`Cargo.lock`, local gate
-passed, and the tag/release verification is pending.
+P0.1 and T1–T26 are complete (capabilities C1–C26). GameUP v0.1.1 was tagged
+and published on 2026-12-28; see the release record below.
 
 Implemented areas:
 
@@ -73,16 +72,37 @@ Implemented areas:
   resolution, required docs, guide index links, complete source list, EN/UK
   README parity, AGENTS/CONTRIBUTING references).
 
+### T26 — v0.1.1 release (2026-12-28)
+
+- Version bumped to `0.1.1` in `Cargo.toml` and `Cargo.lock`; stale Arch
+  example commands updated; RPM template now handles optional `LICENSE` via
+  placeholders substituted by `build-packages.sh`.
+- Local gate passed: `cargo clippy --all-targets -- -D warnings`, `cargo test`,
+  `cargo build --release --locked --bins`, bash syntax checks, and two-axis
+  `code-review` (findings fixed).
+- Commits/tags pushed: `7873166` (`T26: bump version to 0.1.1`) on `master`;
+  annotated tag `v0.1.1`. Release workflow run 52220666392 concluded `success`
+  (prepare, linux, windows, arch, release jobs all passed).
+- GitHub Release: <https://github.com/mrdillmax/GameUP/releases/tag/v0.1.1>
+  (published 2026-12-28T04:05:05Z, not draft/prerelease).
+- Verified all eight artifacts plus `SHA256SUMS` are attached and non-empty;
+  downloaded to `/tmp/opencode/release-v0.1.1` and `sha256sum -c SHA256SUMS`
+  passed for all nine files:
+  `gameup-0.1.1-linux-x86_64.tar.gz`, `gameup-0.1.1-linux-x86_64.tar.xz`,
+  `gameup_0.1.1_amd64.deb`, `gameup-0.1.1-1.x86_64.rpm`,
+  `gameup-0.1.1-1-x86_64.pkg.tar.zst`, `gameup-0.1.1-x86_64.AppImage`,
+  `gameup-gui-0.1.1-x86_64.AppImage`, `gameup-0.1.1-windows-x86_64.zip`, and
+  `SHA256SUMS`. Metadata checks confirm version `0.1.1` in the deb control,
+  Arch `.PKGINFO`, RPM header, AppImage `--version` (`gameup 0.1.1`), and
+  tarball contents.
+
 ## In progress
 
-- T26: version bumped to 0.1.1; local gate (`cargo clippy --all-targets -- -D
-  warnings`, `cargo test`, `cargo build --release --locked --bins`) passed;
-  tag `v0.1.1` and release verification pending.
+- None.
 
 ## Next
 
-- Push `master`, tag/push `v0.1.1`, monitor the Release workflow, verify the
-  published release artifacts and `SHA256SUMS`, and record the outcome.
+- None (P0.1 and T1–T26 complete).
 
 ## Blocked / Open questions
 
