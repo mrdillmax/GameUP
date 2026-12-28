@@ -1,0 +1,39 @@
+# Maintainer: GameUP contributors <gameup@example.invalid>
+# Generated from packaging/aur/gameup-bin/PKGBUILD.in by packaging/aur/prepare.sh.
+pkgname=gameup-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Selective archive and BitTorrent updater for games and applications (prebuilt binaries)"
+arch=('x86_64')
+url="https://github.com/mrdillmax/GameUP"
+license=('custom')
+provides=('gameup')
+conflicts=('gameup')
+depends=('libtorrent-rasterbar' 'boost-libs' 'gcc-libs' 'glibc')
+optdepends=('p7zip: list and extract 7z/RAR archives')
+options=('!debug')
+source=(
+  "${pkgname}-${pkgver}.tar.gz::https://github.com/mrdillmax/GameUP/releases/download/v${pkgver}/gameup-${pkgver}-linux-x86_64.tar.gz"
+  "gameup.desktop"
+  "gameup.svg"
+  "gameup.png"
+)
+sha256sums=(
+  '@BIN_SHA256@'
+  '@DESKTOP_SHA256@'
+  '@SVG_SHA256@'
+  '@PNG_SHA256@'
+)
+
+package() {
+  cd "${srcdir}/gameup-${pkgver}-linux-x86_64"
+  install -Dm755 gameup "${pkgdir}/usr/bin/gameup"
+  install -Dm755 gameup-gui "${pkgdir}/usr/bin/gameup-gui"
+  install -Dm644 "${srcdir}/gameup.desktop" "${pkgdir}/usr/share/applications/gameup.desktop"
+  install -Dm644 "${srcdir}/gameup.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/gameup.svg"
+  install -Dm644 "${srcdir}/gameup.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/gameup.png"
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/gameup/README.md"
+  if [ -f LICENSE ]; then
+    install -Dm644 LICENSE "${pkgdir}/usr/share/doc/gameup/LICENSE"
+  fi
+}

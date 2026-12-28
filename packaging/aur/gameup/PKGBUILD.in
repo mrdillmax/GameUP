@@ -1,0 +1,35 @@
+# Maintainer: GameUP contributors <gameup@example.invalid>
+# Generated from packaging/aur/gameup/PKGBUILD.in by packaging/aur/prepare.sh.
+pkgname=gameup
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Selective archive and BitTorrent updater for games and applications"
+arch=('x86_64')
+url="https://github.com/mrdillmax/GameUP"
+license=('custom')
+depends=('libtorrent-rasterbar' 'boost-libs' 'gcc-libs' 'glibc')
+makedepends=('rust' 'pkgconf' 'gcc' 'boost' 'libx11' 'libxi' 'libxcursor' 'libxrandr' 'libxinerama' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libxcb')
+optdepends=('p7zip: list and extract 7z/RAR archives')
+options=('!debug')
+source=("${pkgname}-${pkgver}.tar.gz::https://github.com/mrdillmax/GameUP/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('@SOURCE_SHA256@')
+
+build() {
+  cd "${srcdir}/GameUP-${pkgver}"
+  export CARGO_HOME="${srcdir}/cargo-home"
+  cargo build --release --locked --bins
+}
+
+package() {
+  cd "${srcdir}/GameUP-${pkgver}"
+  install -Dm755 "target/release/gameup" "${pkgdir}/usr/bin/gameup"
+  install -Dm755 "target/release/gameup-gui" "${pkgdir}/usr/bin/gameup-gui"
+  install -Dm644 packaging/linux/gameup.desktop "${pkgdir}/usr/share/applications/gameup.desktop"
+  install -Dm644 packaging/linux/gameup.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/gameup.svg"
+  install -Dm644 packaging/linux/gameup.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/gameup.png"
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/gameup/README.md"
+  install -Dm644 README.uk.md "${pkgdir}/usr/share/doc/gameup/README.uk.md"
+  if [ -f LICENSE ]; then
+    install -Dm644 LICENSE "${pkgdir}/usr/share/doc/gameup/LICENSE"
+  fi
+}

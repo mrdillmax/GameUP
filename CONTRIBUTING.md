@@ -77,6 +77,10 @@ APPIMAGETOOL=/tmp/appimagetool-x86_64.AppImage \
 
 Use `--format tar|deb|rpm|appimage` to build a subset. The AppImage tools run with `APPIMAGE_EXTRACT_AND_RUN=1`, so FUSE is not required; set `NO_STRIP=1` if linuxdeploy's bundled strip does not understand the host linker's metadata.
 
+## Building AUR packages
+
+The AUR packages `gameup` (source build) and `gameup-bin` (prebuilt release archive) are rendered by `packaging/aur/prepare.sh` from `packaging/aur/gameup/PKGBUILD.in` and `packaging/aur/gameup-bin/PKGBUILD.in`. Run it as a non-root user on Arch Linux (or use `packaging/aur/prepare-in-container.sh` in `archlinux:base-devel`) with the release tag tarball and the `gameup-VERSION-linux-x86_64.tar.gz` artifact; it computes checksums, copies the desktop/icon assets, and generates `.SRCINFO` with `makepkg --printsrcinfo`. Then `packaging/aur/push.sh` commits and pushes both package trees to `ssh://aur@aur.archlinux.org/<pkg>.git`. The release workflow does this automatically on `v*` tags when the `AUR_SSH_PRIVATE_KEY` repository secret holds an AUR SSH private key; manual runs only upload the `gameup-aur` artifact without pushing.
+
 The Arch Linux package must be built in an Arch environment so it links against Arch's `libtorrent-rasterbar` soname. The helper script builds both binaries, runs `makepkg` as an unprivileged user, installs the resulting package with `pacman -U`, and smoke-checks it:
 
 ```sh

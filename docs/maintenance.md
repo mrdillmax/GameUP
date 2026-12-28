@@ -20,7 +20,9 @@ procedures see [development.md](development.md) and [release.md](release.md).
 - **RPM:** install with `dnf`/`zypper` (or `rpm -i`); the package requires
   `libtorrent-rasterbar` and expects the distribution's C++/OpenSSL runtime.
   Arch package installs with `pacman -U` and depends on Arch's
-  `libtorrent-rasterbar`, `boost-libs`, `gcc-libs`, and `glibc`.
+  `libtorrent-rasterbar`, `boost-libs`, `gcc-libs`, and `glibc`. The AUR
+  packages `gameup` (source build) and `gameup-bin` (prebuilt release archive)
+  provide the same installed files and dependencies.
 - **AppImages:** `gameup-VERSION-x86_64.AppImage` (terminal UI/CLI) and
   `gameup-gui-VERSION-x86_64.AppImage` (desktop GUI) bundle third-party shared
   libraries. They need FUSE (`libfuse2` on Debian/Ubuntu) or can run with

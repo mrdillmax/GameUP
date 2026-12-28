@@ -119,6 +119,9 @@ fn packaging_scripts_exist_and_are_executable() {
         "packaging/linux/build-packages.sh",
         "packaging/arch/build-in-container.sh",
         "packaging/windows/build-installer.sh",
+        "packaging/aur/prepare.sh",
+        "packaging/aur/prepare-in-container.sh",
+        "packaging/aur/push.sh",
     ] {
         let path = repo_root().join(rel);
         let meta = fs::metadata(&path)
@@ -138,6 +141,8 @@ fn packaging_scripts_exist_and_are_executable() {
         "packaging/rpm/gameup.spec.in",
         "packaging/arch/PKGBUILD.in",
         "packaging/windows/gameup.iss.in",
+        "packaging/aur/gameup/PKGBUILD.in",
+        "packaging/aur/gameup-bin/PKGBUILD.in",
     ] {
         let bytes = exists_nonempty(rel);
         assert!(
@@ -286,7 +291,7 @@ fn windows_installer_template_and_build_script_contract() {
         "#define MyAppVersion \"@VERSION@\"",
         "#define SourceDir \"@SOURCE_DIR@\"",
         "#define OutputDir \"@OUTPUT_DIR@\"",
-        "AppId={{" ,
+        "AppId={{",
         "PrivilegesRequired=lowest",
         "DefaultDirName={autopf}\\GameUP",
         "ArchitecturesAllowed=x64compatible",
@@ -336,14 +341,131 @@ fn windows_installer_template_and_build_script_contract() {
 }
 
 #[test]
+fn aur_package_templates_and_scripts_contract() {
+    let source = read("packaging/aur/gameup/PKGBUILD.in");
+    for needle in [
+        "pkgname=gameup",
+        "pkgver=@VERSION@",
+        "pkgrel=1",
+        "arch=('x86_64')",
+        "depends=('libtorrent-rasterbar' 'boost-libs' 'gcc-libs' 'glibc')",
+        "makedepends=('rust'",
+        "https://github.com/mrdillmax/GameUP/archive/refs/tags/v${pkgver}.tar.gz",
+        "sha256sums=('@SOURCE_SHA256@')",
+        "cargo build --release --locked --bins",
+        "/usr/bin/gameup",
+        "/usr/bin/gameup-gui",
+        "packaging/linux/gameup.desktop",
+        "packaging/linux/gameup.svg",
+        "packaging/linux/gameup.png",
+        "/usr/share/doc/gameup/README.md",
+        "/usr/share/doc/gameup/README.uk.md",
+    ] {
+        assert_contains(&source, needle, "packaging/aur/gameup/PKGBUILD.in");
+    }
+
+    let binary = read("packaging/aur/gameup-bin/PKGBUILD.in");
+    for needle in [
+        "pkgname=gameup-bin",
+        "pkgver=@VERSION@",
+        "pkgrel=1",
+        "provides=('gameup')",
+        "conflicts=('gameup')",
+        "https://github.com/mrdillmax/GameUP/releases/download/v${pkgver}/gameup-${pkgver}-linux-x86_64.tar.gz",
+        "\"gameup.desktop\"",
+        "\"gameup.svg\"",
+        "\"gameup.png\"",
+        "@BIN_SHA256@",
+        "@DESKTOP_SHA256@",
+        "@SVG_SHA256@",
+        "@PNG_SHA256@",
+        "/usr/bin/gameup",
+        "/usr/bin/gameup-gui",
+        "/usr/share/applications/gameup.desktop",
+        "/usr/share/icons/hicolor/scalable/apps/gameup.svg",
+        "/usr/share/icons/hicolor/256x256/apps/gameup.png",
+        "/usr/share/doc/gameup/README.md",
+    ] {
+        assert_contains(&binary, needle, "packaging/aur/gameup-bin/PKGBUILD.in");
+    }
+
+    let prepare = read("packaging/aur/prepare.sh");
+    for needle in [
+        "set -euo pipefail",
+        "--version",
+        "--source-tarball",
+        "--bin-tarball",
+        "--out-dir",
+        "gameup/PKGBUILD.in",
+        "gameup-bin/PKGBUILD.in",
+        "@VERSION@",
+        "@SOURCE_SHA256@",
+        "@BIN_SHA256@",
+        "@DESKTOP_SHA256@",
+        "@SVG_SHA256@",
+        "@PNG_SHA256@",
+        "sha256sum",
+        "makepkg --printsrcinfo",
+        "gameup.desktop",
+        "gameup.svg",
+        "gameup.png",
+        "makepkg refuses root",
+    ] {
+        assert_contains(&prepare, needle, "packaging/aur/prepare.sh");
+    }
+
+    let container = read("packaging/aur/prepare-in-container.sh");
+    for needle in [
+        "set -euo pipefail",
+        "--repo",
+        "--version",
+        "--source-tarball",
+        "--bin-tarball",
+        "--out-dir",
+        "EUID",
+        "packaging/aur/prepare.sh",
+        "runuser",
+        "mktemp -d",
+        "trap ",
+    ] {
+        assert_contains(&container, needle, "packaging/aur/prepare-in-container.sh");
+    }
+
+    let push = read("packaging/aur/push.sh");
+    for needle in [
+        "set -euo pipefail",
+        "--out-dir",
+        "--version",
+        "for pkg in gameup gameup-bin",
+        "ssh://aur@aur.archlinux.org/",
+        "git clone",
+        "init --quiet",
+        "remote add origin",
+        "add -A",
+        "commit --quiet",
+        "push --quiet",
+        "HEAD:master",
+        "PKGBUILD",
+        ".SRCINFO",
+        "mktemp -d",
+        "trap ",
+    ] {
+        assert_contains(&push, needle, "packaging/aur/push.sh");
+    }
+}
+
+#[test]
 fn packaging_templates_use_version_placeholder_not_hardcoded_version() {
     for rel in [
         "packaging/rpm/gameup.spec.in",
         "packaging/arch/PKGBUILD.in",
         "packaging/windows/gameup.iss.in",
+        "packaging/aur/gameup/PKGBUILD.in",
+        "packaging/aur/gameup-bin/PKGBUILD.in",
         "packaging/linux/build-packages.sh",
         "packaging/arch/build-in-container.sh",
         "packaging/windows/build-installer.sh",
+        "packaging/aur/prepare.sh",
     ] {
         let text = read(rel);
         assert_contains(&text, "@VERSION@", rel);
@@ -356,6 +478,8 @@ fn packaging_templates_use_version_placeholder_not_hardcoded_version() {
         "packaging/arch/build-in-container.sh",
         "packaging/windows/gameup.iss.in",
         "packaging/windows/build-installer.sh",
+        "packaging/aur/gameup/PKGBUILD.in",
+        "packaging/aur/gameup-bin/PKGBUILD.in",
         "packaging/linux/gameup.desktop",
     ] {
         let text = read(rel);
@@ -393,6 +517,7 @@ fn release_workflow_declares_linux_arch_and_release_jobs() {
         "  linux:",
         "  windows:",
         "  arch:",
+        "  aur:",
         "  release:",
     ] {
         assert_contains(&workflow, needle, ".github/workflows/release.yml");
@@ -531,6 +656,38 @@ fn release_workflow_builds_windows_zip_and_installer() {
 }
 
 #[test]
+fn release_workflow_prepares_and_publishes_aur_packages() {
+    let workflow = read(".github/workflows/release.yml");
+    let aur = workflow_job(&workflow, "aur");
+    for needle in [
+        "needs: [prepare, linux]",
+        "runs-on: ubuntu-latest",
+        "name: gameup-linux-x86_64",
+        "curl -fsSL",
+        "archive/refs/tags/v${VERSION}.tar.gz",
+        "git archive --format=tar.gz",
+        "gameup-${VERSION}-linux-x86_64.tar.gz",
+        "packaging/aur/prepare-in-container.sh",
+        "archlinux:base-devel",
+        "--repo /src",
+        "--source-tarball /work/source.tar.gz",
+        "--bin-tarball /work/bin.tar.gz",
+        "--out-dir /out",
+        "name: gameup-aur",
+        "path: aur-out",
+        "AUR_SSH_PRIVATE_KEY",
+        "if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')",
+        "aur.archlinux.org ssh-ed25519",
+        "known_hosts",
+        "packaging/aur/push.sh",
+        "--out-dir aur-out",
+        "--version \"$VERSION\"",
+    ] {
+        assert_contains(&aur, needle, "aur job");
+    }
+}
+
+#[test]
 fn release_workflow_checksums_all_artifacts_and_keeps_dry_run() {
     let workflow = read(".github/workflows/release.yml");
     let release = workflow_job(&workflow, "release");
@@ -617,6 +774,8 @@ fn user_and_contributor_docs_describe_windows_installer_and_zip() {
             "gameup-VERSION-windows-x86_64-setup.exe",
             "gameup-VERSION-windows-x86_64.zip",
             "certutil -hashfile",
+            "yay -S gameup",
+            "yay -S gameup-bin",
         ] {
             assert_contains(&doc, needle, rel);
         }
@@ -627,6 +786,9 @@ fn user_and_contributor_docs_describe_windows_installer_and_zip() {
         "packaging/windows/build-installer.sh",
         "Inno Setup",
         "gameup-VERSION-windows-x86_64-setup.exe",
+        "packaging/aur/prepare.sh",
+        "packaging/aur/push.sh",
+        "AUR_SSH_PRIVATE_KEY",
     ] {
         assert_contains(&contributing, needle, "CONTRIBUTING.md");
     }
@@ -636,6 +798,10 @@ fn user_and_contributor_docs_describe_windows_installer_and_zip() {
         "gameup-VERSION-windows-x86_64-setup.exe",
         "packaging/windows/build-installer.sh",
         "Inno Setup",
+        "packaging/aur/prepare-in-container.sh",
+        "packaging/aur/push.sh",
+        "AUR_SSH_PRIVATE_KEY",
+        "gameup-bin",
     ] {
         assert_contains(&release, needle, "docs/release.md");
     }
@@ -655,6 +821,10 @@ fn packaging_docs_and_asset_paths_exist_where_templates_expect_them() {
         "packaging/arch/PKGBUILD.in",
         "packaging/windows/gameup.iss.in",
         "packaging/windows/build-installer.sh",
+        "packaging/aur/gameup/PKGBUILD.in",
+        "packaging/aur/gameup-bin/PKGBUILD.in",
+        "packaging/aur/prepare.sh",
+        "packaging/aur/push.sh",
     ] {
         let path = Path::new(&repo_root()).join(rel);
         assert!(

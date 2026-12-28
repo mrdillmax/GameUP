@@ -268,6 +268,12 @@ Optional features expose their disk cost before use.
   `add_torrent_params.ti` otherwise. Before 2.0.8, metadata-only magnet sessions
   use `upload_mode` instead of `default_dont_download` and clear it after the
   caller applies explicit piece priorities.
+- The release workflow also prepares Arch User Repository packages `gameup`
+  (source build from the release tag tarball) and `gameup-bin` (prebuilt Linux
+  release archive), including desktop entry, icons, READMEs, checksums, and
+  `.SRCINFO`; on `v*` tags it pushes both to AUR with the
+  `AUR_SSH_PRIVATE_KEY` secret, while manual runs only upload the prepared
+  trees as an artifact.
 - CI verification: the workflow builds both targets cleanly on its own runners
   (manual `workflow_dispatch` or test tag), and the resulting archives contain
   both binaries and pass a basic `--version`/`--help` smoke check where the

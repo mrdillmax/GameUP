@@ -67,6 +67,12 @@ Implemented areas:
   Inno Setup, builds both artifacts, smoke-installs the `.exe` into a temporary
   directory and checks both binaries plus `unins000.exe`; the release job
   verifies and checksums the installer too.
+- AUR packages (C23 follow-up): `packaging/aur/` templates and scripts prepare
+  `gameup` (source build) and `gameup-bin` (prebuilt release archive) with
+  desktop entry, icons, READMEs, release checksums, and `makepkg --printsrcinfo`
+  `.SRCINFO`. The `aur` release job uploads the prepared trees on every run and
+  on `v*` tags pushes both packages to `aur.archlinux.org` with pinned host keys
+  using the `AUR_SSH_PRIVATE_KEY` secret; manual runs never push.
 - Docs: `SPEC.md`, `PLAN.md`, `PROGRESS.md`, `AGENTS.md`, `CODING_STANDARDS.md`,
   `CONTRIBUTING.md`, end-user `README.md` and `README.uk.md`, `docs/images/`
   banner and real TUI/GUI screenshots, `docs/tui-checklist.md`,

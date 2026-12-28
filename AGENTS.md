@@ -121,6 +121,14 @@ Supporting repository layout:
   [`packaging/arch/PKGBUILD.in`](packaging/arch/PKGBUILD.in): package templates.
 - [`packaging/arch/build-in-container.sh`](packaging/arch/build-in-container.sh):
   Arch container build/makepkg/install/smoke-check script (root, x86_64).
+- [`packaging/aur/gameup/PKGBUILD.in`](packaging/aur/gameup/PKGBUILD.in),
+  [`packaging/aur/gameup-bin/PKGBUILD.in`](packaging/aur/gameup-bin/PKGBUILD.in),
+  [`packaging/aur/prepare.sh`](packaging/aur/prepare.sh),
+  [`packaging/aur/prepare-in-container.sh`](packaging/aur/prepare-in-container.sh),
+  and [`packaging/aur/push.sh`](packaging/aur/push.sh): AUR source and prebuilt
+  package templates, checksum/`.SRCINFO` preparation, and push helper; the
+  `aur` release job publishes both packages on `v*` tags using the
+  `AUR_SSH_PRIVATE_KEY` secret.
 - [`packaging/windows/gameup.iss.in`](packaging/windows/gameup.iss.in) and
   [`packaging/windows/build-installer.sh`](packaging/windows/build-installer.sh):
   Inno Setup 6 installer template and builder for the Windows release `.exe`
@@ -220,8 +228,9 @@ cargo clippy --all-targets -- -D warnings
    [`PLAN.md`](PLAN.md) when tasks complete; commit code and docs together.
 4. Release publishing is a separate, explicitly authorized step (for example
    T26 in `PLAN.md`). Dry runs build/smoke-check artifacts and upload checksums
-   without publishing. Confirm all nine artifacts plus `SHA256SUMS` after a tag
-   release and record the result in `PROGRESS.md`.
+   without publishing. Confirm all nine artifacts plus `SHA256SUMS`, and the
+   `gameup` and `gameup-bin` AUR packages, after a tag release and record the
+   result in `PROGRESS.md`.
 
 ## Documentation sync rules
 
