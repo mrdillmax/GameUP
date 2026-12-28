@@ -209,9 +209,15 @@ These features stay off unless you enable them:
 
 GameUP peers must be able to reach each other directly or through a VPN or port forward. For a ZeroTier network, follow the [two-machine ZeroTier walkthrough](docs/zerotier-walkthrough.md) for addresses, firewall rules, share codes, and troubleshooting. The TUI and GUI share screens use port `6881` and the auto-detected local IPv4; on a VPN-only network, generate the code with `gameup share --peer-ip YOUR_VPN_IP` and paste that code into the receiver.
 
-## More documentation
+## Documentation
 
+Start with the [documentation index](docs/README.md), which lists every user and maintainer guide.
+
+- [Maintenance and troubleshooting](docs/maintenance.md): runtime dependencies, 7-Zip, `doctor` and logs, stored settings, profiles, resume data, rollback history, cleanup, and common fixes
 - [TUI manual checklist](docs/tui-checklist.md)
 - [GUI manual checklist](docs/gui-checklist.md)
 - [ZeroTier sharing walkthrough](docs/zerotier-walkthrough.md)
+- [Architecture overview](docs/architecture.md)
+- [Development guide](docs/development.md)
+- [Release and packaging guide](docs/release.md)
 - [Contributing and building from source](CONTRIBUTING.md)

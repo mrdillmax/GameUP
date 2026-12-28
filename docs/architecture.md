@@ -1,0 +1,257 @@
+# Architecture
+
+GameUP is a Rust application whose library crate implements one selective
+update/install core. The TUI, GUI, and CLI are thin front-ends over that core;
+none of them spawns another front-end or shells out to `gameup` commands
+(SPEC interface priority: TUI first, then GUI, then CLI).
+
+Related documents: [development.md](development.md),
+[release.md](release.md), [maintenance.md](maintenance.md), and
+[SPEC.md](../SPEC.md).
+
+## System overview
+
+```text
+                         +---------------------------+
+                         |  Front-ends (binaries)    |
+                         |  gameup (TUI + clap CLI)  |
+                         |  gameup-gui (eframe)      |
+                         +-------------+-------------+
+                                       |
+                  RunRequest / flow requests (flow.rs, progress.rs, worker.rs)
+                                       |
+        +------------------------------+------------------------------+
+        |                              |                              |
+  Local archive source         Torrent source                 Folder share receiver
+  ziparch/diff/updater         torrent/lt (libtorrent FFI)    share (metadata + staging)
+        |                              |                              |
+        +------------------------------+------------------------------+
+                                       |
+            Selective ZIP pipeline  |  7z/RAR clean reinstall pipeline
+            (updater.rs, diff.rs)   |  (reinstall.rs via external 7z)
+                                       |
+                    Optional layers: filters, manifest, disk budget,
+                    rollback history, resume, deferred cleanup
+```
+
+The library exposes modules from [src/lib.rs](../src/lib.rs); the native C++
+shim in [native/lt_shim.cpp](../native/lt_shim.cpp) is compiled by
+[build.rs](../build.rs) and linked against system `libtorrent-rasterbar`.
+
+## Core data flows
+
+### 1. ZIP selective plan and update
+
+1. `ziparch` reads only the archive tail (End of Central Directory, ZIP64
+   locator/EOCD when present, Central Directory records) to build entries and
+   byte spans. Local file headers are resolved lazily; stored, deflate, and
+   zstd (method 93 and legacy method 12) entries are supported. Unsafe or
+   escaping entry paths and solid archives are rejected for selective work.
+2. `diff` walks the target folder, computes CRC32 and size for existing files,
+   auto-detects a single archive root prefix when none is explicit, and
+   produces changed entries plus the local-file delete/keep list. With filters
+   active, non-matching archive entries are skipped and matching local files
+   are preserved.
+3. `disk` computes net permanent change, temporary atomic peak, and low-space
+   peak, including torrent work bytes on the target filesystem. Default mode
+   blocks when free space is below the peak; `--low-space` requires
+   `--confirm-low-space-risk`.
+4. `updater` streams each changed entry through a sibling temporary file
+   (`.<name>.gameup.tmp`, or `.<name>.<pid>.<id>.gameup.tmp` if taken),
+   verifies size and CRC32, flushes/syncs, then renames into place. On failure
+   the temp file is removed and the existing file is untouched. Deletion of
+   absent local files happens only after writes succeed and requires
+   `--confirm-delete` unless every orphan is kept; `--keep` preserves paths.
+5. Optional `manifest` records owned files in `<target>/.gameup-manifest`.
+   Optional `history` captures replaced/deleted files before a run. Torrent
+   reads occur only for bytes actually requested, through `TorrentReader`.
+
+### 2. 7z/RAR and forced clean reinstall
+
+`reinstall::detect_format` identifies ZIP, 7z, or RAR from magic bytes with a
+filename-extension fallback, and rejects split ZIP volumes. Reinstall is used
+for 7z/RAR and for `--force-reinstall` (also when installing a ZIP with
+`install --force`). It lists the archive with external 7-Zip, diffs it against
+the target, checks disk budget/deletions, extracts into a sibling staging
+directory, and swaps the staged tree into place only after extraction succeeds.
+A failed extraction leaves the previous target intact. Previous trees can be
+captured by opt-in history for rollback.
+
+### 3. BitTorrent sources
+
+`lt` wraps libtorrent through the C ABI shim: sessions, metadata, piece
+priorities, reads, hashing, seeding, limits, and torrent creation. `torrent`
+provides `TorrentReader` (`Read + Seek`) over the single-file archive torrent,
+fetching lazily: only pieces overlapping bytes read are selected. Metadata
+loads from `.torrent` bytes or a magnet URI (HTTP(S) URLs are not fetched
+directly), with an explicit timeout (default 600 s). `pieces` maps byte ranges
+to piece indices. `seeder`/`create_torrent`-style functions support local
+sharing; `resume` optionally stores partial pieces keyed by the v1 info-hash.
+
+### 4. Direct folder sharing and share-code receive
+
+The sender builds one multi-file torrent directly from a folder's selected
+files; excluded files/folders are omitted from the torrent. The share code is
+`gameup://share/1/<base64url-no-pad JSON>` carrying name, 40-hex v1 info-hash,
+peer `IP:port`, and the 64-hex SHA-256 of the torrent info dictionary. The
+receiver fetches metadata from the named peer, validates both the info-hash and
+SHA-256 before touching the target, compares local files against the shared
+piece layout, downloads only differing pieces into operation-private staging,
+re-verifies changed local pieces, writes changed files via sibling temp+rename,
+and applies the C4 deletion policy from the torrent file list. Symlinked or
+non-directory parent paths are rejected, and include/exclude filters are not
+supported for share-code sources.
+
+### 5. Verification and repair
+
+`verify` compares the installed target with an archive, torrent, or share code
+and reports `MISSING`, `SIZE`, `CRC`, or shared-layout `CONTENT` problems.
+Repair reuses the selective/host-archive/fallback pipelines, never deletes
+unrelated local files, and verifies again after repair.
+
+### 6. Front-end flow layer
+
+`flow` defines `Action`, `SourceMode`, `TargetState`, `RunRequest`,
+`PlanOutcome`, `RunOutcome`, and the shared `plan_work`, `run_work`,
+`verify_work`, `repair_verify_work`, and share preparation/run bodies. `progress`
+converts `UpdateEvent`s into a UI-neutral `WorkingState` and result summaries.
+`worker::guard_worker` catches worker panics and returns an error string so a
+front-end thread cannot freeze the UI. `picker` is the shared pure-Rust
+file/folder browser state (modes: archives, torrents, directories; live filter,
+directories-first sorting, sizes for files only, no recursive directory sizes).
+Both UIs load network defaults from `settings` and list/load saved `profile`
+data; the TUI owns its state in `tui::model` and executes returned `Command`s
+in `tui::app`; the GUI keeps pure screen/state transitions in `gui::state` and
+worker/glue execution in `gui::app`.
+
+## Complete source map
+
+Every Rust source file under `src/` is listed below.
+
+| Path | Responsibility |
+| --- | --- |
+| [`src/lib.rs`](../src/lib.rs) | Library crate root and public module exports. |
+| [`src/main.rs`](../src/main.rs) | `clap` CLI: `plan`, `update`, `install`, `verify`, `create-torrent`, `seed`, `share`, `cleanup`, `history`, `rollback`, `profile`, `doctor`; bare `gameup` starts the TUI. |
+| [`src/bin/gameup-gui.rs`](../src/bin/gameup-gui.rs) | Desktop GUI binary entry point using `eframe`. |
+| [`src/ziparch.rs`](../src/ziparch.rs) | ZIP/ZIP64 tail and Central Directory parser, byte-span mapping, lazy local headers, streaming verified extraction (store/deflate/zstd), safe-path checks. |
+| [`src/diff.rs`](../src/diff.rs) | Local folder vs archive diff (uncompressed size + CRC32), prefix auto-detection, deletion/keep list, safety checks, optional manifest construction. |
+| [`src/pieces.rs`](../src/pieces.rs) | Pure byte-range to torrent piece-index mapping. |
+| [`src/torrent.rs`](../src/torrent.rs) | `TorrentReader` lazy `Read + Seek` source, torrent metadata/source handling, seeding, torrent creation, transfer statistics, resume integration. |
+| [`src/lt.rs`](../src/lt.rs) | Safe Rust wrapper around the libtorrent C ABI shim, session events/status, network limits, hashing helpers, seeder, torrent creation. |
+| [`src/updater.rs`](../src/updater.rs) | Selective update planning/execution, atomic temp+rename writes, orphan deletion, in-place events, `PlanSummary`/`UpdateReport`. |
+| [`src/reinstall.rs`](../src/reinstall.rs) | Archive format detection, 7-Zip listing/extraction, multi-volume checks, staging/swap clean reinstall fallback. |
+| [`src/share.rs`](../src/share.rs) | Folder-to-torrent sharing, exclusions, share-code encode/decode, metadata validation, receiver staging/selective apply, share events/reports. |
+| [`src/verify.rs`](../src/verify.rs) | Integrity verification reports and selective/fallback repair orchestration. |
+| [`src/resume.rs`](../src/resume.rs) | Opt-in resume state keyed by v1 info-hash and partial archive storage. |
+| [`src/filter.rs`](../src/filter.rs) | Opt-in include/exclude glob validation, matching, description, and partial-install warning. |
+| [`src/history.rs`](../src/history.rs) | Opt-in rollback history snapshots, listing, cleanup, atomic validated rollback, permission preservation. |
+| [`src/disk.rs`](../src/disk.rs) | Disk space queries, net/atomic-peak/low-space accounting, budget and low-space risk checks, same-filesystem detection. |
+| [`src/manifest.rs`](../src/manifest.rs) | Optional `.gameup-manifest` load/save/remove and entry validation. |
+| [`src/fingerprint.rs`](../src/fingerprint.rs) | SHA-256 normalization, file hashing, and expected-hash verification. |
+| [`src/format.rs`](../src/format.rs) | Human-readable signed/unsigned byte formatting. |
+| [`src/settings.rs`](../src/settings.rs) | Persisted app/network settings and per-user config directory resolution. |
+| [`src/profile.rs`](../src/profile.rs) | Named profile store (`profiles.json`), source descriptors, options, path validation. |
+| [`src/lifecycle.rs`](../src/lifecycle.rs) | Cache directory, temporary guards, deferred-cleanup registry, cleanup reports, completion prompt choice. |
+| [`src/doctor.rs`](../src/doctor.rs) | Environment diagnostics (7-Zip, permissions, disk, network port, optional archive) and report formatting. |
+| [`src/flow.rs`](../src/flow.rs) | Front-end-agnostic request/outcome types and plan/run/verify/share worker bodies, target checks, shared option mapping. |
+| [`src/progress.rs`](../src/progress.rs) | UI-neutral working state from update events and result view summaries. |
+| [`src/worker.rs`](../src/worker.rs) | Panic guard for front-end worker threads. |
+| [`src/picker.rs`](../src/picker.rs) | Shared pure-Rust file/folder picker state, filtering, sorting, and navigation. |
+| [`src/tui/mod.rs`](../src/tui/mod.rs) | TUI module exports. |
+| [`src/tui/app.rs`](../src/tui/app.rs) | Crossterm/ratatui event loop, model rendering, worker execution, clipboard/share session glue. |
+| [`src/tui/model.rs`](../src/tui/model.rs) | I/O-free TUI state machine, screen transitions, mouse/keyboard hit-testing, help text, returned commands. |
+| [`src/tui/view.rs`](../src/tui/view.rs) | Ratatui rendering for every TUI screen. |
+| [`src/tui/theme.rs`](../src/tui/theme.rs) | Graphite/warm-amber TUI palette and styles. |
+| [`src/gui/mod.rs`](../src/gui/mod.rs) | GUI module exports. |
+| [`src/gui/app.rs`](../src/gui/app.rs) | Eframe application glue, worker spawning, picker/share/profile command execution. |
+| [`src/gui/state.rs`](../src/gui/state.rs) | Pure GUI screen/state model, options, confirmations, commands. |
+| [`src/gui/view.rs`](../src/gui/view.rs) | Egui rendering for every screen and modal. |
+| [`src/gui/theme.rs`](../src/gui/theme.rs) | Graphite/warm-amber egui palette and frame helpers. |
+
+Supporting repository files: [build.rs](../build.rs),
+[native/lt_shim.cpp](../native/lt_shim.cpp),
+[native/lt_shim.h](../native/lt_shim.h),
+[packaging/linux/build-packages.sh](../packaging/linux/build-packages.sh),
+[packaging/arch/build-in-container.sh](../packaging/arch/build-in-container.sh),
+[packaging/rpm/gameup.spec.in](../packaging/rpm/gameup.spec.in),
+[packaging/arch/PKGBUILD.in](../packaging/arch/PKGBUILD.in),
+[packaging/linux/gameup.desktop](../packaging/linux/gameup.desktop),
+[.github/workflows/release.yml](../.github/workflows/release.yml),
+[Cargo.toml](../Cargo.toml), and the integration/contract tests under
+[tests/](../tests).
+
+## Invariants and safety rules
+
+- Selective updates are ZIP-only. Changed entries come from the Central
+  Directory parsed from the archive tail; compressed spans map to torrent pieces
+  and unselected pieces stay at priority 0. Piece selection lives in `torrent`.
+- Change detection downloads a file only when it is missing locally, its
+  uncompressed size differs, or its CRC32 differs.
+- Default replacement is atomic: sibling temp file, verify size + CRC32,
+  sync, rename. Failures remove the temp and preserve the old file. Corrupt
+  pieces or mismatches fail loudly. Low-space mode is explicitly non-atomic and
+  requires risk confirmation.
+- Orphan deletion is listed and confirmed before modification; kept files are
+  preserved; archive paths escaping the target root are rejected.
+- 7z/RAR cannot be selectively extracted; reinstall extracts to sibling staging
+  and swaps only after success.
+- Share receive validates both the share-code info-hash and SHA-256 against
+  fetched metadata before touching the target; staging is operation-private and
+  removed on drop; symlinked or non-directory parents are rejected.
+- Library modules use `thiserror`; the CLI binary uses `anyhow`.
+- Optional features (history, filters, manifest, resume, deferred cleanup)
+  stay off unless explicitly enabled. Torrent working files live under the
+  cache `work-<pid>` directory and are removed when a run finishes unless the
+  completion prompt keeps them and registers them for deferred cleanup.
+- P2P requires reachable peers (direct, VPN, or port forward); GameUP does not
+  promise automatic NAT traversal.
+
+## Persistence and data locations
+
+Configuration directory: `$XDG_CONFIG_HOME/gameup`, else `~/.config/gameup`,
+else `<temp>/gameup`.
+
+- `settings.json`: `completion_prompt`, `download_limit_kib`,
+  `upload_limit_kib`, `max_connections`, `listen_port` (0 means unlimited/default
+  or a free port). Read as defaults by CLI/TUI/GUI; per-run flags/fields
+  override them.
+- `profiles.json`: named `Profile` records with target, source descriptor,
+  prefix, and options.
+
+Cache directory: `$XDG_CACHE_HOME/gameup`, else `~/.cache/gameup`, else
+`<temp>/gameup`.
+
+- `work-<pid>`: per-run torrent/sharing work area (or `<DIR>/work-<pid>` with
+  `--work-dir DIR`), normally deleted on exit.
+- `deferred-cleanup.json`: paths kept for later `cleanup`/UI Cleanup.
+- `resume/<40-hex v1 info-hash>/` plus `resume/<hash>.state.json`: opt-in
+  interrupted-torrent data, discarded on success or `--discard-resume`.
+- `history/<sha1 of canonical target path>/state.json` and `files/<relative>`:
+  opt-in rollback history entries.
+
+The optional target manifest lives at `<target>/.gameup-manifest`. See
+[maintenance.md](maintenance.md) for user-facing cleanup and troubleshooting.
+
+## Extension points
+
+- **CLI command or option:** add the clap definition and handler in
+  `src/main.rs`; add shared behavior in the library rather than in the binary.
+  Update both READMEs and the relevant docs and tests.
+- **TUI or GUI control:** add state/transition in `src/tui/model.rs` or
+  `src/gui/state.rs` and render it in the matching `view.rs`; keep I/O and
+  worker execution in `app.rs` and shared option mapping in `flow.rs`. Add
+  headless tests in `tests/tui_model.rs`/`tests/tui_view.rs` or
+  `tests/gui_state.rs`/`tests/gui_view.rs`.
+- **New source type or pipeline stage:** extend `flow` request/outcome types so
+  both front-ends share behavior; keep networking out of ZIP parsing, diffing,
+  and extraction; keep lazy piece selection inside `torrent`.
+- **ZIP feature:** implement parsing/extraction in `ziparch.rs` and test it
+  without live peers in `tests/integration.rs` or unit tests; keep entry path
+  safety checks.
+- **Share code format change:** bump `SHARE_VERSION` in `src/share.rs`, keep
+  old codes rejected explicitly, and update share tests and docs.
+- **Front-end addition:** call the library core directly, reuse `flow`,
+  `progress`, `worker`, and `picker`, and never shell out to another front-end.
+- **Documentation:** keep [docs/README.md](README.md) and the source list above
+  synchronized with the repository; `tests/docs.rs` enforces link resolution,
+  the complete `src/**/*.rs` list, and README/AGENTS/CONTRIBUTING references.

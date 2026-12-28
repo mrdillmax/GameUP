@@ -1,6 +1,6 @@
 # Contributing to GameUP
 
-GameUP is a Rust project with a small C++ binding to system `libtorrent-rasterbar`. All front-ends (TUI, GUI, CLI) call the library core directly. Read [AGENTS.md](AGENTS.md), [SPEC.md](SPEC.md), [PLAN.md](PLAN.md), and [CODING_STANDARDS.md](CODING_STANDARDS.md) before changing behavior.
+GameUP is a Rust project with a small C++ binding to system `libtorrent-rasterbar`. All front-ends (TUI, GUI, CLI) call the library core directly. Read [AGENTS.md](AGENTS.md), [SPEC.md](SPEC.md), [PLAN.md](PLAN.md), and [CODING_STANDARDS.md](CODING_STANDARDS.md) before changing behavior, and use the [documentation index](docs/README.md) to find the architecture, development, release, and maintenance guides.
 
 ## Build requirements
 
@@ -89,7 +89,7 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-Integration tests use temporary directories and a local loopback seeder, so they need no external network. The 7z/RAR reinstall tests skip green when `7z` or `rar` is absent.
+Integration tests use temporary directories and a local loopback seeder, so they need no external network. The 7z/RAR reinstall tests skip green when `7z` or `rar` is absent. Test coverage, fixtures, debugging tips, and platform notes are described in [docs/development.md](docs/development.md); [tests/docs.rs](tests/docs.rs) checks documentation links and synchronization points.
 
 Enable the pre-commit hook once per clone:
 
@@ -101,7 +101,13 @@ The hook runs `cargo clippy --all-targets -- -D warnings` and `cargo test`.
 
 ## Documentation
 
+The full documentation map lives in [docs/README.md](docs/README.md). Update the affected guides in the same change whenever commands, flags, paths, packages, or architecture change.
+
 - [README.md](README.md) and [README.uk.md](README.uk.md): end-user documentation
+- [docs/maintenance.md](docs/maintenance.md): runtime dependencies, doctor/logs, stored data, cleanup, troubleshooting
+- [docs/architecture.md](docs/architecture.md): module map, data flows, invariants, extension points
+- [docs/development.md](docs/development.md): build, tests, debugging, fixtures, platform notes
+- [docs/release.md](docs/release.md): versioning, release workflow, local package builds, verification, hotfix/rollback
 - [docs/tui-checklist.md](docs/tui-checklist.md): TUI controls and manual checks
 - [docs/gui-checklist.md](docs/gui-checklist.md): GUI controls and manual checks
 - [docs/zerotier-walkthrough.md](docs/zerotier-walkthrough.md): two-machine VPN sharing
