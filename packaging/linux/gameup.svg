@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="GameUP">
+  <title>GameUP</title>
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="#181B21" stroke="#2A313D" stroke-width="6"/>
+  <rect x="34" y="34" width="188" height="188" rx="34" fill="#111317"/>
+  <path d="M76 152v24a12 12 0 0 0 12 12h80a12 12 0 0 0 12-12v-24" fill="none" stroke="#E0A458" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M128 162V86" fill="none" stroke="#E0A458" stroke-width="16" stroke-linecap="round"/>
+  <path d="M96 114l32-32 32 32" fill="none" stroke="#E0A458" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

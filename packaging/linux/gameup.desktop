@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=GameUP
+GenericName=Game and Application Updater
+Comment=Install and update games or applications from archives and BitTorrent
+Exec=gameup-gui
+Icon=gameup
+Terminal=false
+Categories=Utility;FileTools;
+Keywords=game;update;torrent;archive;installer;
+StartupNotify=true

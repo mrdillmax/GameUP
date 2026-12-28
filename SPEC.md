@@ -275,6 +275,40 @@ Optional features expose their disk cost before use.
 - Authored with the `stop-slop` and `technical-documentation` skills; every
   claim, command, and flag matches current behavior.
 
+### C25 — Linux distribution packages and AppImage
+
+- The Linux release artifacts include, alongside the portable tar archive:
+  - portable `.tar.gz` and `.tar.xz` archives with both binaries;
+  - Debian/Ubuntu `.deb` package;
+  - Fedora/RHEL/openSUSE `.rpm` package;
+  - Arch Linux `.pkg.tar.zst` package built in an Arch Linux environment so it
+    links against Arch's own `libtorrent-rasterbar` soname;
+  - AppImage bundles for the terminal/CLI entry point (`gameup`) and the
+    desktop GUI (`gameup-gui`), with third-party shared libraries bundled and
+    the AppImage runtime tooling pinned in the workflow.
+- Packages install `gameup` and `gameup-gui` under `/usr/bin`, plus a desktop
+  entry (`/usr/share/applications/gameup.desktop`), the `gameup` icon under
+  `/usr/share/icons/hicolor/`, and the README documentation. Package metadata
+  carries the release version, description, and runtime dependencies.
+- Each package format is smoke-checked in CI (inspect/extract/install and run
+  `gameup --version` where the environment allows), and `SHA256SUMS` covers
+  every published release artifact on all platforms.
+
+### C26 — Developer, maintainer, and agent documentation
+
+- The repository has a documentation set suitable for a maintained project:
+  an architecture guide (module map, core data flows, invariants, extension
+  points), development guide (build, test, debug, fixtures, platform notes),
+  release and packaging guide (versioning, release workflow, local package
+  builds, artifact verification, hotfix/rollback), and end-user
+  maintenance/troubleshooting guide (runtime dependencies, `7z`, logs/doctor,
+  stored settings/profiles/resume/history data, cleanup).
+- `README.md` and `README.uk.md` link to the user and developer docs without
+  drifting from current behavior.
+- `AGENTS.md` reflects the current architecture, documentation map, release and
+  packaging procedures, and workflow rules so agents can work autonomously and
+  hand off reliably.
+
 ## Limitations
 
 - Selective piece-level update is ZIP-only; 7z/RAR use clean full reinstall.
@@ -291,7 +325,8 @@ Optional features expose their disk cost before use.
 - P2P peers must be mutually reachable (directly or through a VPN/port forward);
   GameUP does not promise automatic NAT traversal.
 - Prebuilt releases target Linux x86_64 and Windows x86_64; other platforms
-  build from source.
+  build from source. Linux packages share the release build's glibc baseline,
+  while the Arch package is built against Arch's current libraries.
 
 ## Key policies
 

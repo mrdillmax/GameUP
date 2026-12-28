@@ -4,7 +4,9 @@ Updated: 2026-12-28
 
 ## Current state
 
-P0.1 and T1–T22 are complete (capabilities C1–C24); the project is complete.
+P0.1 and T1–T23 are complete (capabilities C1–C24, plus the C25 Linux
+packaging assets and reusable scripts); release workflow integration and docs
+handoff remain in PLAN.md (T24–T26).
 
 Implemented areas:
 
@@ -34,6 +36,11 @@ Implemented areas:
   libtorrent 2.0.x and 2.1.x. Workflow dry-run 52209045747 (2026-12-28,
   `workflow_dispatch`) passed all jobs; artifacts contained both binaries per
   platform, Windows DLLs, and matching `SHA256SUMS`.
+- Linux packaging assets (C25/T23): freedesktop desktop entry and 256x256
+  graphite/amber icon (`packaging/linux/`), reusable `build-packages.sh`
+  (tar.gz/tar.xz, deb, rpm, CLI/GUI AppImages), RPM and Arch templates
+  (`packaging/rpm/`, `packaging/arch/`) with an Arch container build script,
+  and static contract tests in `tests/packaging.rs`.
 - Docs: `SPEC.md`, `PLAN.md`, `PROGRESS.md`, `AGENTS.md`, `CODING_STANDARDS.md`,
   `CONTRIBUTING.md`, end-user `README.md` and `README.uk.md`, `docs/images/`
   banner and real TUI/GUI screenshots, `docs/tui-checklist.md`,
@@ -45,7 +52,8 @@ Implemented areas:
 
 ## Next
 
-- None.
+- T24: integrate Linux packaging builds into `.github/workflows/release.yml`.
+- T25–T26: documentation set and version bump/release per `PLAN.md`.
 
 ## Blocked / Open questions
 

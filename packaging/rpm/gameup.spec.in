@@ -1,0 +1,46 @@
+%global debug_package %{nil}
+
+Name:           gameup
+Version:        @VERSION@
+Release:        1
+Summary:        Selective archive and BitTorrent updater for games and applications
+License:        Unspecified
+BuildArch: x86_64
+Requires: libtorrent-rasterbar
+
+%description
+GameUP installs and updates a directory (a game, an application, or any
+archive content) from a local archive or a BitTorrent swarm, downloading only
+the pieces that cover new or modified files. ZIP archives are updated
+selectively; 7z/RAR archives fall back to a clean full reinstall through
+7-Zip. Includes the terminal/TUI entry point (gameup) and the desktop GUI
+(gameup-gui).
+
+%prep
+%build
+
+%install
+rm -rf %{buildroot}
+install -d %{buildroot}/usr/bin
+install -d %{buildroot}/usr/share/applications
+install -d %{buildroot}/usr/share/icons/hicolor/scalable/apps
+install -d %{buildroot}/usr/share/icons/hicolor/256x256/apps
+install -d %{buildroot}/usr/share/doc/gameup
+install -m 0755 "%{gameup_stage}/usr/bin/gameup" %{buildroot}/usr/bin/gameup
+install -m 0755 "%{gameup_stage}/usr/bin/gameup-gui" %{buildroot}/usr/bin/gameup-gui
+install -m 0644 "%{gameup_stage}/usr/share/applications/gameup.desktop" %{buildroot}/usr/share/applications/gameup.desktop
+install -m 0644 "%{gameup_stage}/usr/share/icons/hicolor/scalable/apps/gameup.svg" %{buildroot}/usr/share/icons/hicolor/scalable/apps/gameup.svg
+install -m 0644 "%{gameup_stage}/usr/share/icons/hicolor/256x256/apps/gameup.png" %{buildroot}/usr/share/icons/hicolor/256x256/apps/gameup.png
+install -m 0644 "%{gameup_stage}/usr/share/doc/gameup/README.md" %{buildroot}/usr/share/doc/gameup/README.md
+install -m 0644 "%{gameup_stage}/usr/share/doc/gameup/README.uk.md" %{buildroot}/usr/share/doc/gameup/README.uk.md
+
+%files
+%defattr(-,root,root,-)
+/usr/bin/gameup
+/usr/bin/gameup-gui
+/usr/share/applications/gameup.desktop
+/usr/share/icons/hicolor/scalable/apps/gameup.svg
+/usr/share/icons/hicolor/256x256/apps/gameup.png
+/usr/share/doc/gameup/README.md
+/usr/share/doc/gameup/README.uk.md
+%dir /usr/share/doc/gameup

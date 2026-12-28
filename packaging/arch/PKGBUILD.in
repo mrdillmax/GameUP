@@ -1,0 +1,25 @@
+# Maintainer: GameUP contributors <gameup@example.invalid>
+# Generated from packaging/arch/PKGBUILD.in by build-in-container.sh.
+pkgname=gameup
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Selective archive and BitTorrent updater for games and applications"
+arch=('x86_64')
+license=('custom')
+depends=('libtorrent-rasterbar' 'boost-libs' 'gcc-libs' 'glibc')
+options=('!debug')
+source=()
+noextract=()
+
+package() {
+  install -Dm755 "@STAGE@/usr/bin/gameup" "${pkgdir}/usr/bin/gameup"
+  install -Dm755 "@STAGE@/usr/bin/gameup-gui" "${pkgdir}/usr/bin/gameup-gui"
+  install -Dm644 "@STAGE@/usr/share/applications/gameup.desktop" "${pkgdir}/usr/share/applications/gameup.desktop"
+  install -Dm644 "@STAGE@/usr/share/icons/hicolor/scalable/apps/gameup.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/gameup.svg"
+  install -Dm644 "@STAGE@/usr/share/icons/hicolor/256x256/apps/gameup.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/gameup.png"
+  install -Dm644 "@STAGE@/usr/share/doc/gameup/README.md" "${pkgdir}/usr/share/doc/gameup/README.md"
+  install -Dm644 "@STAGE@/usr/share/doc/gameup/README.uk.md" "${pkgdir}/usr/share/doc/gameup/README.uk.md"
+  if [ -f "@STAGE@/usr/share/doc/gameup/LICENSE" ]; then
+    install -Dm644 "@STAGE@/usr/share/doc/gameup/LICENSE" "${pkgdir}/usr/share/doc/gameup/LICENSE"
+  fi
+}
