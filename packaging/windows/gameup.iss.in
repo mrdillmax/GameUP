@@ -1,0 +1,103 @@
+; Inno Setup script template for the Windows GameUP installer.
+; build-installer.sh substitutes the placeholders and invokes ISCC.
+#define MyAppName "GameUP"
+#define MyAppVersion "@VERSION@"
+#define SourceDir "@SOURCE_DIR@"
+#define OutputDir "@OUTPUT_DIR@"
+
+[Setup]
+AppId={{771CE87B-B774-4B07-8BDD-E9DDB9C7C9E2}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+DefaultDirName={autopf}\GameUP
+DefaultGroupName=GameUP
+DisableProgramGroupPage=yes
+AllowNoIcons=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir={#OutputDir}
+OutputBaseFilename=gameup-{#MyAppVersion}-windows-x86_64-setup
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+UninstallDisplayIcon={app}\gameup-gui.exe
+ChangesEnvironment=yes
+ChangesAssociations=no
+CloseApplications=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "addtopath"; Description: "Add GameUP to PATH (allows running gameup from a terminal)"; GroupDescription: "Additional options:"
+
+[Files]
+Source: "{#SourceDir}\gameup.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\gameup-gui.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\*.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+
+[Icons]
+Name: "{group}\GameUP"; Filename: "{app}\gameup-gui.exe"
+Name: "{group}\GameUP Terminal"; Filename: "{app}\gameup.exe"
+Name: "{autodesktop}\GameUP"; Filename: "{app}\gameup-gui.exe"; Tasks: desktopicon
+
+[Registry]
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addtopath; Check: NeedsAddPath(ExpandConstant('{app}'))
+
+[Run]
+Filename: "{app}\gameup-gui.exe"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function NeedsAddPath(Param: string): Boolean;
+var
+  OrigPath: string;
+begin
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath) then
+  begin
+    Result := True;
+    exit;
+  end;
+  Result := Pos(';' + Uppercase(Param) + ';', ';' + Uppercase(OrigPath) + ';') = 0;
+end;
+
+procedure RemovePath(Param: string);
+var
+  OrigPath, NewPath, Item: string;
+  P: Integer;
+begin
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath) then
+    exit;
+  NewPath := '';
+  while OrigPath <> '' do
+  begin
+    P := Pos(';', OrigPath);
+    if P = 0 then
+    begin
+      Item := OrigPath;
+      OrigPath := '';
+    end
+    else
+    begin
+      Item := Copy(OrigPath, 1, P - 1);
+      OrigPath := Copy(OrigPath, P + 1, Length(OrigPath));
+    end;
+    if (Item <> '') and (Uppercase(Item) <> Uppercase(Param)) then
+    begin
+      if NewPath <> '' then
+        NewPath := NewPath + ';';
+      NewPath := NewPath + Item;
+    end;
+  end;
+  RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    RemovePath(ExpandConstant('{app}'));
+end;

@@ -26,10 +26,19 @@ procedures see [development.md](development.md) and [release.md](release.md).
   libraries. They need FUSE (`libfuse2` on Debian/Ubuntu) or can run with
   `--appimage-extract-and-run` (for example
   `./gameup-VERSION-x86_64.AppImage --appimage-extract-and-run --help`).
+- **Windows installer:** run `gameup-VERSION-windows-x86_64-setup.exe`. It
+  installs per user without administrator rights under the local programs
+  directory (default `%LOCALAPPDATA%\Programs\GameUP`), adds Start menu
+  shortcuts for the GUI and terminal UI, optionally creates a desktop shortcut
+  and adds the install folder to `PATH`, and registers an uninstaller
+  (`unins000.exe`, also listed in Windows Settings > Apps). It bundles the same
+  `gameup.exe`, `gameup-gui.exe`, `README.md`, and MinGW/libtorrent/Boost/OpenSSL
+  DLLs from `/ucrt64/`; no MSYS2 installation is needed. The installer is not
+  code-signed, so verify its SHA-256 against `SHA256SUMS` if SmartScreen warns.
 - **Windows zip:** extract
-  `gameup-VERSION-windows-x86_64.zip`; it contains `gameup.exe`,
-  `gameup-gui.exe`, `README.md`, and the MinGW/libtorrent/Boost/OpenSSL DLLs
-  from `/ucrt64/`. No MSYS2 installation is needed to run it.
+  `gameup-VERSION-windows-x86_64.zip`; it contains the same binaries,
+  `README.md`, and DLLs for a portable copy without installation. No MSYS2
+  installation is needed to run it.
 - **7-Zip:** required only for `.7z` and `.rar` listing/extraction (including
   `.7z.001`/`.rar.001` multi-volume sets). ZIP parsing and selective updates are
   built in. `gameup` looks for `--seven-zip PATH`, then the `GAMEUP_7Z`
@@ -176,8 +185,9 @@ a writable directory to verify basic permissions.
 
 **The GUI does not start on Linux.** Install the X11/Wayland runtime libraries
 for your desktop; for AppImages install `libfuse2` or run with
-`--appimage-extract-and-run`. The Windows zip already includes its DLLs; if a
-DLL is missing, re-extract the complete zip rather than copying only the `.exe`.
+`--appimage-extract-and-run`. The Windows installer and zip already include
+their DLLs; if a DLL is missing, reinstall with the installer or re-extract the
+complete zip rather than copying only the `.exe`.
 
 **Clean-up is needed after manual testing or a failed run.** Check the cache
 directory for leftover `work-*` directories (they are normally removed or

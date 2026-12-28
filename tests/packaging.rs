@@ -118,6 +118,7 @@ fn packaging_scripts_exist_and_are_executable() {
     for rel in [
         "packaging/linux/build-packages.sh",
         "packaging/arch/build-in-container.sh",
+        "packaging/windows/build-installer.sh",
     ] {
         let path = repo_root().join(rel);
         let meta = fs::metadata(&path)
@@ -133,7 +134,11 @@ fn packaging_scripts_exist_and_are_executable() {
             );
         }
     }
-    for rel in ["packaging/rpm/gameup.spec.in", "packaging/arch/PKGBUILD.in"] {
+    for rel in [
+        "packaging/rpm/gameup.spec.in",
+        "packaging/arch/PKGBUILD.in",
+        "packaging/windows/gameup.iss.in",
+    ] {
         let bytes = exists_nonempty(rel);
         assert!(
             std::str::from_utf8(&bytes).is_ok(),
@@ -274,12 +279,71 @@ fn arch_packaging_template_and_container_script_contract() {
 }
 
 #[test]
+fn windows_installer_template_and_build_script_contract() {
+    let template = read("packaging/windows/gameup.iss.in");
+    for needle in [
+        "#define MyAppName \"GameUP\"",
+        "#define MyAppVersion \"@VERSION@\"",
+        "#define SourceDir \"@SOURCE_DIR@\"",
+        "#define OutputDir \"@OUTPUT_DIR@\"",
+        "AppId={{" ,
+        "PrivilegesRequired=lowest",
+        "DefaultDirName={autopf}\\GameUP",
+        "ArchitecturesAllowed=x64compatible",
+        "ArchitecturesInstallIn64BitMode=x64compatible",
+        "OutputBaseFilename=gameup-{#MyAppVersion}-windows-x86_64-setup",
+        "Compression=lzma2",
+        "Source: \"{#SourceDir}\\gameup.exe\"",
+        "Source: \"{#SourceDir}\\gameup-gui.exe\"",
+        "Source: \"{#SourceDir}\\README.md\"",
+        "Source: \"{#SourceDir}\\LICENSE\"",
+        "skipifsourcedoesntexist",
+        "Source: \"{#SourceDir}\\*.dll\"",
+        "Name: \"desktopicon\"",
+        "Name: \"addtopath\"",
+        "Filename: \"{app}\\gameup-gui.exe\"",
+        "Filename: \"{app}\\gameup.exe\"",
+        "ChangesEnvironment=yes",
+        "NeedsAddPath",
+        "CurUninstallStepChanged",
+        "RemovePath",
+        "UninstallDisplayIcon={app}\\gameup-gui.exe",
+    ] {
+        assert_contains(&template, needle, "packaging/windows/gameup.iss.in");
+    }
+
+    let script = read("packaging/windows/build-installer.sh");
+    for needle in [
+        "set -euo pipefail",
+        "--version",
+        "--source-dir",
+        "--out-dir",
+        "gameup.iss.in",
+        "@VERSION@",
+        "@SOURCE_DIR@",
+        "@OUTPUT_DIR@",
+        "ISCC",
+        "Inno Setup 6",
+        "gameup.exe",
+        "gameup-gui.exe",
+        "gameup-${version}-windows-x86_64-setup.exe",
+        "mkdir -p",
+        "mktemp -d",
+        "trap ",
+    ] {
+        assert_contains(&script, needle, "packaging/windows/build-installer.sh");
+    }
+}
+
+#[test]
 fn packaging_templates_use_version_placeholder_not_hardcoded_version() {
     for rel in [
         "packaging/rpm/gameup.spec.in",
         "packaging/arch/PKGBUILD.in",
+        "packaging/windows/gameup.iss.in",
         "packaging/linux/build-packages.sh",
         "packaging/arch/build-in-container.sh",
+        "packaging/windows/build-installer.sh",
     ] {
         let text = read(rel);
         assert_contains(&text, "@VERSION@", rel);
@@ -290,6 +354,8 @@ fn packaging_templates_use_version_placeholder_not_hardcoded_version() {
         "packaging/rpm/gameup.spec.in",
         "packaging/arch/PKGBUILD.in",
         "packaging/arch/build-in-container.sh",
+        "packaging/windows/gameup.iss.in",
+        "packaging/windows/build-installer.sh",
         "packaging/linux/gameup.desktop",
     ] {
         let text = read(rel);
@@ -434,6 +500,37 @@ fn release_workflow_builds_arch_package_in_container() {
 }
 
 #[test]
+fn release_workflow_builds_windows_zip_and_installer() {
+    let workflow = read(".github/workflows/release.yml");
+    let windows = workflow_job(&workflow, "windows");
+    for needle in [
+        "needs: prepare",
+        "runs-on: windows-latest",
+        "msystem: UCRT64",
+        "choco install innosetup",
+        "cargo build --release --locked --bins",
+        "ntldd -R",
+        "zip -r -9 \"${NAME}.zip\" \"${NAME}\"",
+        "packaging/windows/build-installer.sh",
+        "--version \"$VERSION\"",
+        "--source-dir \"dist/${NAME}\"",
+        "--out-dir dist",
+        "dist/${NAME}-setup.exe",
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/DIR=",
+        "gameup.exe --version",
+        "unins000.exe",
+        "dist/gameup-*.zip",
+        "dist/gameup-*-setup.exe",
+        "name: gameup-windows-x86_64",
+        "if-no-files-found: error",
+    ] {
+        assert_contains(&windows, needle, "windows job");
+    }
+}
+
+#[test]
 fn release_workflow_checksums_all_artifacts_and_keeps_dry_run() {
     let workflow = read(".github/workflows/release.yml");
     let release = workflow_job(&workflow, "release");
@@ -449,6 +546,7 @@ fn release_workflow_checksums_all_artifacts_and_keeps_dry_run() {
         "gameup-${VERSION}-x86_64.AppImage",
         "gameup-gui-${VERSION}-x86_64.AppImage",
         "gameup-${VERSION}-windows-x86_64.zip",
+        "gameup-${VERSION}-windows-x86_64-setup.exe",
         // Every format is covered by SHA256SUMS.
         "gameup-*.tar.gz",
         "gameup-*.tar.xz",
@@ -457,6 +555,7 @@ fn release_workflow_checksums_all_artifacts_and_keeps_dry_run() {
         "gameup-*.pkg.tar.zst",
         "gameup-*.AppImage",
         "gameup-*.zip",
+        "gameup-*-setup.exe",
         "! -name SHA256SUMS",
         "sort -z",
         "sha256sum \"$file\" >> SHA256SUMS",
@@ -511,6 +610,38 @@ fn user_and_contributor_docs_describe_linux_packages() {
 }
 
 #[test]
+fn user_and_contributor_docs_describe_windows_installer_and_zip() {
+    for rel in ["README.md", "README.uk.md"] {
+        let doc = read(rel);
+        for needle in [
+            "gameup-VERSION-windows-x86_64-setup.exe",
+            "gameup-VERSION-windows-x86_64.zip",
+            "certutil -hashfile",
+        ] {
+            assert_contains(&doc, needle, rel);
+        }
+    }
+
+    let contributing = read("CONTRIBUTING.md");
+    for needle in [
+        "packaging/windows/build-installer.sh",
+        "Inno Setup",
+        "gameup-VERSION-windows-x86_64-setup.exe",
+    ] {
+        assert_contains(&contributing, needle, "CONTRIBUTING.md");
+    }
+
+    let release = read("docs/release.md");
+    for needle in [
+        "gameup-VERSION-windows-x86_64-setup.exe",
+        "packaging/windows/build-installer.sh",
+        "Inno Setup",
+    ] {
+        assert_contains(&release, needle, "docs/release.md");
+    }
+}
+
+#[test]
 fn packaging_docs_and_asset_paths_exist_where_templates_expect_them() {
     for rel in ["README.md", "README.uk.md"] {
         exists_nonempty(rel);
@@ -522,6 +653,8 @@ fn packaging_docs_and_asset_paths_exist_where_templates_expect_them() {
         "packaging/linux/gameup.png",
         "packaging/rpm/gameup.spec.in",
         "packaging/arch/PKGBUILD.in",
+        "packaging/windows/gameup.iss.in",
+        "packaging/windows/build-installer.sh",
     ] {
         let path = Path::new(&repo_root()).join(rel);
         assert!(

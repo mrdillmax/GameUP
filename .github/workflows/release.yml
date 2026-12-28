@@ -223,6 +223,9 @@ jobs:
           ./target/release/gameup.exe --version
           ./target/release/gameup.exe --help > /dev/null
           test -f ./target/release/gameup-gui.exe
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
       - name: Package
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -247,13 +250,31 @@ jobs:
           cp README.md "dist/${NAME}/"
           if [ -f LICENSE ]; then cp LICENSE "dist/${NAME}/"; fi
           (cd dist && zip -r -9 "${NAME}.zip" "${NAME}")
+          bash packaging/windows/build-installer.sh \
+            --version "$VERSION" \
+            --source-dir "dist/${NAME}" \
+            --out-dir dist
+          test -s "dist/${NAME}-setup.exe"
+          # Smoke-install silently without icons or optional tasks, then verify
+          # the installed binaries and uninstaller are present and runnable.
+          tmp_install="$(cygpath -u "$RUNNER_TEMP")/gameup-install-smoke"
+          rm -rf "$tmp_install"
+          MSYS_NO_PATHCONV=1 "dist/${NAME}-setup.exe" \
+            /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS \
+            "/TASKS=" "/DIR=$(cygpath -w "$tmp_install")"
+          test -f "${tmp_install}/gameup.exe"
+          test -f "${tmp_install}/gameup-gui.exe"
+          test -f "${tmp_install}/unins000.exe"
+          "${tmp_install}/gameup.exe" --version
           rm -rf "dist/${NAME}"
           ls -l dist
-          ls -l "dist/${NAME}.zip"
+          ls -l "dist/${NAME}.zip" "dist/${NAME}-setup.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: gameup-windows-x86_64
-          path: dist/gameup-*.zip
+          path: |
+            dist/gameup-*.zip
+            dist/gameup-*-setup.exe
           if-no-files-found: error
 
   arch:
@@ -305,7 +326,8 @@ jobs:
             "gameup-${VERSION}-1-x86_64.pkg.tar.zst" \
             "gameup-${VERSION}-x86_64.AppImage" \
             "gameup-gui-${VERSION}-x86_64.AppImage" \
-            "gameup-${VERSION}-windows-x86_64.zip"
+            "gameup-${VERSION}-windows-x86_64.zip" \
+            "gameup-${VERSION}-windows-x86_64-setup.exe"
           do
             test -s "$expected" || {
               echo "missing or empty release artifact: $expected" >&2
@@ -322,7 +344,8 @@ jobs:
             case "$file" in
               gameup-*.tar.gz | gameup-*.tar.xz | gameup_*.deb | \
                 gameup-*.rpm | gameup-*.pkg.tar.zst | \
-                gameup-*.AppImage | gameup-*.zip) ;;
+                gameup-*.AppImage | gameup-*.zip | \
+                gameup-*-setup.exe) ;;
               *)
                 echo "unexpected file not covered by release checksum patterns: $file" >&2
                 exit 1

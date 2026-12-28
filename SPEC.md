@@ -251,8 +251,13 @@ Optional features expose their disk cost before use.
     `pkg-config`, `libtorrent-rasterbar`, Boost available there).
 - Both `gameup` and `gameup-gui` are built for each platform and published to
   the GitHub Release for the tag as `.tar.gz`/`.tar.xz`, `.deb`, `.rpm`,
-  `.pkg.tar.zst`, CLI/GUI AppImages (Linux, C25), and `.zip` (Windows), plus a
-  checksum file covering all artifacts.
+  `.pkg.tar.zst`, CLI/GUI AppImages (Linux, C25), and a portable `.zip` plus an
+  Inno Setup `.exe` installer (Windows), plus a checksum file covering all
+  artifacts. The Windows installer installs per user without administrator
+  rights, creates Start menu shortcuts for the GUI and terminal UI, optionally
+  creates a desktop shortcut and adds the install folder to `PATH`, and
+  includes an uninstaller; the same bundle folder produces both Windows
+  artifacts.
 - `build.rs` and `native/` are adapted for Windows toolchains: compiler and
   archiver selection, C++ runtime linking (`-lstdc++` vs Windows equivalent),
   and Boost/libtorrent discovery paths without relying on Linux-only paths.

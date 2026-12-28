@@ -20,13 +20,14 @@ building the same artifacts locally. It matches
 - Keep the Git tag version equal to the `Cargo.toml` version for a release.
 - Package versions use the same version string. Debian package names are
   `gameup_VERSION_amd64.deb`; RPM and Arch use release number `1`; tarballs,
-  AppImages, and the Windows zip embed `VERSION` directly.
+  AppImages, the Windows zip, and the Windows installer embed `VERSION`
+  directly.
 - Version strings accepted by the packaging scripts match
   `^[0-9][0-9A-Za-z.+~_-]*$`.
 
 ## Release artifacts
 
-The workflow publishes eight artifacts plus `SHA256SUMS`:
+The workflow publishes nine artifacts plus `SHA256SUMS`:
 
 | Artifact | Platform / notes |
 | --- | --- |
@@ -37,7 +38,8 @@ The workflow publishes eight artifacts plus `SHA256SUMS`:
 | `gameup-VERSION-1-x86_64.pkg.tar.zst` | Arch Linux package built inside `archlinux:base-devel`; depends on Arch `libtorrent-rasterbar`, `boost-libs`, `gcc-libs`, `glibc`; same installed paths. |
 | `gameup-VERSION-x86_64.AppImage` | Terminal/TUI + CLI AppImage with bundled shared libraries. |
 | `gameup-gui-VERSION-x86_64.AppImage` | Desktop GUI AppImage with bundled shared libraries. |
-| `gameup-VERSION-windows-x86_64.zip` | Windows x86_64 bundle: `gameup.exe`, `gameup-gui.exe`, `README.md` (and `LICENSE` if present), plus non-Windows DLLs discovered by `ntldd -R` under `/ucrt64/`. |
+| `gameup-VERSION-windows-x86_64.zip` | Windows x86_64 portable bundle: `gameup.exe`, `gameup-gui.exe`, `README.md` (and `LICENSE` if present), plus non-Windows DLLs discovered by `ntldd -R` under `/ucrt64/`. |
+| `gameup-VERSION-windows-x86_64-setup.exe` | Windows x86_64 Inno Setup installer built from the same bundle folder: per-user install without administrator rights, Start menu shortcuts for GUI and terminal UI, optional desktop shortcut and `PATH` entry, and uninstaller. |
 | `SHA256SUMS` | SHA-256 checksums covering every published artifact above. |
 
 Installed GUI/package paths: `/usr/bin/gameup`, `/usr/bin/gameup-gui`,
@@ -66,17 +68,21 @@ The workflow is triggered by pushing a `v*` tag or manually via
 3. **windows** (`windows-latest`, MSYS2 UCRT64): installs MinGW/UCRT64
    toolchains and libtorrent/Boost, builds the release binaries, smoke-checks
    `gameup.exe --version/--help` and `gameup-gui.exe`, bundles `ntldd` DLLs
-   under `/ucrt64/`, zips the bundle, and uploads `gameup-windows-x86_64`.
+   under `/ucrt64/`, zips the bundle, installs Inno Setup 6, builds the
+   installer with `packaging/windows/build-installer.sh`, silently installs it
+   into a temporary directory to verify both executables and `unins000.exe`,
+   and uploads the zip and installer as `gameup-windows-x86_64`.
 4. **arch** (`ubuntu-latest`): runs
    `archlinux:base-devel` in Docker with the repository mounted read-only and
    an output directory mounted writable, executing
    `packaging/arch/build-in-container.sh --repo /src --out /out --version
    "$VERSION"`; uploads `gameup-arch-x86_64`.
 5. **release** (`ubuntu-latest`, needs all four jobs): downloads and merges all
-   artifacts into `dist/`, verifies all eight expected filenames are present and
+   artifacts into `dist/`, verifies all nine expected filenames are present and
    non-empty, builds `SHA256SUMS` over the exact allowed patterns
    (`gameup-*.tar.gz`, `gameup-*.tar.xz`, `gameup_*.deb`, `gameup-*.rpm`,
-   `gameup-*.pkg.tar.zst`, `gameup-*.AppImage`, `gameup-*.zip`), rejects
+   `gameup-*.pkg.tar.zst`, `gameup-*.AppImage`, `gameup-*.zip`,
+   `gameup-*-setup.exe`), rejects
    unexpected files, self-verifies checksums, uploads the
    `gameup-release-checksums` artifact, and on a `v*` tag publishes `dist/*` to
    the GitHub Release with generated release notes (`softprops/action-gh-release@v2`,
@@ -139,7 +145,7 @@ docker run --rm \
 # -> out/gameup-0.1.1-1-x86_64.pkg.tar.zst
 ```
 
-### Windows zip (manual equivalent)
+### Windows zip and installer (manual equivalent)
 
 From an MSYS2 UCRT64 shell after `cargo build --release --locked --bins`, copy
 `target/release/gameup.exe`, `target/release/gameup-gui.exe`, `README.md` (and
@@ -148,16 +154,32 @@ whose path is under `/ucrt64/`, into a folder named
 `gameup-VERSION-windows-x86_64`, then zip that folder (see the `windows` job in
 [.github/workflows/release.yml](../.github/workflows/release.yml)).
 
+With Inno Setup 6 installed, build the installer from that same bundle folder:
+
+```sh
+bash packaging/windows/build-installer.sh \
+  --version VERSION \
+  --source-dir dist/gameup-VERSION-windows-x86_64 \
+  --out-dir dist
+# -> dist/gameup-VERSION-windows-x86_64-setup.exe
+```
+
+The script substitutes `@VERSION@`, `@SOURCE_DIR@`, and `@OUTPUT_DIR@` into
+`packaging/windows/gameup.iss.in` and invokes `ISCC.exe` (found on `PATH`, at
+the default Inno Setup 6 location, or via the `ISCC` environment variable). The
+installer uses `PrivilegesRequired=lowest`, installs under the per-user programs
+directory, and offers an optional `PATH` entry that is removed on uninstall.
+
 ## Verifying artifacts
 
 - Download `SHA256SUMS` and the artifacts you want, then on Linux/macOS:
   `sha256sum -c --ignore-missing SHA256SUMS` (or `sha256sum -c SHA256SUMS` from
-  a directory with all nine files).
+  a directory with all ten files).
 - The workflow itself checks every expected artifact exists and is non-empty,
   recomputes checksums, and verifies `sha256sum -c SHA256SUMS`.
 - On Windows, compare
-  `certutil -hashfile gameup-VERSION-windows-x86_64.zip SHA256` with the
-  matching line in `SHA256SUMS`.
+  `certutil -hashfile gameup-VERSION-windows-x86_64-setup.exe SHA256` (or the
+  `.zip` portable archive) with the matching line in `SHA256SUMS`.
 - Inspect packages before installing when needed: `dpkg-deb --info` /
   `--contents`, `rpm -qip` / `-qlp` / `rpm2cpio | cpio -idm`, `pacman -Qip` /
   `-Qlp`, and `tar -tf` for tarballs.
@@ -192,7 +214,7 @@ example T26), or by the user for a maintainer release:
    git push origin master
    git push origin v0.1.1
    ```
-7. Watch the Release workflow for the tag. Confirm all jobs pass, all eight
+7. Watch the Release workflow for the tag. Confirm all jobs pass, all nine
    artifacts plus `SHA256SUMS` are attached to the GitHub Release, and the
    published `SHA256SUMS` verifies locally. Record the result in
    `PROGRESS.md`.

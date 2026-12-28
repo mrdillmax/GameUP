@@ -29,8 +29,11 @@ Implemented areas:
   (MinGW-w64), and the Arch package in `archlinux:base-devel`; pins linuxdeploy
   `1-alpha-20251107-1` and appimagetool `1.9.1` with SHA-256 verification; runs
   `packaging/linux/build-packages.sh --format ALL`; smoke-checks tarballs, deb,
-  rpm, and CLI/GUI AppImages; uploads all artifacts; and on `v*` tags publishes
-  everything with merged `SHA256SUMS` via `softprops/action-gh-release`.
+  rpm, and CLI/GUI AppImages; builds the Windows portable zip plus an Inno Setup
+  6 `.exe` installer (`packaging/windows/gameup.iss.in`,
+  `packaging/windows/build-installer.sh`) and smoke-installs it silently;
+  uploads all artifacts; and on `v*` tags publishes everything with merged
+  `SHA256SUMS` via `softprops/action-gh-release`.
   `build.rs` supports `CXX`/`AR`/`PKG_CONFIG` overrides, MSYS2 Boost paths, and
   MinGW system libraries; `native/lt_shim.cpp` compiles against libtorrent
   2.0.5 (Ubuntu 22.04), 2.0.10, and 2.1.x. Previous workflow dry-run
@@ -54,6 +57,14 @@ Implemented areas:
   and static contract tests in `tests/packaging.rs` covering the packaging
   assets, workflow jobs, smoke checks, pinned AppImage tooling, Arch container
   invocation, checksum coverage, and user/contributor docs.
+- Windows installer (C23 follow-up): Inno Setup 6 template and builder in
+  `packaging/windows/` produce `gameup-VERSION-windows-x86_64-setup.exe`
+  alongside the portable zip; per-user install without admin rights, Start
+  menu shortcuts for GUI and terminal UI, optional desktop shortcut and `PATH`
+  entry, and uninstaller with `PATH` cleanup. The Windows workflow job installs
+  Inno Setup, builds both artifacts, smoke-installs the `.exe` into a temporary
+  directory and checks both binaries plus `unins000.exe`; the release job
+  verifies and checksums the installer too.
 - Docs: `SPEC.md`, `PLAN.md`, `PROGRESS.md`, `AGENTS.md`, `CODING_STANDARDS.md`,
   `CONTRIBUTING.md`, end-user `README.md` and `README.uk.md`, `docs/images/`
   banner and real TUI/GUI screenshots, `docs/tui-checklist.md`,

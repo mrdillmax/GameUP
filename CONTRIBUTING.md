@@ -35,7 +35,16 @@ pacman -S --needed base-devel zip \
   mingw-w64-ucrt-x86_64-rust mingw-w64-ucrt-x86_64-ntldd
 ```
 
-The release workflow runs in `msystem: UCRT64`; see [.github/workflows/release.yml](.github/workflows/release.yml). The Windows zip bundles the MinGW runtime and third-party DLLs (libtorrent, Boost, OpenSSL, and others) found by `ntldd`.
+The release workflow runs in `msystem: UCRT64`; see [.github/workflows/release.yml](.github/workflows/release.yml). The Windows zip bundles the MinGW runtime and third-party DLLs (libtorrent, Boost, OpenSSL, and others) found by `ntldd`. The Windows installer `gameup-VERSION-windows-x86_64-setup.exe` is built from that same bundle folder with Inno Setup 6 (`ISCC.exe` on `PATH`, at its default install location, or via the `ISCC` environment variable) and `packaging/windows/build-installer.sh`:
+
+```sh
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+bash packaging/windows/build-installer.sh \
+  --version "$version" \
+  --source-dir "dist/gameup-${version}-windows-x86_64" \
+  --out-dir dist
+# -> dist/gameup-${version}-windows-x86_64-setup.exe
+```
 
 ## Build and run
 

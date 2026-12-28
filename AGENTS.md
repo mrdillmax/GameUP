@@ -121,6 +121,10 @@ Supporting repository layout:
   [`packaging/arch/PKGBUILD.in`](packaging/arch/PKGBUILD.in): package templates.
 - [`packaging/arch/build-in-container.sh`](packaging/arch/build-in-container.sh):
   Arch container build/makepkg/install/smoke-check script (root, x86_64).
+- [`packaging/windows/gameup.iss.in`](packaging/windows/gameup.iss.in) and
+  [`packaging/windows/build-installer.sh`](packaging/windows/build-installer.sh):
+  Inno Setup 6 installer template and builder for the Windows release `.exe`
+  (per-user install, shortcuts, optional `PATH` entry, uninstaller).
 - [`.github/workflows/release.yml`](.github/workflows/release.yml): prepare,
   Linux, Windows MSYS2 UCRT64, Arch container, and release/checksum/publish
   jobs; trigger on `v*` tags or manual `workflow_dispatch`.
@@ -216,7 +220,7 @@ cargo clippy --all-targets -- -D warnings
    [`PLAN.md`](PLAN.md) when tasks complete; commit code and docs together.
 4. Release publishing is a separate, explicitly authorized step (for example
    T26 in `PLAN.md`). Dry runs build/smoke-check artifacts and upload checksums
-   without publishing. Confirm all eight artifacts plus `SHA256SUMS` after a tag
+   without publishing. Confirm all nine artifacts plus `SHA256SUMS` after a tag
    release and record the result in `PROGRESS.md`.
 
 ## Documentation sync rules

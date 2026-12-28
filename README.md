@@ -70,15 +70,15 @@ Linux offers several formats. All include both `gameup` (terminal UI) and `gameu
 
   If AppImages do not start because FUSE is unavailable, install `libfuse2` (for example `sudo apt install libfuse2`) or run them with `--appimage-extract-and-run`.
 
-Windows: download `gameup-VERSION-windows-x86_64.zip` and extract it. Run `gameup.exe` for the terminal UI or `gameup-gui.exe` for the desktop GUI. The zip includes the MinGW runtime DLLs and the libraries GameUP needs, so you do not need MSYS2. Add the extracted folder to `PATH` to run the programs by name.
+Windows: download `gameup-VERSION-windows-x86_64-setup.exe` and run it to install GameUP for your user without administrator rights. The installer adds Start menu shortcuts for the desktop GUI (`gameup-gui.exe`) and terminal UI (`gameup.exe`), can optionally add a desktop shortcut and the install folder to `PATH`, and includes an uninstaller. To use a portable copy instead, download `gameup-VERSION-windows-x86_64.zip` and extract it; then run `gameup.exe` or `gameup-gui.exe` and add the extracted folder to `PATH` yourself. Both packages include the MinGW runtime DLLs and the libraries GameUP needs, so you do not need MSYS2. The installer is not code-signed, so Windows SmartScreen may show a warning; verify the SHA-256 hash before running it.
 
-Verify the downloaded files against `SHA256SUMS`. It covers every published file: the Linux portable archives, `.deb`, `.rpm`, Arch package, both AppImages, and the Windows zip.
+Verify the downloaded files against `SHA256SUMS`. It covers every published file: the Linux portable archives, `.deb`, `.rpm`, Arch package, both AppImages, and the Windows installer and zip.
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-On Windows, compute each archive hash with `certutil -hashfile gameup-VERSION-windows-x86_64.zip SHA256` and compare it with `SHA256SUMS`.
+On Windows, compute a file's hash with `certutil -hashfile gameup-VERSION-windows-x86_64-setup.exe SHA256` (or use the `.zip` name for the portable archive) and compare it with `SHA256SUMS`.
 
 To list or extract `.7z` and `.rar` archives, install 7-Zip and make sure `7z` is on your `PATH`. You can also pass `--seven-zip PATH` or set the `GAMEUP_7Z` environment variable to the executable. ZIP updates use the built-in parser and do not need 7-Zip. Multi-volume `.7z.001` and `.rar.001` sets work through 7-Zip; split ZIP volumes are not supported.
 
