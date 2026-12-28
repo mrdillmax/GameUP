@@ -613,14 +613,14 @@ fn release_workflow_builds_arch_package_in_container() {
         "docker run --rm",
         "-v \"$PWD:/src:ro\"",
         "-v \"$PWD/out:/out\"",
-        "archlinux:base-devel",
+        "archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36",
         "packaging/arch/build-in-container.sh",
         "--repo /src",
         "--out /out",
         "--version \"$VERSION\"",
         "gameup-${VERSION}-1-x86_64.pkg.tar.zst",
         "out/gameup-*.pkg.tar.zst",
-        "actions/upload-artifact@v4",
+        "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
         "name: gameup-arch-x86_64",
         "if-no-files-found: error",
     ] {
@@ -636,7 +636,7 @@ fn release_workflow_builds_windows_zip_and_installer() {
         "needs: prepare",
         "runs-on: windows-latest",
         "msystem: UCRT64",
-        "choco install innosetup",
+        "choco install innosetup --version=6.7.1",
         "cargo build --release --locked --bins",
         "ntldd -R",
         "zip -r -9 \"${NAME}.zip\" \"${NAME}\"",
@@ -672,7 +672,7 @@ fn release_workflow_prepares_and_publishes_aur_packages() {
         "git archive --format=tar.gz",
         "gameup-${VERSION}-linux-x86_64.tar.gz",
         "packaging/aur/prepare-in-container.sh",
-        "archlinux:base-devel",
+        "archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36",
         "--repo /src",
         "--source-tarball /work/source.tar.gz",
         "--bin-tarball /work/bin.tar.gz",
@@ -729,6 +729,50 @@ fn release_workflow_checksums_all_artifacts_and_keeps_dry_run() {
         "if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')",
     ] {
         assert_contains(&release, needle, "release job");
+    }
+}
+
+#[test]
+fn release_workflow_uses_least_privilege_pinned_actions_and_audit() {
+    let workflow = read(".github/workflows/release.yml");
+    for needle in [
+        "permissions:\n  contents: read\n",
+        "cargo install --locked --version 0.23.0 cargo-audit",
+        "cargo audit",
+    ] {
+        assert_contains(&workflow, needle, ".github/workflows/release.yml");
+    }
+    let release = workflow_job(&workflow, "release");
+    assert_contains(
+        &release,
+        "permissions:\n      contents: write",
+        "release job permissions",
+    );
+    for line in workflow.lines() {
+        let Some(reference) = line.trim().strip_prefix("uses: ") else {
+            continue;
+        };
+        let reference = reference.split('#').next().unwrap_or("").trim();
+        if reference.starts_with("./") {
+            continue;
+        }
+        let (_, rev) = reference
+            .split_once('@')
+            .unwrap_or_else(|| panic!("action reference without revision: {reference}"));
+        assert!(
+            rev.len() == 40 && rev.chars().all(|c| c.is_ascii_hexdigit()),
+            "GitHub Action must be pinned to a full commit SHA: {reference}"
+        );
+    }
+
+    let dependabot = read(".github/dependabot.yml");
+    for needle in [
+        "version: 2",
+        "package-ecosystem: cargo",
+        "package-ecosystem: github-actions",
+        "interval: weekly",
+    ] {
+        assert_contains(&dependabot, needle, ".github/dependabot.yml");
     }
 }
 

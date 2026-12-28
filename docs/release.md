@@ -65,34 +65,38 @@ desktop entry with `Terminal=true` and `Exec=gameup`.
 ## Release workflow
 
 The workflow is triggered by pushing a `v*` tag or manually via
-`workflow_dispatch`; it has `contents: write` permissions.
+`workflow_dispatch`; top-level permissions are read-only, and only the
+`release` job receives `contents: write`.
 
 1. **prepare** (`ubuntu-latest`): resolves `VERSION` from the tag or
    `Cargo.toml` and exposes it to later jobs.
 2. **linux** (`ubuntu-22.04`): installs build/package tools (including the
    X11/Wayland GUI headers, `p7zip-full`, `dpkg-dev`, `rpm`, `xz-utils`, `cpio`,
-   `file`), downloads and SHA-256-verifies pinned AppImage tools, builds
-   release binaries, smoke-checks them, runs
+   `file`), installs pinned `cargo-audit` and runs `cargo audit`, downloads and
+   SHA-256-verifies pinned AppImage tools, builds release binaries, smoke-checks
+   them, runs
    `packaging/linux/build-packages.sh --format ALL`, smoke-checks the tarballs,
    deb, rpm, and both AppImages (including extracted GUI contents and `--version`
    output), and uploads `gameup-linux-x86_64`.
 3. **windows** (`windows-latest`, MSYS2 UCRT64): installs MinGW/UCRT64
    toolchains and libtorrent/Boost, builds the release binaries, smoke-checks
    `gameup.exe --version/--help` and `gameup-gui.exe`, bundles `ntldd` DLLs
-   under `/ucrt64/`, zips the bundle, installs Inno Setup 6, builds the
-   installer with `packaging/windows/build-installer.sh`, silently installs it
+   under `/ucrt64/`, zips the bundle, installs pinned Inno Setup 6.7.1, builds
+   the installer with `packaging/windows/build-installer.sh`, silently installs
+   it
    into a temporary directory to verify both executables and `unins000.exe`,
    and uploads the zip and installer as `gameup-windows-x86_64`.
 4. **arch** (`ubuntu-latest`): runs
-   `archlinux:base-devel` in Docker with the repository mounted read-only and
-   an output directory mounted writable, executing
+   digest-pinned `archlinux:base-devel` in Docker with the repository mounted
+   read-only and an output directory mounted writable, executing
    `packaging/arch/build-in-container.sh --repo /src --out /out --version
    "$VERSION"`; uploads `gameup-arch-x86_64`.
 5. **aur** (`ubuntu-latest`, needs `prepare` and `linux`): downloads the Linux
    artifact, obtains the source tarball (the GitHub tag archive on tags, or
    `git archive` on manual runs), and runs
-   `packaging/aur/prepare-in-container.sh` in `archlinux:base-devel` to render
-   both AUR package trees with checksums and `.SRCINFO`; uploads the
+   `packaging/aur/prepare-in-container.sh` in digest-pinned
+   `archlinux:base-devel` to render both AUR package trees with checksums and
+   `.SRCINFO`; uploads the
    `gameup-aur` artifact. On a `v*` tag only, it installs
    `AUR_SSH_PRIVATE_KEY` as an SSH identity with pinned `aur.archlinux.org`
    host keys and runs `packaging/aur/push.sh` to commit and push `gameup` and
@@ -105,7 +109,8 @@ The workflow is triggered by pushing a `v*` tag or manually via
    `gameup-*-setup.exe`), rejects
    unexpected files, self-verifies checksums, uploads the
    `gameup-release-checksums` artifact, and on a `v*` tag publishes `dist/*` to
-   the GitHub Release with generated release notes (`softprops/action-gh-release@v2`,
+   the GitHub Release with generated release notes
+   (`softprops/action-gh-release` v2.6.2 pinned to a commit SHA,
    `fail_on_unmatched_files: true`). A manual run builds and checks everything
    and uploads artifacts without publishing a GitHub Release.
 
@@ -118,6 +123,25 @@ Pinned AppImage tooling (verified with SHA-256 before use):
 
 Workflow environment sets `APPIMAGE_EXTRACT_AND_RUN=1` (no FUSE needed) and
 `NO_STRIP=1` for linuxdeploy.
+
+## Security controls
+
+- Every GitHub Action in `.github/workflows/release.yml` is pinned to a full
+  commit SHA; update pins deliberately and let Dependabot open review PRs.
+- Top-level workflow permissions are `contents: read`; only the `release` job
+  gets `contents: write` for publishing GitHub Releases.
+- `cargo audit` runs in the `linux` job with pinned `cargo-audit 0.23.0`, in
+  addition to the local release gate.
+- AppImage tools are verified by SHA-256, the Arch container image is pinned by
+  digest, and Inno Setup is pinned to version 6.7.1.
+- `.github/dependabot.yml` tracks Cargo and GitHub Actions updates weekly.
+- The release binaries use `eframe` without its AccessKit feature because
+  AccessKit pulls `zbus` 5.x, which has an unfixed D-Bus DoS advisory
+  (RUSTSEC-2026-0724); re-enable it once upstream supports `zbus >= 6.9`.
+- Repository secret scanning, push protection, Dependabot alerts, automated
+  security fixes, private vulnerability reporting, and branch/tag protection
+  are enabled on GitHub. `master` and `v*` tags reject force pushes and
+  deletion while still allowing normal direct pushes for maintainers.
 
 ## Local package builds
 
@@ -244,6 +268,7 @@ example T26), or by the user for a maintainer release:
    ```sh
    cargo clippy --all-targets -- -D warnings
    cargo test
+   cargo audit
    ```
    and run the `code-review` skill; fix findings first.
 4. Update `PROGRESS.md` (and `PLAN.md` when tasks complete) and commit the

@@ -82,7 +82,13 @@ out to `gameup` commands: all front-ends call the library core directly.
 ```sh
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo audit
 ```
+
+Install `cargo-audit` once with `cargo install --locked --version 0.23.0
+cargo-audit`. The release workflow runs the same audit; `.github/dependabot.yml`
+tracks weekly Cargo and GitHub Actions updates, and workflow actions are pinned
+to full commit SHAs.
 
 The pre-commit hook in [.githooks/pre-commit](../.githooks/pre-commit) runs the
 same clippy command and `cargo test`. Enable it once per clone:

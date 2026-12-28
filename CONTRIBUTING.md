@@ -100,7 +100,11 @@ The release workflow can also run as a manual `workflow_dispatch` dry run: every
 ```sh
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo audit
 ```
+
+Install `cargo-audit` once with `cargo install --locked --version 0.23.0
+cargo-audit`; CI runs the same audit before building release artifacts.
 
 Integration tests use temporary directories and a local loopback seeder, so they need no external network. The 7z/RAR reinstall tests skip green when `7z` or `rar` is absent. Test coverage, fixtures, debugging tips, and platform notes are described in [docs/development.md](docs/development.md); [tests/docs.rs](tests/docs.rs) checks documentation links and synchronization points.
 

@@ -218,6 +218,7 @@ cargo run --bin gameup-gui      # desktop GUI
 cargo build --release --locked --bins
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo audit                     # cargo install --locked --version 0.23.0 cargo-audit
 ```
 
 - Pre-commit gate: enable per clone with `git config core.hooksPath .githooks`;
@@ -251,7 +252,10 @@ cargo clippy --all-targets -- -D warnings
    `Cargo.lock` together, keep the tag `vX.Y.Z` equal to the crate version, and
    never move or reuse a published tag.
 2. Run the full local gate (`cargo clippy --all-targets -- -D warnings`,
-   `cargo test`, and `code-review`); fix findings before committing.
+   `cargo test`, `cargo audit`, and `code-review`); fix findings before
+   committing. Keep dependencies upgraded and GitHub Actions pinned to commit
+   SHAs; release workflow security controls are documented in
+   [`docs/release.md`](docs/release.md).
 3. Update [`PROGRESS.md`](PROGRESS.md) after every completed slice and
    [`PLAN.md`](PLAN.md) when tasks complete; commit code and docs together.
 4. Release publishing is a separate, explicitly authorized step (for example

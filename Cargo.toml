@@ -9,7 +9,19 @@ base64 = "0.22"
 clap = { version = "4.6.10", features = ["derive"] }
 crc32fast = "1"
 crossterm = "0.29.0"
-eframe = "0.38"
+# AccessKit is disabled because eframe/accesskit currently pull zbus 5.x,
+# which has an unfixed D-Bus DoS advisory (RUSTSEC-2026-0724); re-enable it
+# once upstream supports zbus >=6.9.
+eframe = { version = "0.38", default-features = false, features = [
+    "clipboard",
+    "default_fonts",
+    "links",
+    "system_fonts",
+    "wayland",
+    "web_screen_reader",
+    "wgpu",
+    "x11",
+] }
 flate2 = "1"
 libc = "0.2"
 ratatui = "0.30.2"
@@ -19,4 +31,4 @@ thiserror = "2"
 zstd = "0.13"
 
 [dev-dependencies]
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }

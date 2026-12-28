@@ -123,6 +123,22 @@ Implemented areas:
   Arch `.PKGINFO`, RPM header, AppImage `--version` (`gameup 0.1.1`), and
   tarball contents.
 
+### Security hardening (2026-12-28)
+
+- Dependency audit is clean (`cargo audit` with 0 vulnerabilities): upgraded
+  `zip` dev-dependency 2.6.1 -> 9.10.1 and refreshed `Cargo.lock`; disabled
+  `eframe` AccessKit to remove vulnerable `zbus` 5.x (RUSTSEC-2026-0724), with
+  a comment to re-enable once upstream supports `zbus >= 6.9`.
+- Release workflow hardening: least-privilege top-level `contents: read` with
+  `contents: write` only on the `release` job; all Actions pinned to full
+  commit SHAs; Arch image digest-pinned; Inno Setup pinned to 6.7.1; Linux job
+  runs pinned `cargo-audit 0.23.0`. Added `.github/dependabot.yml` for weekly
+  Cargo and GitHub Actions updates.
+- Repository protection enabled: Dependabot alerts and automated security fixes,
+  private vulnerability reporting, and rulesets for `master` and `v*` tags
+  blocking force pushes and deletion (secret scanning and push protection were
+  already enabled).
+
 ### T32 — Documentation sync, local gate, and dry run (2026-12-28)
 
 - Synced `docs/architecture.md`, `docs/development.md`, `AGENTS.md`, and
