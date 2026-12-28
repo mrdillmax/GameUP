@@ -11,12 +11,13 @@ full reinstall through 7-Zip.
 - [`SPEC.md`](SPEC.md): current capabilities (C1–C24), limitations, and key
   policies. Read before planning or changing behavior; update when requirements
   change.
-- [`PLAN.md`](PLAN.md): remaining tasks (T21 releases, T22 README) with scope
-  and verification. Read before starting work.
+- [`PLAN.md`](PLAN.md): remaining tasks with scope and verification. Read
+  before starting work.
 - [`PROGRESS.md`](PROGRESS.md): current status snapshot and next tasks. Update
   after every completed slice.
 - [`README.md`](README.md) (English) and `README.uk.md` (Ukrainian): end-user
   documentation; keep them in sync and free of developer/build setup.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): build requirements and developer setup.
 - `docs/tui-checklist.md`, `docs/gui-checklist.md`,
   `docs/zerotier-walkthrough.md`: manual verification and walkthrough guides.
 
@@ -112,13 +113,10 @@ Current architecture:
 
 ## Build and tests
 
-Build needs `g++` (C++17), `pkg-config` with `libtorrent-rasterbar`, Boost
-headers (`BOOST_ROOT`, system, MSYS2, or `~/.local`), and optionally `7z`
-(`GAMEUP_7Z` overrides the executable path). `build.rs` honors `CXX`, `AR`,
-and `PKG_CONFIG` overrides. Linux and Windows x86_64 (MSYS2/MinGW) release
-builds are defined in `.github/workflows/release.yml`. T22 moves these
-developer build details to `CONTRIBUTING.md` (linked from the user-facing
-READMEs).
+Build requirements and developer setup live in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+`build.rs` honors `CXX`, `AR`, `PKG_CONFIG`, `BOOST_ROOT`, and `GAMEUP_7Z`.
+Linux and Windows x86_64 (MSYS2/MinGW) release builds are defined in
+`.github/workflows/release.yml`.
 
 - Run `cargo test` for unit and integration tests.
 - Pre-commit gate: enable per clone with `git config core.hooksPath

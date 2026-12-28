@@ -4,8 +4,7 @@ Updated: 2026-12-28
 
 ## Current state
 
-P0.1 and T1–T21 are complete (capabilities C1–C23); the project is
-feature-complete.
+P0.1 and T1–T22 are complete (capabilities C1–C24); the project is complete.
 
 Implemented areas:
 
@@ -26,14 +25,16 @@ Implemented areas:
   pure-Rust file/folder picker in both UIs.
 - Prebuilt releases (C23): `.github/workflows/release.yml` builds Linux
   x86_64 on `ubuntu-latest` and Windows x86_64 on `windows-latest` via
-  MSYS2/MinGW, smoke-checks `gameup`, packages both binaries (plus MinGW DLLs
-  on Windows and README/LICENSE when present), uploads artifacts, and on `v*`
-  tags publishes `.tar.gz`/`.zip` with `SHA256SUMS` via `softprops/action-gh-release`;
+  MSYS2/MinGW, smoke-checks
+  `gameup`, packages both binaries (plus MinGW DLLs on Windows and
+  README/LICENSE when present), uploads artifacts, and on `v*` tags publishes
+  `.tar.gz`/`.zip` with `SHA256SUMS` via `softprops/action-gh-release`;
   `build.rs` supports `CXX`/`AR`/`PKG_CONFIG` overrides, MSYS2 Boost paths, and
   MinGW system libraries.
 - Docs: `SPEC.md`, `PLAN.md`, `PROGRESS.md`, `AGENTS.md`, `CODING_STANDARDS.md`,
-  `README.md`, `docs/tui-checklist.md`, `docs/gui-checklist.md`,
-  `docs/zerotier-walkthrough.md`.
+  `CONTRIBUTING.md`, end-user `README.md` and `README.uk.md`, `docs/images/`
+  banner and real TUI/GUI screenshots, `docs/tui-checklist.md`,
+  `docs/gui-checklist.md`, `docs/zerotier-walkthrough.md`.
 
 ## In progress
 
@@ -41,7 +42,7 @@ Implemented areas:
 
 ## Next
 
-- T22 (C24): end-user README rewrite in English and Ukrainian with visuals.
+- None.
 
 ## Blocked / Open questions
 
