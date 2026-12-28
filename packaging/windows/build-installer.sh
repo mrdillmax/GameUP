@@ -89,6 +89,10 @@ escape_sed_replacement() {
 }
 
 mkdir -p "$out_dir"
+# Inno Setup resolves relative defines against the generated .iss file, not
+# the repository working directory, so pass absolute Windows paths.
+source_dir="$(cd "$source_dir" && pwd)"
+out_dir="$(cd "$out_dir" && pwd)"
 source_win="$(escape_sed_replacement "$(to_win_path "$source_dir")")"
 out_win="$(escape_sed_replacement "$(to_win_path "$out_dir")")"
 version_esc="$(escape_sed_replacement "$version")"
