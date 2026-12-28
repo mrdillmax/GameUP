@@ -144,6 +144,10 @@ Implemented areas:
   private vulnerability reporting, and rulesets for `master` and `v*` tags
   blocking force pushes and deletion (secret scanning and push protection were
   already enabled).
+- Release dry run 52272708699 (`workflow_dispatch`) passed all jobs with the
+  pinned actions and dependency audit; all nine artifacts plus `SHA256SUMS`
+  were downloaded and verified locally. Dependency audit workflow run
+  52272708087 passed on the same commit.
 
 ### T32 — Documentation sync, local gate, and dry run (2026-12-28)
 
