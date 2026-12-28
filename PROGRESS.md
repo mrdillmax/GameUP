@@ -25,12 +25,15 @@ Implemented areas:
   pure-Rust file/folder picker in both UIs.
 - Prebuilt releases (C23): `.github/workflows/release.yml` builds Linux
   x86_64 on `ubuntu-latest` and Windows x86_64 on `windows-latest` via
-  MSYS2/MinGW, smoke-checks
+  MSYS2 UCRT64 (MinGW-w64), smoke-checks
   `gameup`, packages both binaries (plus MinGW DLLs on Windows and
   README/LICENSE when present), uploads artifacts, and on `v*` tags publishes
   `.tar.gz`/`.zip` with `SHA256SUMS` via `softprops/action-gh-release`;
   `build.rs` supports `CXX`/`AR`/`PKG_CONFIG` overrides, MSYS2 Boost paths, and
-  MinGW system libraries.
+  MinGW system libraries; `native/lt_shim.cpp` compiles against both
+  libtorrent 2.0.x and 2.1.x. Workflow dry-run 52209045747 (2026-12-28,
+  `workflow_dispatch`) passed all jobs; artifacts contained both binaries per
+  platform, Windows DLLs, and matching `SHA256SUMS`.
 - Docs: `SPEC.md`, `PLAN.md`, `PROGRESS.md`, `AGENTS.md`, `CODING_STANDARDS.md`,
   `CONTRIBUTING.md`, end-user `README.md` and `README.uk.md`, `docs/images/`
   banner and real TUI/GUI screenshots, `docs/tui-checklist.md`,
